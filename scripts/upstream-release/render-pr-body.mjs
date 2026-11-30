@@ -24,7 +24,7 @@ export function renderSection(env) {
   ).length;
   v.AUTOGEN_DRIFT = v.AUTOGEN_TOUCHED;
   const silent =
-    v.SKILL_COMMIT_COUNT === '0' &&
+    v.SKILL_FILE_COUNT === '0' &&
     !v.NOTE_BLOCK &&
     v.GEN_CONCLUSION === 'success' &&
     v.REVIEW_CONCLUSION === 'success';
@@ -38,12 +38,10 @@ export function renderSection(env) {
         ? `**Yes** — manually route ${v.UNRESOLVED_COUNT} unresolved review(s)`
         : silent
           ? '**None** — approve and merge if the silent-run signal is expected'
-          : v.SKILL_COMMIT_COUNT && v.SKILL_COMMIT_COUNT !== '0'
+          : v.SKILL_FILE_COUNT && v.SKILL_FILE_COUNT !== '0'
             ? 'Spot-check skill-authored prose for accuracy'
             : '—';
-  v.CHANGES_CELL = v.SKILL_COMMIT_COUNT
-    ? `${v.SKILL_COMMIT_COUNT} commit(s)`
-    : '—';
+  v.CHANGES_CELL = v.SKILL_FILE_COUNT ? `${v.SKILL_FILE_COUNT} file(s)` : '—';
   v.REFRESH_CELL =
     { true: 'refreshed (separate commit)', false: 'unchanged' }[v.REFRESHED] ??
     '—';
@@ -86,7 +84,9 @@ export function renderSection(env) {
     emit(``);
   } else if (silent) {
     emit(`> [!NOTE]`);
-    emit(`> **Silent run** — skill produced no content commits. The docs are`);
+    emit(
+      `> **Silent run**: the skill changed no hand-written files. The docs are`
+    );
     emit(
       `> likely already up-to-date (e.g. \`main\` ahead of pin, or a re-run`
     );
