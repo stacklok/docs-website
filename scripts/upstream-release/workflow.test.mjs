@@ -269,3 +269,100 @@ test('preserves the case of a human initiator login', (t) => {
   });
   assert.equal(meta.owner, 'ChrisJBurns');
 });
+
+const stageStep = job.steps.find((step) => step.id === 'skill_content');
+
+function git(cwd, ...args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+function stagingRepo(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-stage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (file, text = 'x\n') => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  git(root, 'init', '--quiet');
+  git(root, 'config', 'user.email', 'test@example.com');
+  git(root, 'config', 'user.name', 'test');
+  write('.gitignore', '/SUMMARY.md\n');
+  write('docs/existing.mdx', 'existing page\n');
+  write('docs/removed.mdx', 'removed page\n');
+  write('static/img/.keep', '');
+  write('sidebars.ts', 'sidebars\n');
+  write('vercel.json', '{}\n');
+  write('scripts/lib/crd-intros.mjs', 'intros\n');
+  write('package.json', '{}\n');
+  write('.github/workflows/ci.yml', 'on: push\n');
+  git(root, 'add', '-A');
+  git(root, 'commit', '--quiet', '-m', 'base');
+  return { root, write };
+}
+
+function runStage(root) {
+  const output = path.join(root, 'github-output');
+  const result = spawnSync('bash', ['-eo', 'pipefail', '-c', stageStep.run], {
+    encoding: 'utf8',
+    cwd: root,
+    env: { ...process.env, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { result, outputs: fs.readFileSync(output, 'utf8') };
+}
+
+test('stages session edits only under the allowed paths', (t) => {
+  const { root, write } = stagingRepo(t);
+  write('docs/existing.mdx', 'edited\n');
+  fs.rmSync(path.join(root, 'docs/removed.mdx'));
+  write('docs/new-page.mdx', 'brand new page\n');
+  write('static/img/new.webp');
+  write('sidebars.ts', 'sidebars edited\n');
+  write('vercel.json', '{"redirects":[]}\n');
+  write('scripts/lib/crd-intros.mjs', 'intros edited\n');
+  write('SUMMARY.md');
+  write('.tmp-types.go');
+  write('.tmp-up/middleware.go');
+  write('package.json', '{"scripts":{}}\n');
+  write('.github/workflows/ci.yml', 'on: pull_request\n');
+
+  const { result, outputs } = runStage(root);
+
+  assert.deepEqual(
+    git(root, 'diff', '--cached', '--name-only').trim().split('\n'),
+    [
+      'docs/existing.mdx',
+      'docs/new-page.mdx',
+      'docs/removed.mdx',
+      'scripts/lib/crd-intros.mjs',
+      'sidebars.ts',
+      'static/img/new.webp',
+      'vercel.json',
+    ]
+  );
+  assert.match(outputs, /^count=7$/m);
+
+  // Out-of-scope tracked edits are reverted, so a later `git add -u`
+  // cannot pick them up.
+  assert.equal(git(root, 'diff', '--name-only'), '');
+  assert.equal(
+    fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
+    '{}\n'
+  );
+  assert.match(
+    result.stdout,
+    /::warning::Reverting.*\.github\/workflows\/ci\.yml/
+  );
+  assert.match(result.stdout, /::warning::Not committing.*\.tmp-types\.go/);
+  assert.match(result.stdout, /\.tmp-up\/middleware\.go/);
+  assert.doesNotMatch(result.stdout, /SUMMARY\.md/);
+});
+
+test('reports zero files for a run with no session edits', (t) => {
+  const { root } = stagingRepo(t);
+  const { result, outputs } = runStage(root);
+  assert.match(outputs, /^count=0$/m);
+  assert.doesNotMatch(result.stdout, /::warning::/);
+});

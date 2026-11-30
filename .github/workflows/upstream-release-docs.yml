@@ -23,9 +23,11 @@ name: Upstream Release Docs
 #      upstream-release-docs skill, then a fresh-context editorial
 #      pass running docs-review over the changed files. Both have
 #      `gh` CLI access so they can fetch PR descriptions and linked
-#      issues for product context.
-#   6. Auto-fixes prettier/eslint on the skill-touched files,
-#      commits everything to the PR branch, augments the PR body,
+#      issues for product context. Neither session has git write
+#      tools; their edits stay uncommitted in the working tree.
+#   6. Auto-fixes prettier/eslint, stages the sessions' edits
+#      (dropping scratch files), commits them as one content
+#      commit on the PR branch, augments the PR body,
 #      assigns the release owner, and requests reviews from the
 #      contributors whose changes the skill classified as docs-facing
 #      (see the "WHO GETS A REVIEW REQUEST" comment on the
@@ -671,15 +673,6 @@ jobs:
           echo "Contributor candidates:"
           echo "${CANDIDATES:-<none>}"
 
-      # Anchor the "skill touched" set for the autofix step below.
-      # HEAD at this point is either the refresh commit (if it was
-      # non-empty) or the PR's pre-workflow tip. Either way, anything
-      # committed between this SHA and HEAD after the skill runs is
-      # attributable to the skill.
-      - name: Capture pre-skill SHA
-        id: pre_skill
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Read docs_paths hint
         id: hints
         env:
@@ -761,6 +754,10 @@ jobs:
           # Dispatch's GITHUB_REF_NAME is main; target the validated PR branch.
           CLAUDE_BRANCH: ${{ steps.eff.outputs.head_ref }}
           ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          # The action stops at the session's first result message, so
+          # background subagents would be killed mid-task. Foreground
+          # subagents still run in parallel.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           github_token: ${{ steps.generation_token.outputs.token }}
           base_branch: ${{ steps.eff.outputs.base_ref }}
@@ -792,12 +789,15 @@ jobs:
             --model claude-opus-5-5
             --permission-mode acceptEdits
             --max-turns 1000
+            # Read access to the upstream clone outside the repo.
+            --add-dir ${{ steps.clone.outputs.scratch_dir }}
             # Exact entries for the npm scripts, because they already
             # act on the whole repo (`prettier . --write`,
             # `eslint . --fix`) and so never need a file list. The
-            # prompt says to run them bare. Git entries are read-only
-            # inspection; the action's defaults cover the write side.
-            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
+            # prompt says to run them bare. Git entries are read-only:
+            # agent mode adds no git write tools, so edits stay
+            # uncommitted for the "Stage session edits" step.
+            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
           prompt: |
             You are running in GitHub Actions with no interactive user.
 
@@ -860,7 +860,8 @@ jobs:
             it does not. Do not append `2>&1` or chain with `&&`: that
             splits the command into parts the allowlist no longer
             matches and the call is denied. Format your edits in this
-            session before pushing them for CI validation.
+            session and leave them uncommitted; a later workflow step
+            commits them.
 
       # Claude embeds its session token in origin. Clear it before later steps.
       - name: Clear session Git credentials
@@ -904,7 +905,10 @@ jobs:
           if [ -f "$LOG" ]; then
             TURNS=$(jq -r '[.. | .num_turns? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
             COST=$(jq -r '[.. | .total_cost_usd? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
-            DENIALS=$(jq -r '[.. | .permission_denials_count? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            # The log holds the raw result message, whose
+            # permission_denials is an array of denied tool calls.
+            DENIALS=$(jq -r '[.. | .permission_denials? | arrays | length] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            DENIED_TOOLS=$(jq -r '[.. | .permission_denials? | arrays | .[].tool_name] | group_by(.) | map("\(.[0]) x\(length)") | join(", ")' "$LOG" 2>/dev/null || true)
           else
             TURNS=0
             COST=0
@@ -918,6 +922,9 @@ jobs:
             echo "denials=$DENIALS"
           } >> "$GITHUB_OUTPUT"
           echo "skill_gen stats: turns=$TURNS cost=\$$COST_FMT denials=$DENIALS"
+          if [ -n "${DENIED_TOOLS:-}" ]; then
+            echo "::warning::skill_gen denied tool calls: $DENIED_TOOLS"
+          fi
 
       # Invocation 2: editorial re-review with FRESH CONTEXT. Running
       # docs-review in a separate session — with no exposure to the
@@ -959,6 +966,8 @@ jobs:
           # Dispatch's GITHUB_REF_NAME is main; target the validated PR branch.
           CLAUDE_BRANCH: ${{ steps.eff.outputs.head_ref }}
           ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          # Same reason as skill_gen: background work dies at the first result.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           github_token: ${{ steps.review_token.outputs.token }}
           base_branch: ${{ steps.eff.outputs.base_ref }}
@@ -985,12 +994,9 @@ jobs:
             --model claude-opus-5-5
             --permission-mode acceptEdits
             --max-turns 200
-            # Exact entries for the npm scripts, because they already
-            # act on the whole repo (`prettier . --write`,
-            # `eslint . --fix`) and so never need a file list. The
-            # prompt says to run them bare. Git entries are read-only
-            # inspection; the action's defaults cover the write side.
-            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
+            --add-dir ${{ steps.clone.outputs.scratch_dir }}
+            # Same allowlist as skill_gen: read-only git, bare npm scripts.
+            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
           prompt: |
             You are running in GitHub Actions with no interactive user. Follow
             these steps exactly and do NOT ask clarifying questions -- proceed
@@ -1001,9 +1007,11 @@ jobs:
             You are a fresh reviewer with no prior context from that
             session. Your job is purely editorial.
 
-            Run /docs-review over every file the previous commit
-            changed (use `git show --name-only HEAD` or `git diff
-            --name-only HEAD~1 HEAD` to find them). Apply every
+            The previous session's edits are uncommitted in the
+            working tree. Run `git status --porcelain` to list the
+            modified and new files, then run /docs-review over every
+            hand-written docs file among them (skip the
+            auto-generated paths listed below). Apply every
             actionable fix per the skill's standard guidance.
 
             Project dependencies are already installed by an earlier
@@ -1017,7 +1025,8 @@ jobs:
             it does not. Do not append `2>&1` or chain with `&&`: that
             splits the command into parts the allowlist no longer
             matches and the call is denied. Format your edits in this
-            session before pushing them for CI validation.
+            session and leave them uncommitted; a later workflow step
+            commits them.
 
             If you spot a factual concern, re-verify against the
             local clone at ${{ steps.clone.outputs.scratch_dir }}
@@ -1054,33 +1063,6 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node "$REPORTER"
 
-      # claude-code-action works in a sibling scratch checkout (the
-      # .claude-pr/ dir we gitignore) and pushes commits to origin
-      # directly, without advancing the outer workflow checkout's
-      # HEAD. Without an explicit sync, every subsequent step that
-      # reads local git state (skill_commits counter, autofix's git
-      # diff) sees stale HEAD at the pre-skill SHA -- which is what
-      # caused PR #780's "skill_commits=0 despite a real skill
-      # commit" + unformatted files landing on CI unformatted.
-      #
-      # Fetch + fast-forward-merge origin so local HEAD reflects
-      # whatever the skill pushed. Fail loudly on fetch or merge
-      # errors -- silently continuing on stale HEAD reintroduces
-      # the exact skill_commits=0 + autofix-skips-files bugs this
-      # step is meant to prevent. Gated on skill_gen success; if
-      # gen didn't run, there's nothing for the skill to have
-      # pushed and this step is skipped.
-      # A no-op fast-forward (local already at origin, e.g. skill
-      # made no commits) exits 0 cleanly.
-      - name: Sync local branch with skill-pushed commits
-        if: always() && steps.skill_gen.conclusion == 'success'
-        env:
-          HEAD_REF: ${{ steps.eff.outputs.head_ref }}
-        run: |
-          git fetch origin "$HEAD_REF" --quiet
-          git merge --ff-only "origin/$HEAD_REF"
-          echo "Local HEAD after sync: $(git rev-parse HEAD)"
-
       # Mirror of skill_gen_stats for skill_review. Reads the same
       # canonical log path, which skill_review overwrote on exit.
       - name: Capture skill_review stats
@@ -1100,7 +1082,10 @@ jobs:
           if [ -f "$LOG" ]; then
             TURNS=$(jq -r '[.. | .num_turns? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
             COST=$(jq -r '[.. | .total_cost_usd? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
-            DENIALS=$(jq -r '[.. | .permission_denials_count? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            # The log holds the raw result message, whose
+            # permission_denials is an array of denied tool calls.
+            DENIALS=$(jq -r '[.. | .permission_denials? | arrays | length] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            DENIED_TOOLS=$(jq -r '[.. | .permission_denials? | arrays | .[].tool_name] | group_by(.) | map("\(.[0]) x\(length)") | join(", ")' "$LOG" 2>/dev/null || true)
           else
             TURNS=0
             COST=0
@@ -1113,26 +1098,9 @@ jobs:
             echo "denials=$DENIALS"
           } >> "$GITHUB_OUTPUT"
           echo "skill_review stats: turns=$TURNS cost=\$$COST_FMT denials=$DENIALS"
-
-      # Count the commits the skill itself added between pre_skill
-      # and now. Zero commits means skill_gen and skill_review both
-      # concluded there was nothing to change -- e.g. because main
-      # already has the content for this release (a re-run or test
-      # after the same content was merged via a different PR), or
-      # because the release genuinely had no doc-relevant impact
-      # but the skill didn't produce NO_CHANGES.md. Either way the
-      # resulting PR is silent and reviewers can't tell that from
-      # a successful run with content -- we emit a visible note in
-      # the PR body when this is the case.
-      - name: Count skill commits
-        id: skill_commits
-        if: always() && steps.skill_gen.conclusion == 'success'
-        env:
-          BASELINE_SHA: ${{ steps.pre_skill.outputs.sha }}
-        run: |
-          COUNT=$(git rev-list "$BASELINE_SHA..HEAD" --count)
-          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
-          echo "Skill produced $COUNT commit(s) between pre_skill and now."
+          if [ -n "${DENIED_TOOLS:-}" ]; then
+            echo "::warning::skill_review denied tool calls: $DENIED_TOOLS"
+          fi
 
       # Auto-apply the same formatters the project's pre-commit hook
       # runs. The skill's sandbox doesn't include npm run
@@ -1150,17 +1118,44 @@ jobs:
           npm run prettier:fix
           npm run eslint:fix || \
             echo "::warning::eslint --fix reported non-zero; proceeding."
-          if git diff --quiet; then
-            echo "No formatting changes needed."
-          else
-            git add -A
-            git commit -m "Apply prettier and eslint fixups to skill output"
+
+      # The sessions have no git write tools, so their edits are
+      # uncommitted. Stage changes (including new files and deletions)
+      # only under the paths a release session legitimately edits.
+      # Revert tracked edits anywhere else and leave other new files
+      # out, with a warning: the sessions read untrusted upstream
+      # content, and the later `git add -u` steps must only pick up
+      # pin_files edits. The count drives the PR body's "Hand-written
+      # changes" cell and silent-run note. Runs before pin_files so
+      # those edits don't count.
+      - name: Stage session edits
+        id: skill_content
+        if: always() && steps.skill_gen.conclusion == 'success'
+        run: |
+          git add -A -- docs static/img sidebars.ts vercel.json scripts/lib/crd-intros.mjs
+          REVERTED=$(git diff --name-only)
+          if [ -n "$REVERTED" ]; then
+            echo "::warning::Reverting session edits outside the allowed paths: $(printf '%s' "$REVERTED" | paste -sd, -)"
+            git diff --name-only -z | xargs -0 git restore --worktree --
           fi
+          STRAY=$(git ls-files --others --exclude-standard)
+          if [ -n "$STRAY" ]; then
+            echo "::warning::Not committing new files outside the allowed paths: $(printf '%s' "$STRAY" | paste -sd, -)"
+          fi
+          FILES=$(git diff --cached --name-only)
+          COUNT=$(printf '%s' "$FILES" | grep -c . || true)
+          {
+            echo "count=$COUNT"
+            echo "files<<FILES_EOF"
+            printf '%s\n' "$FILES"
+            echo "FILES_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Staged $COUNT session-edited file(s)."
 
       - name: Capture skill signal files
         id: signals
         env:
-          BASELINE_SHA: ${{ steps.pre_skill.outputs.sha }}
+          SKILL_FILES: ${{ steps.skill_content.outputs.files }}
         run: |
           # GAPS.md / NO_CHANGES.md / SUMMARY.md filenames and their
           # repo-root location are a contract with the skill. The skill's
@@ -1182,20 +1177,12 @@ jobs:
             rm SUMMARY.md
           fi
 
-          # Fallback summary from skill-authored commit titles when
-          # the skill didn't write SUMMARY.md. Extracted from the
-          # range between the pre-skill baseline and HEAD so it
-          # captures the skill's commits only (refresh commit is
-          # before the baseline). Each line is pre-formatted as a
+          # Fallback summary from the staged file list when the skill
+          # didn't write SUMMARY.md. Each line is pre-formatted as a
           # markdown bullet so downstream just has to echo.
-          COMMIT_FALLBACK=""
-          if [ -z "$SUMMARY_BODY" ] && [ -n "$BASELINE_SHA" ]; then
-            # Raw "<sha> <subject>" lines; awk reformats each as a
-            # markdown bullet with the short SHA in backticks.
-            # Backticks via awk's \x60 to avoid shellcheck SC2016
-            # on a single-quoted git-log format string.
-            COMMIT_FALLBACK=$(git log --reverse --format='%h %s' "$BASELINE_SHA..HEAD" 2>/dev/null | \
-              awk '{ sha=$1; sub("^" sha " *", ""); printf "- %s (\x60%s\x60)\n", $0, sha }' || true)
+          FILE_FALLBACK=""
+          if [ -z "$SUMMARY_BODY" ] && [ -n "${SKILL_FILES//[[:space:]]/}" ]; then
+            FILE_FALLBACK=$(printf '%s\n' "$SKILL_FILES" | awk 'NF { printf "- \x60%s\x60\n", $0 }')
           fi
 
           # Build full markdown fragments here so the PR body edit
@@ -1221,17 +1208,17 @@ jobs:
             echo "GAPS_EOF"
 
             # summary_block carries either the skill's hand-written
-            # SUMMARY.md body, or the commit-title fallback when the
+            # SUMMARY.md body, or the file-list fallback when the
             # skill didn't write one. Empty when neither applies
             # (e.g. silent run / NO_CHANGES case). The Augment step
             # renders a "Summary of changes" section iff non-empty.
             echo "summary_block<<SUMMARY_EOF"
             if [ -n "$SUMMARY_BODY" ]; then
               echo "$SUMMARY_BODY"
-            elif [ -n "$COMMIT_FALLBACK" ]; then
-              echo "_Auto-generated from commit titles -- skill did not write SUMMARY.md._"
+            elif [ -n "$FILE_FALLBACK" ]; then
+              echo "_Changed files listed automatically -- skill did not write SUMMARY.md._"
               echo ""
-              echo "$COMMIT_FALLBACK"
+              echo "$FILE_FALLBACK"
             fi
             echo "SUMMARY_EOF"
           } >> "$GITHUB_OUTPUT"
@@ -1255,7 +1242,9 @@ jobs:
           PROJECT_ID: ${{ steps.detect.outputs.id }}
           CRD_PAGES_DIRS: ${{ steps.crd_pages.outputs.dirs }}
         run: |
-          git add -A
+          # Tracked only: the staging step already reverted other
+          # session edits, so this picks up pin_files edits.
+          git add -u
           # Always watch: CLI reference (toolhive only) and all static/api-specs/.
           # Plus any CRD pages dirs declared in the project's crds: config.
           DIFF_ARGS=()
@@ -1285,8 +1274,8 @@ jobs:
           NEW_TAG: ${{ steps.detect.outputs.new_tag }}
           HEAD_REF: ${{ steps.eff.outputs.head_ref }}
         run: |
-          # Stage any skill content and add a content commit if non-empty.
-          git add -A
+          # Commit the staged session edits plus pin_files changes.
+          git add -u
           if ! git diff --cached --quiet; then
             git commit -m "Add upstream-release-docs content for $PROJECT_ID $NEW_TAG"
           else
@@ -1378,7 +1367,7 @@ jobs:
           OWNER: ${{ steps.reviewers.outputs.owner }}
           OWNER_ASSIGNED: ${{ steps.reviewers.outputs.owner_assigned }}
           OWNER_SOURCE: ${{ steps.release_meta.outputs.owner_source }}
-          SKILL_COMMIT_COUNT: ${{ steps.skill_commits.outputs.count }}
+          SKILL_FILE_COUNT: ${{ steps.skill_content.outputs.count }}
           GEN_CONCLUSION: ${{ steps.skill_gen.conclusion }}
           REVIEW_CONCLUSION: ${{ steps.skill_review.conclusion }}
           GEN_TURNS: ${{ steps.skill_gen_stats.outputs.turns }}
