@@ -372,7 +372,12 @@ const platformSidebar: SidebarsConfig[string] = [
       id: 'platform/enterprise-platform/index',
     },
     items: [
-      'platform/enterprise-platform/deployment',
+      {
+        type: 'category',
+        label: 'Deploy the platform',
+        link: { type: 'doc', id: 'platform/enterprise-platform/deployment' },
+        items: ['platform/enterprise-platform/deploy-suse-rancher'],
+      },
       'platform/enterprise-platform/distributed-deployments',
       'platform/enterprise-platform/airgap-install',
       'platform/enterprise-platform/verify-artifacts',
