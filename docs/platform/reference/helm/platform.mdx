@@ -11,8 +11,8 @@ Configure the platform chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `stacklok-enterprise-platform`. Chart version: `0.31.1`. Generated from
-the platform source at `v0.31.1`.
+Chart: `stacklok-enterprise-platform`. Chart version: `0.32.0`. Generated from
+the platform source at `v0.32.0`.
 
 ## Values
 
@@ -55,10 +55,11 @@ Install the ToolHive operator and its CRD overlay charts.
 
 **Default:** `false`
 
-Run the Platform MCP server while `toolhiveOperator.enabled` is true. It is
-opt-in: the default runs none, whatever else is enabled. With no endpoints set
-below, the chart runs one `admin` endpoint while Enterprise Manager is enabled,
-and none otherwise.
+Run the Platform MCP server's endpoints while `toolhiveOperator.enabled` is
+true. It is opt-in: the default runs none of them, whatever else is enabled.
+With no endpoints set below, the chart runs an `admin` endpoint while Enterprise
+Manager is enabled, and a `genui` endpoint, which Workspace's generative UI
+needs, while the `generativeUi` experiment is on.
 
 ### `platformMcp.image.repository`
 
@@ -83,17 +84,29 @@ Container image repository for the Platform MCP server.
 
 Override the image tag. An empty value uses the chart's appVersion.
 
+### `platformMcp.imagePullSecrets`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Extra image pull secrets for the server pods, as `[{name: <secret>}]`, after
+`enterprise-pull-secret`. Set it when `image.repository` points at a private
+mirror.
+
 ### `platformMcp.audience`
 
 **Type:** `string`
 
 **Default:** `""`
 
-Audience that each endpoint's ToolHive proxy accepts, which is the audience
-Enterprise Manager accepts, since the proxy forwards the caller's token to it.
-Empty uses `enterprise-manager.idpConfig.audience`. The render fails when both
-are empty and an endpoint renders. The issuer comes from
-`global.stacklok.primaryIdp`.
+Audience that the ToolHive proxy of each endpoint that calls Enterprise Manager
+accepts, which is the audience Enterprise Manager accepts, since the proxy
+forwards the caller's token to it. Empty uses
+`enterprise-manager.idpConfig.audience`. The render fails when both are empty
+and such an endpoint renders. The issuer comes from
+`global.stacklok.primaryIdp`. A `genui`-only endpoint takes no token, so it
+needs neither.
 
 ### `platformMcp.endpoints`
 
@@ -114,18 +127,26 @@ and an optional `resources` block with `requests` and `limits` for `cpu` and
 `PLATFORM_MCP_TOOLSETS` and `PLATFORM_MCP_LISTEN_ADDR` itself and fails the
 render when `env` sets either. The server checks the other values at startup.
 Empty runs the default `admin` endpoint while Enterprise Manager is enabled.
-Setting any endpoint replaces the default.
+Setting any endpoint replaces `admin`. While the `generativeUi` experiment is
+on, the chart adds a `genui` endpoint unless one of yours runs `genui`, and
+deploys an endpoint of yours that runs only `genui` only while generative UI is
+on. An endpoint that runs `genui` must not also run `admin` or `insights`, or
+the render fails: `genui` takes no token, and those need the caller's.
 
 ### `platformMcp.networkPolicy.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `true`
+**Default:** `nil`
 
 Render a NetworkPolicy for each endpoint. It admits the endpoint's own pods,
 Connector Gateway and Enterprise Manager (Enterprise Manager's directory
 verifies the endpoint when an Admin saves the Connector). The last two reach the
-proxy port only, never the server pod behind it.
+proxy port only, never the server pod behind it, so clients cannot skip the
+gateway's ConnectorPolicy. Unset follows `global.stacklok.networkPolicy.enabled`
+when that is true or false, and is on otherwise; true or false here wins. An
+endpoint that takes no token, such as `genui`, always gets its policy, since it
+is that endpoint's only guard.
 
 ### `platformMcp.networkPolicy.connectorGateway.namespace`
 
@@ -167,7 +188,8 @@ name label of the `enterprise-manager` subchart, including its `nameOverride`.
 
 **Default:** `[]`
 
-Extra ingress rules merged into every endpoint's policy. The policy selects the
+Extra ingress rules merged into the policy of every endpoint that takes a token.
+The `genui` endpoint, which takes none, never gets them. The policy selects the
 proxy pod and the server pod behind it, so each rule must list its ports, and
 the only port it may list is TCP 8080, the proxy port, with no `endPort` and no
 named port: any other port can reach the server pod and skip the proxy's token
@@ -230,6 +252,7 @@ image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/stacklok-ent
 </details>
 
 Container image repository for the preflight enforcement Job.
+`global.stacklok.preflightRunnerImage` takes precedence when set.
 
 ### `preflight.image.tag`
 
@@ -498,8 +521,46 @@ values. Set it for clients that require absolute URLs.
 
 **Default:** `[]`
 
-Additional issuers accepted by the directory. The primary IdP is configured
-through `global.stacklok.primaryIdp`.
+Additional issuers accepted by the directory. The primary IdP's entry is derived
+from `global.stacklok.primaryIdp` (see `primaryIdpIssuer`); an entry here with
+the same `issuer_url` replaces it.
+
+### `enterprise-manager.directory.primaryIdpIssuer.enabled`
+
+**Type:** `bool`
+
+**Default:** `true`
+
+Accept the primary IdP's users with no `issuers[]` entry: the directory issuer
+is derived from `global.stacklok.primaryIdp` (`issuer`, `subjectClaim` as the
+binding claim, `oid` on Microsoft Entra ID) and `idpConfig.audience`. Any other
+IdP must set `global.stacklok.primaryIdp.subjectClaim`. Set `false` to serve
+only `issuers[]`.
+
+### `enterprise-manager.directory.primaryIdpIssuer.id`
+
+**Type:** `string`
+
+**Default:** `"primary-idp"`
+
+Issuer ID, the SCIM path segment the IdP's SCIM client calls (`/scim/<id>/v2`).
+
+### `enterprise-manager.directory.primaryIdpIssuer.scimBearerTokenRef.name`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Secret holding the SCIM bearer token the IdP presents. Required unless an
+enabled `oktaReconcilers` entry provisions this issuer.
+
+### `enterprise-manager.directory.primaryIdpIssuer.scimBearerTokenRef.key`
+
+**Type:** `string`
+
+**Default:** `"token"`
+
+Key within the SCIM token Secret.
 
 ### `enterprise-manager.directory.hmac.existingSecret`
 
@@ -803,29 +864,6 @@ Allow Workspace to reach Enterprise Manager's pods in the release namespace
 `workspace.networkPolicy.enabled` is true. Workspace calls the directory and the
 connections API there while `workspace.sep.enabled` is true.
 
-### `workspace.genuiServer.enabled`
-
-**Type:** `bool`
-
-**Default:** `true`
-
-Deploy the generative UI server when the `generativeUi` experiment is enabled.
-
-### `workspace.genuiServer.image.repository`
-
-**Type:** `string`
-
-<details>
-<summary>Default value</summary>
-
-```yaml
-image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/stacklok-enterprise/genui-server
-```
-
-</details>
-
-Container image repository for the generative UI server.
-
 ### `workspace.sep.directory.endpoint`
 
 **Type:** `string`
@@ -877,6 +915,93 @@ connections. Defaults to the gateway's control-plane Service while
 is true and the default is in effect, the render fails when Connector Gateway
 serves its control plane under another Service name or port; set it then, or
 when the gateway runs elsewhere.
+
+### `global.stacklok.imagePullSecrets`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Image pull Secrets for platform pods using a mirror registry. Accepts Secret
+names or `{name: <Secret>}` entries. Create the Secrets in the release
+namespace. The list is appended and deduplicated alongside local references,
+including those for Registry Server, the ToolHive operator, Workspace and its
+object store, the preflight Job, the Platform MCP ServiceAccount and the
+Replicated SDK. The operator also adds the list to its
+`defaultImagePullSecrets`, which every workload it creates uses, so create the
+Secrets in each namespace that holds MCP servers, virtual MCP servers or
+registries.
+
+### `global.stacklok.preflightRunnerImage`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Full image reference (`repository:tag`) of the preflight runner for the
+preflight enforcement Job and the console and Workspace session Secret bootstrap
+Jobs. Set it when you mirror images. Empty uses `preflight.image` for the
+preflight Job and the default runner image at the chart app version for the
+bootstrap Jobs. While either bootstrap Job is on, the render fails if
+`preflight.image` is customized and this is empty.
+
+### `global.stacklok.sessionSecretJobs.apiServerEgress.enabled`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Let the console and Workspace session Secret bootstrap Jobs reach DNS and the
+Kubernetes API through an egress-only hook NetworkPolicy that selects only that
+run's Job pods, for a default-deny egress policy managed outside the charts.
+Application pods' traffic is unchanged. A generating chart whose NetworkPolicy
+is on renders it regardless.
+
+### `global.stacklok.sessionSecretJobs.apiServerEgress.ports`
+
+**Type:** `list`
+
+**Default:** `[443,6443]`
+
+TCP ports (1 to 65535) the Jobs may reach the Kubernetes API on. Most CNIs check
+egress after the `kubernetes` Service forwards to an API server endpoint, so
+include the endpoint port. Empty uses 443 and 6443.
+
+### `global.stacklok.sessionSecretJobs.apiServerEgress.cidrs`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+CIDRs the Jobs may reach on those ports: the `kubernetes` Service's endpoint
+addresses and its ClusterIP. Empty allows any destination.
+
+### `global.stacklok.networkPolicy.enabled`
+
+**Type:** `string`
+
+**Default:** `nil`
+
+Turn the NetworkPolicy of every SEP component that ships one on (true) or off
+(false): the console, Connector Gateway, AI Gateway v2, the Registry Server,
+Workspace and the Platform MCP server. Unset leaves each on its own default,
+which is off except for Platform MCP. A component's own networkPolicy.enabled,
+true or false, wins. False turns off Platform MCP's policy, which keeps clients
+from reaching its endpoints without going through Connector Gateway; an endpoint
+that takes no token, such as `genui`, keeps its policy. For the console,
+Connector Gateway, AI Gateway v2 and Registry Server, each policy limits ingress
+to its declared ports (AI Gateway v2 requires
+networkPolicy.ingress.gatewayNamespaces and gatewayPodSelector) and keeps egress
+open while that subchart's allowExternalEgress is true, which re-opens those
+ports and that egress on a cluster with a default-deny policy. Workspace denies
+egress by default. The umbrella admits the in-release Connector Gateway control
+plane while Workspace's policy is on; with workspace.sepGateway.configMapName,
+the render fails until Workspace's networkPolicy admits the control plane in
+that sep.json. Set Workspace peers or `extraEgress` for the IdP and external
+endpoints. PostgreSQL, custom Registry Server URLs, artifact downloads,
+inherited AI Gateway URLs and OTLP can open TCP ports to any destination. These
+rules can widen an existing allowlist. Additional peer rules add access.
+ToolHive operator and customer workload policies are configured separately.
 
 ### `global.stacklok.sessionHeaders`
 
@@ -971,8 +1096,10 @@ start with an interval below 1 second.
 
 **Default:** `false`
 
-Enable the experimental conversation-capture webhook, subject to the
-release-channel guard and scanning requirements.
+Enable the experimental conversation capture. It takes effect only when the
+license includes the `feature_insights` entitlement and the release channel is
+not Stable. One switch turns on both the AI Gateway capture hook and the
+Enterprise Manager route that receives it. Scanning requirements also apply.
 
 ### `global.stacklok.experiments.insightsClassification.allowFailOpenScanning`
 
@@ -1065,10 +1192,11 @@ included.
 **Default:** `false`
 
 Enable generative UI in Workspace Chat: the console draws charts and tables from
-tool results, the `workspace` subchart renders the generative UI server, and the
-Workspace backend sends the model only the text of tool results. Needs the
-`workspace` experiment on too. Subject to the release-channel guard: it stays
-off on the Stable channel.
+tool results, the Platform MCP server runs the tools as its `genui` endpoint,
+and the Workspace backend sends the model only the text of tool results. Needs
+the `workspace` experiment on too, and `toolhiveOperator.enabled` and
+`platformMcp.enabled` for the endpoint. Subject to the release-channel guard: it
+stays off on the Stable channel.
 
 ### `global.stacklok.experiments.workspaceSkills.enabled`
 
@@ -1135,6 +1263,28 @@ Gateway, which also needs its auth server, Redis and KEK; both halves are
 needed. Like `workspace`, it has no release-channel guard: the opt-in works on
 every channel, Stable included.
 
+### `global.stacklok.experiments.modelCatalog.enabled`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Reserved for the experimental model catalog, where admins manage in the console
+which models users get and what they cost. Not available in this release: the
+render refuses true. Subject to the release-channel guard: it stays off on the
+Stable channel.
+
+### `global.stacklok.experiments.modelCatalogAdmin.enabled`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Internal: reserved for the admin routes and console pages of the experimental
+model catalog, and removed in the next release. Not available in this release:
+the render refuses true. Takes effect only with `modelCatalog` on. Subject to
+the release-channel guard: it stays off on the Stable channel.
+
 ### `global.stacklok.connectorGateway.enabled`
 
 **Type:** `bool`
@@ -1194,9 +1344,10 @@ Install AI Gateway.
 **Default:** `""`
 
 AI Gateway's public URL, for example `https://ai-gateway.example.com`. The
-console reads models and health from it, and shows it in the CLI setup command.
-`ai-gateway-v2.httpRoute.hostname` defaults to its host. A local
-`toolhive-cloud-ui.gatewayProxyUrl` or `ai-gateway-v2.httpRoute.hostname` wins.
+console reads models and health from it and shows it in the CLI setup command.
+Workspace uses it as `llmGateway.url`. Enterprise Manager uses the HTTPS URL
+plus `/v1` as `insights.classifier.baseURL`. `ai-gateway-v2.httpRoute.hostname`
+defaults to its host. Local overrides take precedence.
 
 ### `global.stacklok.aiGatewayV2.maxFrameBytes`
 
@@ -1237,7 +1388,13 @@ browser; a local value wins.
 **Default:** `""`
 
 Corporate OIDC issuer URL shared by the console, Connector Gateway's primary
-IdP, Enterprise Manager, and the Platform MCP proxy.
+IdP, Enterprise Manager, and the Platform MCP proxy. It also switches on, each
+with its own opt-out: the Directory issuer for these users
+(`enterprise-manager.directory.primaryIdpIssuer.enabled`) and the default issuer
+of the console's CLI setup wizard (`toolhive-cloud-ui.thvCliSetupEnabled`). It
+is also the issuer of Connector Gateway's control-plane validator once
+`connector-gateway.enterpriseConfig.controlPlane.incomingAuth.oidc.audience` is
+set.
 
 ### `global.stacklok.primaryIdp.clientId`
 
@@ -1298,11 +1455,13 @@ can defeat client validation. Supply a boolean.
 
 **Default:** `""`
 
-Token claim Connector Gateway uses to identify users signed in through the
-primary IdP. It applies from startup until Enterprise Manager's directory
-publishes the primary IdP's settings to the gateway; from then on, the
-directory's binding claim for that issuer applies instead. Empty uses `sub`, or
-`oid` on Microsoft Entra ID.
+Token claim carrying the user's stable ID. The directory's derived issuer for
+the primary IdP uses it as `binding_claim`, and Connector Gateway identifies
+users signed in through the primary IdP by it until Enterprise Manager's
+directory publishes the primary IdP's settings to the gateway; from then on, the
+directory's binding claim for that issuer applies instead. Empty uses `oid` on
+Microsoft Entra ID. On any other IdP, Connector Gateway uses `sub` and the
+derived directory issuer requires a value (Okta: `uid`).
 
 ### `global.stacklok.primaryIdp.allowPrivateIps`
 
@@ -1322,11 +1481,11 @@ boolean value; the render fails for a string.
 **Default:** `{}`
 
 Additional PEM CA bundle for the primary IdP, read by the console, Connector
-Gateway and the Platform MCP proxy. Reference exactly one `secretRef` or
-`configMapRef`, with the `key` beside it defaulting to `ca.crt`. The Platform
-MCP proxy trusts only this bundle, not the system roots, and the ToolHive
-operator reads it from a ConfigMap only, so a `secretRef` skips the default
-Platform MCP endpoint. Enterprise Manager uses its own `trustedCABundle`.
+Gateway, the Platform MCP proxy and Enterprise Manager (unless its own
+`trustedCABundle` is set). Reference exactly one `secretRef` or `configMapRef`,
+with the `key` beside it defaulting to `ca.crt`. The Platform MCP proxy trusts
+only this bundle, not the system roots, and the ToolHive operator reads it from
+a ConfigMap only, so a `secretRef` skips the default Platform MCP endpoint.
 Restart consumers after rotating bundle contents without changing the reference.
 
 ### `global.stacklok.connectorGatewayId`

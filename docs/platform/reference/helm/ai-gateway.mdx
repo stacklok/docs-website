@@ -11,8 +11,8 @@ Configure the AI Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `ai-gateway-v2`. Chart version: `0.31.1`. Generated from the platform
-source at `v0.31.1`.
+Chart: `ai-gateway-v2`. Chart version: `0.32.0`. Generated from the platform
+source at `v0.32.0`.
 
 ## Values
 
@@ -525,8 +525,14 @@ check proves an in-cluster name, not a fake upstream. Keep the mock's namespace
 operator-owned, and never point a mock at a proxy to a real vendor.
 
 `bedrock-openai` serves Bedrock models through Bedrock's OpenAI-compatible Chat
-Completions and Responses paths, signed with SigV4 like `bedrock-anthropic`. Its
-`baseUrl` carries the `/openai` prefix.
+Completions and Responses paths, signed with SigV4 like `bedrock-anthropic`.
+With `region` set, the default `baseUrl` is
+`https://bedrock-runtime.<region>.amazonaws.com`. The suffix is
+`amazonaws.com.cn` in China and `amazonaws.eu` in the European Sovereign Cloud.
+Set `baseUrl` for an isolated AWS region or to use a VPC, FIPS, or custom
+endpoint. A public regional override must match `region`. Keep credentials,
+query strings, and fragments out of `baseUrl`. The default endpoint for
+`bedrock-openai` includes `/openai`, which explicit endpoints also require.
 
 A `models` entry is a model name, or `{id, dialects}` to narrow that model to
 the dialects it really serves (`openai-chat`, `openai-responses`); Bedrock's
@@ -611,7 +617,8 @@ Directory the bundle is mounted into.
 
 The `iss` the virtual-key path presents to the directory to resolve the key
 owner's groups. Do not add this issuer to `auth.issuers` only for this lookup:
-the gateway would also trust its tokens.
+the gateway would also trust its tokens. An issuer missing from the directory's
+issuer configuration refuses every virtual-key caller with 403.
 
 ### `directory.groupLabels`
 
@@ -678,7 +685,12 @@ keeps the `30s` default.
 Budget webhook receiver base URL, for example
 `https://enterprise-server.toolhive-system:443`. Empty leaves AI Gateway
 ungoverned, with no budget admission and no usage charge, and the render then
-fails unless `budgets.acknowledgeUnmetered` is `true`.
+fails unless `budgets.acknowledgeUnmetered` is `true`. Conversation capture
+forwards the request content to this receiver while the
+`global.stacklok.experiments.insightsClassification` experiment is on, the
+license includes the `feature_insights` entitlement and the channel is not
+Stable. There is no chart-local switch, and the render fails when
+`budgets.capture` is set.
 
 ### `budgets.caBundle.secretName`
 
@@ -739,15 +751,6 @@ audience accepted by Enterprise Manager's budgets receiver.
 
 Requested lifetime, in seconds, of the projected budgets ServiceAccount token.
 Kubernetes rotates the token before expiry.
-
-### `budgets.capture`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Forward the client request body to the receiver (conversation capture). With
-scanning off this sends the raw, unredacted body.
 
 ### `budgets.sessionHeaders`
 
@@ -847,11 +850,12 @@ or a negative `max_records` stops AI Gateway at startup.
 
 ### `networkPolicy.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
-Enable a NetworkPolicy for the AI Gateway pod.
+Render a NetworkPolicy for the gateway pod. Unset (null) follows
+global.stacklok.networkPolicy.enabled; true or false here wins over it.
 
 ### `networkPolicy.ingress.gatewayNamespaces`
 
@@ -985,16 +989,15 @@ field included. Unset, a required entry refuses and an observation entry admits.
 
 **Default:** `""`
 
-(string) Unclassified policy of every built-in hook entry sent the request
-(scanning, guardrails, budgets capture): `refuse` or `admit`. With `refuse`, a
-request whose content holds a field the gateway does not model, a value cut at
-the depth bound, or no content at all is refused with a non-retryable 503 before
-a required entry is called, and an observation entry skips its fire. With
-`admit`, the entries are sent such a request and decide on it themselves. Unset,
-each entry takes its enforcement's default: required entries (scanning,
-guardrails in Enforce mode) refuse, and observation entries (guardrails in
-Monitor mode, budgets capture) admit, so monitoring and capture still see the
-request. Set, it applies to every one of them.
+(string) Unclassified policy of the built-in scanning and guardrails hook
+entries: `refuse` or `admit`. With `refuse`, a request whose content holds a
+field the gateway does not model, a value cut at the depth bound, or no content
+at all is refused with a non-retryable 503 before a required entry is called,
+and an observation entry skips its fire. With `admit`, the entries are sent such
+a request and decide on it themselves. Unset, required entries (scanning,
+guardrails in Enforce mode) refuse, and guardrails in Monitor mode admits, so
+monitoring still sees the request. The budgets conversation capture entry always
+admits and ignores this value, so it still sees the request.
 
 ### `extraEnv`
 
@@ -1147,7 +1150,6 @@ diagnostics:
 enabled: false
 entities: []
 entityActions: []
-extractionFailureAction: block
 hook:
   caMountPath: /etc/scanning-tls
   failurePolicy: Fail
@@ -1275,17 +1277,6 @@ Per-entity overrides of `requestAction`: `entity`, `action` (`block`, `redact`
 or `log-only`), optional `placeholder`, and optional `mode` (`enforce`, the
 default, or `shadow`, which only records the detection).
 
-### `scanning.extractionFailureAction`
-
-**Type:** `string`
-
-**Default:** `"block"`
-
-When the request body's text cannot all be extracted for scanning (invalid JSON,
-an unrecognized input item, or text nested over 32 levels): `block` (403) or
-`continue`, which forwards the unreachable text unscanned with any PII in it,
-still scans the rest, and counts it as unscanned.
-
 ### `scanning.mutationFailureAction`
 
 **Type:** `string`
@@ -1304,10 +1295,11 @@ forwards the match unredacted to the provider.
 Extra request fields the adapter never scans, appended to its built-in list of
 protocol values and never replacing it. Each entry is
 `<type>.<field>[.<key>|[*]]...`, e.g. `computer_call.action.button` or
-`tool_use.input.trace_id`. An unknown type or field, or a path below a string
-field, stops the adapter; a misspelled deeper key skips nothing. A skipped field
-reaches the provider unscanned, and under `tool_use.input` the client picks the
-keys.
+`tool_use.input.trace_id`, and matches a content segment by its body pointer; a
+JSON-encoded string it names is skipped with everything decoded from it. An
+unknown type or field, or a path below a string field, stops the adapter; a
+misspelled deeper key skips nothing. A skipped field reaches the provider
+unscanned, and under `tool_use.input` the client picks the keys.
 
 ### `scanning.diagnostics.includePIIInDebugLogs`
 
@@ -1890,11 +1882,11 @@ without an entry.
 **Default:** `{}`
 
 Per-class overrides, each `Admit` or `Deny`: `nonTextMedia` (image, audio, video
-or a document with no text), `toolResult`, `unrecognizedPart` and
-`unrecognizedShape`. `toolResult` defaults to `Admit`, since agentic clients
-carry tool output on most turns; the rest follow `unscreenableContentPolicy`.
-The adapter sends Bedrock text only, so set `nonTextMedia: Admit` to let media
-through unscreened. One `Deny` blocks.
+or a document with no text), `toolResult` (tool output, including a tool-role
+message) and `unrecognizedPart`. `toolResult` defaults to `Admit`, since agentic
+clients carry tool output on most turns; the rest follow
+`unscreenableContentPolicy`. The adapter sends Bedrock text only, so set
+`nonTextMedia: Admit` to let media through unscreened. One `Deny` blocks.
 
 ### `guardrails.screeningWindowTurns`
 

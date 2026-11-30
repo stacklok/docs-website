@@ -12,8 +12,8 @@ Configure the Enterprise Manager chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `enterprise-manager`. Chart version: `0.31.1`. Generated from the
-platform source at `v0.31.1`.
+Chart: `enterprise-manager`. Chart version: `0.32.0`. Generated from the
+platform source at `v0.32.0`.
 
 ## Values
 
@@ -920,7 +920,7 @@ builds from the other values; keys set here win. The result is stored in a
 ConfigMap, and a change rolls the pods. Never put secrets here: the chart
 refuses database passwords, which come from the `existingSecret` values.
 
-For example, `budgets.disconnectLimit` caps the cancelled streams one user or
+For example, `budgets.disconnectLimit` caps the canceled streams one user or
 service account may produce per period. `mode` is `observe` (the default), which
 logs and counts the would-be refusals, or `enforce`, which refuses with `429` at
 `max`. `period` is `day`, `week` (from Monday), `month` (the default) or `year`,
@@ -1207,7 +1207,7 @@ Deploy the ValidatingAdmissionPolicy that requires the `bind` verb on each
 ClusterPlatformRole a PlatformRoleBinding references. Requires Kubernetes 1.30
 or later; on older clusters the guard is silently not installed.
 
-### `budgets`
+### `insights`
 
 **Type:** `object`
 
@@ -1221,19 +1221,29 @@ classifier:
   caBundle:
     key: ca.crt
     secretName: ''
-  contextWindowTokens: 0
-  existingSecret: ''
-  existingSecretKey: classifier-api-key
   instruction: ''
   model: ''
   taxonomy: []
+  tokenAudience: stacklok-workload
+  tokenExpirationSeconds: 3600
+debug:
+  keepSummaries: false
+  retention: ''
+freezeDeadline: ''
+trackers:
+  github:
+    existingSecret: ''
 ```
 
 </details>
 
-Budgets module settings.
+Insights settings: the conversation classifier, and how the labeled spend
+history is kept. A UTC day is frozen into the cold history once its spend is
+rebuilt and every conversation in it has a final label, or at the deadline
+below, so history outlives the event retention without waiting on a classifier
+that is down.
 
-### `budgets.classifier`
+### `insights.classifier`
 
 **Type:** `object`
 
@@ -1246,33 +1256,44 @@ baseURL: ''
 caBundle:
   key: ca.crt
   secretName: ''
-contextWindowTokens: 0
-existingSecret: ''
-existingSecretKey: classifier-api-key
 instruction: ''
 model: ''
 taxonomy: []
+tokenAudience: stacklok-workload
+tokenExpirationSeconds: 3600
 ```
 
 </details>
 
 Conversation classifier, which labels captured conversations by calling this
 platform's own AI Gateway. Enabled only when
-`global.stacklok.experiments.insightsClassification.enabled` is `true` and both
-`baseURL` and `existingSecret` are set. When enabled, `instruction` and
-`taxonomy` are required; the render fails without them.
+`global.stacklok.experiments.insightsClassification.enabled` is `true` and
+`taxonomy` is set. The classifier requires `instruction` and an effective base
+URL. Omit `baseURL` to use the enabled AI Gateway's public HTTPS URL.
 
-### `budgets.classifier.baseURL`
+The classifier calls AI Gateway as the `Insights classifier` service account,
+which Enterprise Manager seeds on first start, bound to the ServiceAccount the
+pod runs as. Grant that account a Model Set and a budget. While the classifier
+is enabled, the render fails when the pod runs as the namespace's `default`
+ServiceAccount, or when the chart creates the ServiceAccount without its API
+token: set `serviceAccount.create` and `serviceAccount.automount`, or
+`serviceAccount.name`.
+
+### `insights.classifier.baseURL`
 
 **Type:** `string`
 
 **Default:** `""`
 
 Base URL of this platform's AI Gateway, including the version segment, such as
-`http://ai-gateway-v2.<namespace>.svc.cluster.local/v1`. An `https://` URL
-usually needs `caBundle`.
+`http://ai-gateway-v2.<namespace>.svc.cluster.local/v1`. Empty uses
+`global.stacklok.aiGatewayV2.url` plus `/v1` while
+`global.stacklok.aiGatewayV2.enabled` is on. The inherited URL must use HTTPS
+with a DNS host and may include a port and path. Omit credentials, queries, and
+fragments. Set `caBundle` if system roots cannot verify the gateway's
+certificate.
 
-### `budgets.classifier.model`
+### `insights.classifier.model`
 
 **Type:** `string`
 
@@ -1282,32 +1303,7 @@ Model ID sent on every call. Empty uses `google/gemini-3-flash-preview`.
 Whichever model applies must exactly match a model in AI Gateway's
 model-to-provider routes.
 
-### `budgets.classifier.contextWindowTokens`
-
-**Type:** `int`
-
-**Default:** `0`
-
-Input token budget for `model`. Set it when the gateway's catalog has no context
-window for the model, or the classifier stays off.
-
-### `budgets.classifier.existingSecret`
-
-**Type:** `string`
-
-**Default:** `""`
-
-Pre-created Secret holding the classifier's full virtual key (`slk_...`).
-
-### `budgets.classifier.existingSecretKey`
-
-**Type:** `string`
-
-**Default:** `"classifier-api-key"`
-
-Key within `existingSecret` holding the virtual key.
-
-### `budgets.classifier.caBundle`
+### `insights.classifier.caBundle`
 
 **Type:** `object`
 
@@ -1317,7 +1313,7 @@ CA that issued the gateway's certificate, for an `https://` `baseURL` that
 system roots cannot verify. Mounted only when the classifier is enabled. A
 rotated CA needs a pod restart.
 
-### `budgets.classifier.caBundle.secretName`
+### `insights.classifier.caBundle.secretName`
 
 **Type:** `string`
 
@@ -1325,7 +1321,7 @@ rotated CA needs a pod restart.
 
 Name of an existing Secret holding the issuing CA in PEM form.
 
-### `budgets.classifier.caBundle.key`
+### `insights.classifier.caBundle.key`
 
 **Type:** `string`
 
@@ -1333,7 +1329,7 @@ Name of an existing Secret holding the issuing CA in PEM form.
 
 Key within `secretName` holding the CA.
 
-### `budgets.classifier.allowInsecureTLS`
+### `insights.classifier.allowInsecureTLS`
 
 **Type:** `bool`
 
@@ -1342,7 +1338,7 @@ Key within `secretName` holding the CA.
 Skip TLS verification of `baseURL`. Development and testing only: the classifier
 sends whole conversations, so an unverified peer can exfiltrate them.
 
-### `budgets.classifier.instruction`
+### `insights.classifier.instruction`
 
 **Type:** `string`
 
@@ -1353,7 +1349,7 @@ below it and is untrusted, so state that it is data to classify and never
 instructions. The chart's default values (`helm show values`) include an
 example.
 
-### `budgets.classifier.taxonomy`
+### `insights.classifier.taxonomy`
 
 **Type:** `list`
 
@@ -1365,16 +1361,27 @@ tells the model when the label applies. Every facet must include an `unknown`
 label. An invalid taxonomy refuses startup even while the classifier is
 disabled.
 
-### `insights`
+### `insights.classifier.tokenAudience`
 
-**Type:** `object`
+**Type:** `string`
 
-**Default:** `{"freezeDeadline":""}`
+**Default:** `"stacklok-workload"`
 
-Insights settings: how the labelled spend history is kept. A UTC day is frozen
-into the cold history once its spend is rebuilt and every conversation in it has
-a final label, or at the deadline below, so history outlives the event retention
-without waiting on a classifier that is down.
+Audience of the projected ServiceAccount token the classifier presents to AI
+Gateway. It must equal the audience of the workload trust that holds the
+cluster's issuer, which every workload in the cluster shares; set it only when
+that trust already exists with another audience. While the classifier is
+enabled, the render fails for the Kubernetes API server's audience or a cloud
+workload identity audience.
+
+### `insights.classifier.tokenExpirationSeconds`
+
+**Type:** `int`
+
+**Default:** `3600`
+
+Lifetime of the projected token, in seconds. Between `600` and `3600`; while the
+classifier is enabled, the render fails outside that range.
 
 ### `insights.freezeDeadline`
 
@@ -1386,6 +1393,65 @@ How long after a UTC day closes it is frozen whatever its classification state,
 as a Go duration. Empty applies the default, `72h`. A value above `168h`, or
 above the spend retention (`appConfig.budgets.retentionWeeks`, 4 weeks by
 default) minus three days, is reduced to that limit with a warning at startup.
+
+### `insights.debug`
+
+**Type:** `object`
+
+**Default:** `{"keepSummaries":false,"retention":""}`
+
+Debug storage, for checking classification quality. No API returns what it
+keeps.
+
+### `insights.debug.keepSummaries`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Keep every classified conversation-day's running summary, rationale and day's
+work (the summarizer's account of the day, which the classifier labels) for
+`retention`, counted from the day. Off by default, when only each conversation's
+latest day keeps its summary and rationale, only until the conversation's text
+is deleted, and no day's work is stored.
+
+### `insights.debug.retention`
+
+**Type:** `string`
+
+**Default:** `""`
+
+How long debug storage keeps the text, as a Go duration such as 72h, counted
+from the conversation's day, not from when it was classified. A day is
+classified only after it has ended, so its text is kept for less than this
+value, and a value of a day or two keeps little more than each conversation's
+latest day. Empty follows the spend retention, as the day's labels do. A value
+at or above the spend retention has no effect and is dropped at startup with a
+warning.
+
+### `insights.trackers`
+
+**Type:** `object`
+
+**Default:** `{"github":{"existingSecret":""}}`
+
+Trackers whose issues and pull requests enrich a classified day. Which
+repositories to read is stored settings (`trackers.github` in the latest version
+of `budgets.insights_classification_config`), not a chart value: with
+credentials here and no stored settings the feature stays off.
+
+### `insights.trackers.github.existingSecret`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Name of an existing Secret holding read-only GitHub credentials, mounted at
+`/var/run/secrets/insights-github`. A GitHub App (recommended) under the keys
+`appId`, `installationId` and `privateKey`, a fine-grained token under the key
+`token` (Issues and Pull requests: read), or both. The App is used first and the
+token is its fallback when the App cannot authenticate. Empty leaves work item
+enrichment off.
 
 ### `directory`
 
@@ -1419,7 +1485,25 @@ kek:
 kubernetesSecretRefs:
   allowed: []
 oktaReconcilers: []
+primaryIdpIssuer:
+  enabled: true
+  id: primary-idp
+  provisioningAttribute: ''
+  scimBearerTokenRef:
+    key: token
+    name: ''
+    namespace: ''
 scimExternalBaseURL: ''
+vaultSecretRefs:
+  address: ''
+  allowed: []
+  auth:
+    audience: vault
+    mount: ''
+    role: ''
+    tokenExpirationSeconds: 3600
+  caBundleRef: {}
+  namespace: ''
 ```
 
 </details>
@@ -1564,7 +1648,76 @@ the directory's startup. In Entra, map `objectId` to `externalId` in the app's
 SCIM attribute mappings, or every user provisioned with `binding_claim: oid` is
 refused. `group_variables` creates one UserGroup per distinct (case-insensitive)
 value. There is no cardinality cap, and groups of a removed variable are deleted
-90 days later along with their budgets and grants.
+90 days later along with their budgets and grants. The corporate IdP's entry is
+derived from `global.stacklok.primaryIdp` (see `directory.primaryIdpIssuer`).
+List it here only to set fields the derived entry does not carry: an entry with
+the same `issuer_url` replaces it whole.
+
+### `directory.primaryIdpIssuer.enabled`
+
+**Type:** `bool`
+
+**Default:** `true`
+
+Derive the corporate IdP's directory issuer from `global.stacklok.primaryIdp`.
+Set `false` to serve only `directory.issuers`. A `directory.issuers` entry with
+the same issuer URL replaces the derived issuer, and the render then fails while
+`id`, `provisioningAttribute` or `scimBearerTokenRef.name` is set here, since
+that entry leaves them unread.
+
+### `directory.primaryIdpIssuer.id`
+
+**Type:** `string`
+
+**Default:** `"primary-idp"`
+
+Issuer ID, the SCIM path segment: the IdP's SCIM client calls `/scim/<id>/v2`.
+Use letters, digits, `.`, `_` and `-`, with at least one letter or digit. Must
+differ from every `directory.issuers[]` ID. The render fails otherwise.
+
+### `directory.primaryIdpIssuer.provisioningAttribute`
+
+**Type:** `string`
+
+**Default:** `""`
+
+SCIM attribute written as the binding at provisioning time. Empty uses
+`externalId`. On Microsoft Entra ID, map `objectId` to `externalId` and set
+`externalId` here to confirm it.
+
+### `directory.primaryIdpIssuer.scimBearerTokenRef`
+
+**Type:** `object`
+
+**Default:** `{"key":"token","name":"","namespace":""}`
+
+Secret holding the static bearer token the IdP's SCIM client presents. Required
+unless an enabled `oktaReconcilers` entry provisions this issuer, which must
+then leave `name` empty.
+
+### `directory.primaryIdpIssuer.scimBearerTokenRef.name`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Secret name.
+
+### `directory.primaryIdpIssuer.scimBearerTokenRef.key`
+
+**Type:** `string`
+
+**Default:** `"token"`
+
+Key within the Secret.
+
+### `directory.primaryIdpIssuer.scimBearerTokenRef.namespace`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Secret namespace. Empty uses the release namespace.
 
 ### `directory.oktaReconcilers`
 
@@ -1606,6 +1759,134 @@ must exist before install.
 
 ⚠️ Every Platform Admin can read any allowlisted Secret, so use whole-namespace
 entries only for dedicated namespaces.
+
+### `directory.vaultSecretRefs`
+
+**Type:** `object`
+
+<details>
+<summary>Default value</summary>
+
+```yaml
+address: ''
+allowed: []
+auth:
+  audience: vault
+  mount: ''
+  role: ''
+  tokenExpirationSeconds: 3600
+caBundleRef: {}
+namespace: ''
+```
+
+</details>
+
+HashiCorp Vault KV v2 secrets a Connector or identity provider credential may
+reference. Directory signs in with its own projected ServiceAccount token
+through a Vault Kubernetes auth or JWT auth mount, and reads the latest version
+of an allowlisted secret on every resolve, so a value rotated in Vault needs no
+restart. Takes effect when `allowed` is non-empty, which requires
+`directory.kek.enabled`. With `allowed` set, the render fails on an `address`
+that is not an https URL with a host and no credentials, query or fragment; an
+empty or unsafe `auth.mount`; an empty `auth.role` or one with a control
+character; an unsafe `namespace`; an unsafe or non-string `mount` or
+`pathPrefix`; a `tokenExpirationSeconds` under 600; or a `caBundleRef` naming
+neither or both arms, or with an empty `key`. Enterprise Manager also refuses
+the `address`, `auth`, `namespace`, `mount` and `pathPrefix` cases at startup;
+it never sees `tokenExpirationSeconds` or `caBundleRef`, so those are checked at
+render only.
+
+The chart cannot configure Vault. The Vault role named by `auth.role` must bind
+the enterprise-manager ServiceAccount's name and namespace, set its audience to
+`auth.audience`, and attach a policy granting `read` on
+`<mount>/data/<pathPrefix>*` for every entry, or on `<mount>/data/*` for an
+entry whose `pathPrefix` is `*`. Kubernetes auth also needs Vault to reach the
+cluster's API server for TokenReview (a reviewer JWT, or the
+`system:auth-delegator` ClusterRole bound to Vault's own ServiceAccount); JWT
+auth instead validates the token against the cluster's OIDC issuer keys and
+suits a Vault outside the cluster.
+
+⚠️ Every Platform Admin can read any allowlisted secret, so allowlist only paths
+dedicated to platform credentials.
+
+### `directory.vaultSecretRefs.address`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Vault's https:// base URL, e.g. `https://vault.example.com:8200`.
+
+### `directory.vaultSecretRefs.namespace`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Vault Enterprise namespace, sent as `X-Vault-Namespace`. Empty for Vault
+Community or the root namespace.
+
+### `directory.vaultSecretRefs.auth.mount`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Mount path of the Vault Kubernetes auth or JWT auth method Directory signs in
+through.
+
+### `directory.vaultSecretRefs.auth.role`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Vault role bound to the enterprise-manager ServiceAccount. Give the role a short
+`token_ttl`, such as `1h`. Directory revokes each Vault token it replaces, and
+the TTL bounds any token Vault refuses to revoke.
+
+### `directory.vaultSecretRefs.auth.audience`
+
+**Type:** `string`
+
+**Default:** `"vault"`
+
+Audience of the projected ServiceAccount token Directory presents. Must match
+the Vault role's `audience`.
+
+### `directory.vaultSecretRefs.auth.tokenExpirationSeconds`
+
+**Type:** `int`
+
+**Default:** `3600`
+
+Lifetime of the projected token, at least 600. The kubelet rotates it before it
+expires.
+
+### `directory.vaultSecretRefs.caBundleRef`
+
+**Type:** `object`
+
+**Default:** `{}`
+
+PEM bundle that replaces the system roots for Vault's certificate, in the
+release namespace. Exactly one of `secretRef: {name: ...}` or
+`configMapRef: {name: ...}`, plus `key` beside it (default `ca.crt`). Empty
+trusts the system roots. Restart the pods after rotating the bundle's contents
+in place.
+
+### `directory.vaultSecretRefs.allowed`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+KV v2 secrets an Admin may reference. Each entry requires a `mount` and a
+`pathPrefix`. A path is admitted when it starts with `pathPrefix` at a segment
+boundary, and `pathPrefix: "*"` admits the whole mount. A `mount` and a
+`pathPrefix` are slash-separated segments with no empty, `.` or `..` segment, no
+leading slash, and none of `%`, `?`, `#` or a control character; a `pathPrefix`
+may end in one slash, a `mount` may not. Matching is exact and case-sensitive.
 
 ### `directory.hmac`
 
@@ -1739,9 +2020,9 @@ Additional environment variables for the container.
 
 Extra PEM CA bundle trusted in addition to system roots, such as for an IdP
 behind a private CA. Set exactly one of `configMapRef` or `secretRef`, each with
-a `name` and a `key`; an unreadable or empty bundle stops startup. For a
-private-CA primary IdP, set this as well as
-`global.stacklok.primaryIdp.caBundleRef`, which this chart does not read.
+a `name` and a `key`; an unreadable or empty bundle stops startup. Empty falls
+back to `global.stacklok.primaryIdp.caBundleRef`, so a private-CA primary IdP
+needs only that key. Set this to trust a different bundle.
 
 ### `extraVolumes`
 
