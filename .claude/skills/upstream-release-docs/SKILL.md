@@ -57,6 +57,14 @@ When Phase 2 step 4 would normally ask the user for a major feature's "why", ins
 3. Write the "why"/consumer narrative directly into the relevant page using what you learned, translated into reader-facing language rather than the PR's engineering shorthand. This is best-effort; reviewers refine it later.
 4. Defer to `GAPS.md` only when the rationale demonstrably cannot be derived from available sources: the PR points to an internal design doc you cannot access, multiple plausible consumer narratives exist and choosing one would mislead readers, or a release timeline or commitment needs product-team confirmation.
 
+### Unattended session constraints
+
+The automated caller runs the session with no git write access and ends it as soon as you finish your turn. Three rules follow:
+
+- **Leave your edits uncommitted.** Don't try to commit or push. The caller formats, stages, and commits everything you changed after the session ends.
+- **Keep the working tree to real changes.** The caller commits only changes under `docs/`, `static/img/`, `sidebars.ts`, `vercel.json`, and `scripts/lib/crd-intros.mjs`. It reverts edits anywhere else and leaves other new files out. Don't save copies of upstream source, fetched API output, or working notes into the repo. Read the clone in place, and read `gh` output from the tool result instead of redirecting it to a file. The only other files you write are the artifacts below.
+- **Wait for every subagent before moving on.** When you fan out work (Phase 5 verification, for example), launch the agents in the foreground, several in one message if you want them in parallel, and collect their results in the same turn. Ending your turn ends the session, so work still running at that point is lost.
+
 ### Reading the upstream clone
 
 When a caller provides a local clone of the upstream repo at the release tag, read it with the **Read, Grep, and Glob tools**. Prefer it over `gh api contents?ref=<tag>`: it is already at the tag and costs no API quota.
@@ -152,7 +160,7 @@ The consequence of skipping this file is concrete: the workflow falls back to re
 
 **`NO_CHANGES.md`** - if the Phase 3 impact map is empty (no doc-relevant changes for this release), write this at repo root with a one-line explanation and stop. Do not hand-edit any file.
 
-**`SUMMARY.md`** - before the final commit, write a concise list of the hand-written doc changes you made. The caller surfaces it as the PR's "Summary of changes" so reviewers see what shipped without reading the diff. Skip it only when you wrote `NO_CHANGES.md` or made zero hand-edits. Keep it to 3-8 bullets, each formatted as one of:
+**`SUMMARY.md`** - before you finish, write a concise list of the hand-written doc changes you made. The caller surfaces it as the PR's "Summary of changes" so reviewers see what shipped without reading the diff. Skip it only when you wrote `NO_CHANGES.md` or made zero hand-edits. Keep it to 3-8 bullets, each formatted as one of:
 
 - `Added <what> at <path>` - new pages/sections
 - `Updated <what> in <path>` - meaningful prose edits
