@@ -373,7 +373,12 @@ const platformSidebar: SidebarsConfig[string] = [
     },
     items: [
       'platform/enterprise-platform/supported-platforms',
-      'platform/enterprise-platform/deployment',
+      {
+        type: 'category',
+        label: 'Deploy the platform',
+        link: { type: 'doc', id: 'platform/enterprise-platform/deployment' },
+        items: ['platform/enterprise-platform/deploy-suse-rancher'],
+      },
       'platform/enterprise-platform/distributed-deployments',
       'platform/enterprise-platform/airgap-install',
       'platform/enterprise-platform/verify-artifacts',
@@ -479,6 +484,7 @@ const platformSidebar: SidebarsConfig[string] = [
         ],
       },
       'platform/enterprise-manager/degraded-mode',
+      'platform/enterprise-manager/skills',
     ],
   },
 
