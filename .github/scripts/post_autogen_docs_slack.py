@@ -365,7 +365,9 @@ def build_message(content, pr_url, login_to_slack_id):
     not sent a review request.
 
     Reference-only syncs include the linked headline, scope bullets,
-    and an optional owner, without review duties or an owner warning.
+    and optional owners, without review duties or an owner warning.
+    Their requested reviewers join the owner line: any one of them can
+    review and merge generated references.
 
     The owner line comes before the reviewer list because "who merges
     this" is the question the message exists to answer; a five-person
@@ -391,11 +393,24 @@ def build_message(content, pr_url, login_to_slack_id):
         owner_login = owner.strip()
 
     if content.get("reference_only") is True:
-        if owner_login:
+        owners = [owner_login] if owner_login else []
+        reviewers = content.get("reviewers")
+        for reviewer in reviewers if isinstance(reviewers, list) else []:
+            if not isinstance(reviewer, dict):
+                continue
+            login = str(reviewer.get("login") or "").strip()
+            if login and normalize_handle(login) not in {
+                normalize_handle(owner) for owner in owners
+            }:
+                owners.append(login)
+        tags = [reviewer_tag(login, login_to_slack_id) for login in owners]
+        if len(tags) == 1:
+            lines.extend(["", "*Owner:* {}".format(tags[0])])
+        elif tags:
             lines.extend([
                 "",
-                "*Owner:* {}".format(
-                    reviewer_tag(owner_login, login_to_slack_id)
+                "*Owners:* {} - either of you can review and merge.".format(
+                    " ".join(tags)
                 ),
             ])
         return "\n".join(lines)

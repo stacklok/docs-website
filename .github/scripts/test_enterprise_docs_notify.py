@@ -13,13 +13,14 @@ from post_autogen_docs_slack import build_message
 
 
 class EnterpriseDocsNotificationTests(unittest.TestCase):
-    def compose(self, labels, *, stable=False, event="pull_request_target", comment=None, draft=None, author="app/stacklok-octosts"):
+    def compose(self, labels, *, stable=False, event="pull_request_target", comment=None, draft=None, author="app/stacklok-octosts", review_requests=()):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/enterprise-docs-notify.yml").read_text()
         step = workflow.split("      - name: Resolve PR and compose notification\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      # Only the deterministic", 1)[0])
         pr = {
             "author": {"login": author},
             "assignees": [{"login": "release-owner"}],
+            "reviewRequests": list(review_requests),
             "baseRefName": "main", "headRefName": "sep/references-v0.26.0",
             "isCrossRepository": False, "isDraft": (not stable) if draft is None else draft, "state": "OPEN",
             "body": "<!-- sep-docs-stage: stable -->" if stable else "<!-- sep-docs-stage: beta -->",
@@ -61,6 +62,14 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         self.assertIn("all PR checks pass", message)
         self.assertNotIn("Merge only after", message)
         self.assertIn("*Owner:* @release-owner", message)
+
+    def test_stable_promoter_shares_the_owner_line(self):
+        content = self.compose(["autogen-docs"], stable=True, event="issue_comment", review_requests=[
+            {"login": "promoter"}, {"login": "Release-Owner"}, {"name": "Docs team", "slug": "docs"},
+        ])
+        message = build_message(content, content["pr_url"], {"promoter": "U123"})
+        self.assertIn("*Owners:* @release-owner <@U123> - either of you can review and merge.", message)
+        self.assertNotIn("Also review", message)
 
     def test_stable_comment_requires_matching_release_and_ready_state(self):
         for options in (
