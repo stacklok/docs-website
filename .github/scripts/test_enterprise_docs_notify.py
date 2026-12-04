@@ -65,11 +65,22 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
 
     def test_stable_promoter_shares_the_owner_line(self):
         content = self.compose(["autogen-docs"], stable=True, event="issue_comment", review_requests=[
-            {"login": "promoter"}, {"login": "Release-Owner"}, {"name": "Docs team", "slug": "docs"},
+            {"__typename": "User", "login": "promoter"},
+            {"__typename": "User", "login": "Release-Owner"},
+            {"__typename": "Bot", "login": "copilot-pull-request-reviewer"},
+            {"__typename": "Team", "name": "Docs team", "slug": "docs"},
         ])
         message = build_message(content, content["pr_url"], {"promoter": "U123"})
         self.assertIn("*Owners:* @release-owner <@U123> - either of you can review and merge.", message)
+        self.assertNotIn("copilot", message)
         self.assertNotIn("Also review", message)
+
+    def test_three_owners_use_any_wording(self):
+        content = self.compose(["autogen-docs"], stable=True, event="issue_comment", review_requests=[
+            {"__typename": "User", "login": "promoter"}, {"__typename": "User", "login": "rerunner"},
+        ])
+        message = build_message(content, content["pr_url"], {})
+        self.assertIn("*Owners:* @release-owner @promoter @rerunner - any of you can review and merge.", message)
 
     def test_stable_comment_requires_matching_release_and_ready_state(self):
         for options in (

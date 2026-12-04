@@ -409,8 +409,8 @@ def build_message(content, pr_url, login_to_slack_id):
         elif tags:
             lines.extend([
                 "",
-                "*Owners:* {} - either of you can review and merge.".format(
-                    " ".join(tags)
+                "*Owners:* {} - {} of you can review and merge.".format(
+                    " ".join(tags), "either" if len(tags) == 2 else "any"
                 ),
             ])
         return "\n".join(lines)
