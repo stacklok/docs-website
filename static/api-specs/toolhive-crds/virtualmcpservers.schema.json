@@ -1493,7 +1493,7 @@
                         "type": "object"
                       },
                       "insecureAllowHTTP": {
-                        "description": "InsecureAllowHTTP permits plain-HTTP authorization and token endpoint URLs\nfor this upstream. Only for in-cluster development environments (e.g. an\nOAuth2 provider served over HTTP in a kind cluster) where TLS is not\navailable. Never set this in production.",
+                        "description": "InsecureAllowHTTP permits plain-HTTP authorization, token and userinfo\nendpoint URLs for this upstream. Only for in-cluster development\nenvironments (e.g. an OAuth2 provider served over HTTP in a kind cluster)\nwhere TLS is not available. Never set this in production.",
                         "type": "boolean"
                       },
                       "omitScopeOnRefresh": {
@@ -2337,11 +2337,22 @@
                   "description": "Enabled turns code mode on. When false (the default), execute_tool_script is not\nadvertised in tools/list and scripts cannot be executed.",
                   "type": "boolean"
                 },
+                "maxConcurrentScripts": {
+                  "default": 2,
+                  "description": "MaxConcurrentScripts caps how many sandboxed scripts run at once on this vMCP\nserver; another script waits for a free slot until its deadline. A script holds\nits slot until it ends, including while it waits on backends. Defaults to 2 if\nunset. Zero removes the cap: scripts then use up to 128 MiB each with no bound\non the total, so size the pod's memory limit for the expected number of\nconcurrent scripts. Applies only when sandbox is enabled.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "parallelMaxConcurrency": {
                   "default": 10,
                   "description": "ParallelMaxConcurrency caps the number of goroutines a script's parallel() builtin\nmay run concurrently. Defaults to 10 if unset or zero.",
                   "minimum": 1,
                   "type": "integer"
+                },
+                "sandbox": {
+                  "default": true,
+                  "description": "Sandbox runs every script in a separate process with a 128 MiB memory limit\n(enforced on Linux), so a script cannot exhaust vMCP's memory. Defaults to true.\nSetting it to false runs scripts inside the vMCP process with no memory bound:\none script can then allocate until the pod is OOM-killed, failing every request\nit serves. Disable it only when every client that can call execute_tool_script is\nfully trusted.",
+                  "type": "boolean"
                 },
                 "stepLimit": {
                   "default": 100000,
@@ -2657,6 +2668,14 @@
                       "description": "GroupEntityType is the Cedar entity type name used for principal parent\nUIDs synthesised from JWT group/role claims. Defaults to \"THVGroup\" when\nempty. Must match the entity type used in EntitiesJSON for transitive\n`in` checks to resolve. Namespaced names (`Foo::Bar`) are not yet supported.",
                       "type": "string"
                     },
+                    "multiValuedClaims": {
+                      "description": "MultiValuedClaims lists JWT claim names (bare, e.g. \"scp\" or \"scope\")\nwhose value is exposed to Cedar in two normalized forms: \"claim_<name>\"\nas a space-delimited string and \"claimset_<name>\" as a Cedar Set of the\nclaim's elements. Only list claims whose elements never contain spaces,\nsuch as OAuth scopes; do not list group or role claims, because a string\nvalue is split on spaces. See cedar.ConfigOptions.MultiValuedClaims.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array",
+                      "x-kubernetes-list-type": "atomic"
+                    },
                     "policies": {
                       "description": "Policies contains Cedar policy definitions (when Type = \"cedar\").",
                       "items": {
@@ -2920,9 +2939,20 @@
                       },
                       "description": "PerWorkload defines per-workload timeout overrides.",
                       "type": "object"
+                    },
+                    "sessionInit": {
+                      "description": "SessionInit caps the whole backend fan-out when a session is created or\nrestored. BackendInit bounds each backend on its own, but backends are\ninitialised a limited number at a time, so with many stalling backends\nthey queue and the total exceeds BackendInit. Unset or zero means no\noverall cap, the default.\n\nIt is best-effort: backends that have not finished when it expires are\nomitted from that session. On restore, an omitted backend is dropped from\nthe stored session's backend list and is not reconnected for that session.\nIt bounds only backend connection and initialization, not the capability\naggregation that runs afterwards during session registration, and it is a\nsoft bound that relies on backend connectors honouring context\ncancellation. Restore already has its own fixed cap (15s), so a longer\nvalue has no effect there. When both are set, it must not be shorter\nthan BackendInit.",
+                      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+                      "type": "string"
                     }
                   },
-                  "type": "object"
+                  "type": "object",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "sessionInit must not be shorter than backendInit",
+                      "rule": "!has(self.backendInit) || !has(self.sessionInit) || duration(self.sessionInit) == duration('0s') || duration(self.backendInit) <= duration(self.sessionInit)"
+                    }
+                  ]
                 }
               },
               "type": "object"
@@ -3932,6 +3962,16 @@
                     "policies"
                   ],
                   "type": "object"
+                },
+                "multiValuedClaims": {
+                  "description": "MultiValuedClaims lists JWT claim names (bare, e.g. \"scp\" or \"scope\")\nwhose value is exposed to Cedar in two normalized forms: \"claim_<name>\"\nas a space-delimited string and \"claimset_<name>\" as a Cedar Set of the\nclaim's elements. Only list claims whose elements never contain spaces,\nsuch as OAuth scopes; do not list group or role claims, because a string\nvalue is split on spaces (\"Domain Admins\" becomes \"Domain\" and \"Admins\").\nWhen Type is \"configMap\", a multi_valued_claims entry\nin the referenced ConfigMap is overridden by this field if both are set.\nThe override applies only when this list is non-empty: leaving it unset\nor setting it to an empty list keeps the ConfigMap-supplied list, so it\ncannot be used to clear multi_valued_claims from the ConfigMap.",
+                  "items": {
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "x-kubernetes-list-type": "atomic"
                 },
                 "roleClaimName": {
                   "description": "RoleClaimName is the JWT claim key that contains role membership for the\nprincipal. When set, the claim is extracted separately from GroupClaimName\nand both are mapped to the configured GroupEntityType. When Type is\n\"configMap\", a role_claim_name entry in the referenced ConfigMap is\noverridden by this field if both are set.",
