@@ -491,12 +491,13 @@ const platformSidebar: SidebarsConfig[string] = [
 
   {
     type: 'html',
-    value: 'Operate platform clients',
+    value: 'Operate the platform',
     className: 'sidebar-title',
     defaultStyle: false,
   },
 
   'platform/enterprise-cli/index',
+  'platform/reference/metrics',
 
   {
     type: 'html',
