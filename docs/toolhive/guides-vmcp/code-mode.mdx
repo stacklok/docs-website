@@ -14,9 +14,9 @@ significant token usage on the intermediate reasoning.
 Code mode replaces that pattern with a single virtual tool,
 `execute_tool_script`. The agent submits a Starlark script that calls multiple
 backend tools, runs loops and conditionals, fans calls out with `parallel()`,
-and returns one aggregated result. The script executes server-side inside the
-Virtual MCP Server (vMCP) process, so the agent only pays for one round-trip and
-one model turn no matter how many tools the script calls.
+and returns one aggregated result. The Virtual MCP Server (vMCP) runs the script
+server-side, so the agent only pays for one round-trip and one model turn no
+matter how many tools the script calls.
 
 Code mode is opt-in and disabled by default.
 
@@ -206,6 +206,7 @@ spec:
       stepLimit: 100000
       parallelMaxConcurrency: 10
       toolCallTimeout: 30s
+      maxConcurrentScripts: 2
 ```
 
 ### Parameter reference
@@ -216,18 +217,49 @@ Every script execution is also bounded by a fixed one-minute wall-clock timeout
 that caps the total time spent on a single `execute_tool_script` call. This
 bound is not configurable; it protects against scripts that make many sequential
 inner calls each within `toolCallTimeout` but that, combined, would otherwise
-hold a connection open indefinitely.
+hold a connection open indefinitely. Time a script spends waiting for a free
+script slot (see [Script sandbox](#script-sandbox)) counts toward this limit.
+
+The `stepLimit` budget covers the script and all of its `parallel()` callables
+together, so a script that fans out to many heavy callables needs a higher limit
+than the same work done sequentially in a short script.
 
 :::tip[Tuning guidance]
 
 The defaults work for most workloads. Adjust them when:
 
 - A specific workflow legitimately needs more Starlark steps (large `for` loops,
-  complex aggregation). Raise `stepLimit`.
+  complex aggregation, wide `parallel()` fan-out). Raise `stepLimit`.
 - A backend tool is slow and scripts time out at the inner call. Raise
   `toolCallTimeout` for that vMCP.
 - Scripts overwhelm a fragile backend. Lower `parallelMaxConcurrency` so
   `parallel()` runs fewer tool calls at once.
+- Many clients run scripts at the same time and wait for a free slot. Raise
+  `maxConcurrentScripts`, and raise the vMCP pod's memory limit to match.
+
+:::
+
+### Script sandbox
+
+By default, vMCP runs each script in its own sandbox process. On Linux, each
+script is limited to 128 MiB of memory, and a script that exceeds it fails with
+`script exceeded its memory limit (128 MiB)`. On macOS and Windows, such as when
+you run `thv vmcp serve` locally, scripts still run in separate processes but
+their memory isn't limited.
+
+At most `maxConcurrentScripts` scripts (default `2`) run at once on each vMCP
+server, shared across all clients. Additional scripts wait for a free slot. The
+default is sized for the operator's default vMCP memory limit. Setting
+`maxConcurrentScripts` to `0` removes the cap, so make sure the pod's memory
+limit covers 128 MiB for each script you expect to run concurrently.
+
+To run scripts inside the vMCP process instead, set `sandbox: false`.
+
+:::warning
+
+Without the sandbox, scripts have no memory limit, so a single script can
+exhaust vMCP's memory and fail every request it serves. Disable the sandbox only
+when every client that can call `execute_tool_script` is fully trusted.
 
 :::
 
@@ -241,6 +273,10 @@ already permitted to use:
 - Every inner `tools/call` re-enters the same authorization path as a direct
   client call. Cedar policies, scope checks, and per-tool authz all apply.
 - Inner calls do not carry the client's `_meta`; the script originates them.
+- vMCP decodes a script's tool-call arguments the same way as the arguments of a
+  client's `tools/call`, so Cedar policies evaluate script integers as decimals,
+  exactly as they do JSON numbers from a client. Argument names that differ only
+  in letter case, such as `Path` and `path`, are rejected with a script error.
 
 This means code mode is safe to enable alongside
 [Cedar policies](../concepts/cedar-policies.mdx): the policy decides which
@@ -274,6 +310,12 @@ combine the surfaced tools into a single round-trip.
   for the supported subset.
 - Scripts cannot recurse into `execute_tool_script`; the virtual tool is not in
   the bound tool set.
+- A `parallel()` callable can't call `parallel()` itself, so flatten nested
+  fan-out into a single `parallel()` call.
+- After `parallel()` runs, the variables passed in `data` and any values the
+  callables can reach are read-only for the rest of the script.
+- A script can't return a value that contains itself, such as a list appended to
+  itself. The script fails with an error instead.
 - A script that errors at runtime returns the error as a tool-call result with
   `isError: true`, so the agent can adjust its script and retry. Errors do not
   surface as transport-level failures.

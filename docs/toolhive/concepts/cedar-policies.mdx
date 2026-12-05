@@ -260,10 +260,11 @@ ToolHive makes these annotations available as resource attributes during
 `tools/call` authorization, letting you write policies based on what a tool
 **does** rather than what it's **named**.
 
-Not all MCP servers set all annotation fields. Always use Cedar's `has` operator
-to check for an annotation before accessing it, otherwise a missing attribute
-causes a Cedar evaluation error that ToolHive treats as a deny. For the full
-list of annotation attributes and detailed `has` operator guidance, see
+On `tools/call`, a hint the tool doesn't declare takes the MCP default, which
+assumes the riskiest behavior. A call also sees only the hints that its own MCP
+session received from `tools/list`. Guard annotation attributes with Cedar's
+`has` operator so your policies evaluate cleanly during list filtering, where
+undeclared hints are absent. For the defaults and session rules, see
 [Tool annotation attributes](../reference/authz-policy-reference.mdx#tool-annotation-attributes).
 
 ### Annotation policy examples
@@ -296,6 +297,9 @@ forbid(
   !(principal.claim_roles.contains("admin"))
 };
 ```
+
+Because undeclared hints take the MCP defaults on `tools/call`, this rule also
+blocks tools that declare neither `destructiveHint` nor `readOnlyHint: true`.
 
 ## Real-world policy profiles
 
@@ -474,6 +478,11 @@ header, a non-JSON media type, or a near match such as `application/json-rpc`
 returns `400 Invalid or malformed MCP request` before ToolHive forwards the
 request.
 
+ToolHive reads MCP request bodies as UTF-8. It returns `400` for a `POST` that
+declares a charset other than UTF-8 or US-ASCII, declares an empty or ambiguous
+charset, or carries a `Content-Encoding` such as `gzip`. It rejects a body that
+isn't valid UTF-8 as malformed.
+
 This requirement applies to the transparent proxy and standard MCP endpoints. If
 a backend also exposes non-MCP form or upload endpoints, route those endpoints
 outside a Cedar-enabled transparent proxy.
@@ -486,7 +495,7 @@ ToolHive forwards the list request to the MCP server, then automatically filters
 the response based on what the caller is authorized to access:
 
 - `tools/list` shows only tools the user can call (based on `call_tool`
-  policies)
+  policies), plus tools that a `read_tool` policy makes visible
 - `prompts/list` shows only prompts the user can get (based on `get_prompt`
   policies)
 - `resources/list` shows only resources the user can read (based on
@@ -504,6 +513,11 @@ permit(principal, action == Action::"call_tool", resource == Tool::"weather");
 ```
 
 Then `tools/list` will only show the "weather" tool for that user.
+
+To list a tool without allowing every call, such as a tool whose `call_tool`
+permit checks its arguments, add a permit for `Action::"read_tool"`. A
+`read_tool` permit only controls visibility. See
+[Control tool visibility with `read_tool`](../reference/authz-policy-reference.mdx#control-tool-visibility-with-read_tool).
 
 ## Optimizer meta-tool enforcement
 
@@ -647,12 +661,29 @@ groups or roles using the same `principal in THVGroup::"..."` syntax.
    the principal.
 4. Policies using `principal in THVGroup::"<group>"` evaluate correctly.
 
-:::note
-
 If the upstream access token is opaque rather than a JWT, as Google and GitHub
-access tokens are, the authorizer evaluates the claims in the ToolHive-issued
-token instead and doesn't read the upstream ID token. Upstream-only claims such
-as `groups` are then absent.
+access tokens are, the authorizer evaluates the claims in the upstream ID token
+instead. The principal is the ID token's `sub`, and group and role claims come
+from the ID token. If the provider returned no ID token, as with GitHub, the
+authorizer falls back to the claims in the ToolHive-issued token, and the
+principal is ToolHive's internal user ID. An ID token that can't be parsed
+denies the request.
+
+To match the MCP client that presented the token, use the `thv_client_id`
+(String) and `thv_scopes` (Set of Strings) attributes, available on the
+principal and in the context. They always describe the token the client
+presented to ToolHive, whichever upstream token supplies the `claim_`
+attributes. Guard them with `has`, because they're absent when the token doesn't
+carry a client ID or scopes.
+
+:::info[Changed in v0.72.0]
+
+Earlier releases evaluated the ToolHive-issued token's claims whenever the
+upstream access token was opaque. After you upgrade, the principal ID and the
+available claims change for upstreams that return an ID token, such as Google.
+Review policies that key on the principal ID or on `claim_client_id` or
+`claim_scp`, and use `thv_client_id` and `thv_scopes` to match the calling MCP
+client and its scopes.
 
 :::
 
@@ -816,35 +847,39 @@ operations.
 ## Entity attributes
 
 Cedar entities can have attributes that can be used in policy conditions. The
-authorization middleware automatically adds JWT claims and tool arguments as
-attributes to the principal entity.
+authorization middleware automatically adds JWT claims as attributes of the
+principal entity, and tool arguments and annotations as attributes of the
+resource entity. It also adds parents: group memberships on the principal, and
+the MCP server (and vMCP backend) on the resource.
 
 You can also define custom entities with attributes in the `entities_json` field
 of the configuration file:
 
-```json
-{
-  "version": "1.0",
-  "type": "cedarv1",
-  "cedar": {
-    "policies": [
-      "permit(principal, action == Action::\"call_tool\", resource) when { resource.owner == principal.claim_sub };"
-    ],
-    "entities_json": "[
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  policies:
+    - |
+      permit(principal, action == Action::"call_tool", resource) when {
+        resource has owner && resource.owner == principal.claim_sub
+      };
+  entities_json: |
+    [
       {
-        \"uid\": \"Tool::weather\",
-        \"attrs\": {
-          \"owner\": \"user123\"
-        }
+        "uid": { "type": "Tool", "id": "weather" },
+        "attrs": { "owner": "user123" },
+        "parents": []
       }
-    ]"
-  }
-}
+    ]
 ```
 
 This configuration defines a custom entity for the weather tool with an `owner`
 attribute set to `user123`. The policy allows clients to call tools only if they
-own them.
+own them. ToolHive merges declared entities with the entities it builds for each
+request, and attributes you declare take precedence over values from tokens,
+arguments, or the MCP server; see
+[Custom static entities](../reference/authz-policy-reference.mdx#custom-static-entities).
 
 For the complete list of built-in attributes available on each entity type, see
 the [Authorization policy reference](../reference/authz-policy-reference.mdx).
@@ -905,17 +940,23 @@ When policies don't work as expected, follow this systematic approach:
 4. **Check argument types:** Complex arguments (objects, arrays) are not
    available directly. Instead, check for `arg_<key>_present == true`.
 
-### Tool annotations are not available
+### Tool annotations don't match what the server declares
 
 1. **Check MCP server support:** Not all MCP servers set annotation hints on
    their tools. Check the server's `tools/list` response to see which
-   annotations are present.
-2. **Use `has` guards:** Always check `resource has readOnlyHint` before
-   accessing `resource.readOnlyHint`. A missing annotation attribute is not the
-   same as `false`; it simply doesn't exist.
-3. **Verify annotation source:** Annotations come from the MCP server's
-   `tools/list` response, not from the client's `tools/call` request. If you
-   don't see annotations, the MCP server may not be setting them.
+   annotations are present. On `tools/call`, undeclared hints take the MCP
+   defaults.
+2. **Check the session:** If ToolHive logs
+   `tool not seen in a tools/list in this MCP session; applying MCP default annotations`
+   at debug level, the caller didn't list tools in the same MCP session before
+   calling. See
+   [Hints are scoped to the MCP session](../reference/authz-policy-reference.mdx#hints-are-scoped-to-the-mcp-session)
+   for the affected callers and workarounds.
+3. **Use `has` guards:** During list filtering, a missing annotation attribute
+   doesn't exist on the entity, so check `resource has readOnlyHint` before
+   accessing `resource.readOnlyHint`.
+4. **Verify annotation source:** Annotations come from the MCP server's
+   `tools/list` response, not from the client's `tools/call` request.
 
 ### Groups are not working
 
