@@ -11,8 +11,8 @@ Configure the platform chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `stacklok-enterprise-platform`. Chart version: `0.32.0`. Generated from
-the platform source at `v0.32.0`.
+Chart: `stacklok-enterprise-platform`. Chart version: `0.33.0`. Generated from
+the platform source at `v0.33.0`.
 
 ## Values
 
@@ -57,9 +57,12 @@ Install the ToolHive operator and its CRD overlay charts.
 
 Run the Platform MCP server's endpoints while `toolhiveOperator.enabled` is
 true. It is opt-in: the default runs none of them, whatever else is enabled.
-With no endpoints set below, the chart runs an `admin` endpoint while Enterprise
-Manager is enabled, and a `genui` endpoint, which Workspace's generative UI
-needs, while the `generativeUi` experiment is on.
+With no endpoints set below, the chart runs an `admin` endpoint, and a `genui`
+endpoint, which Workspace Chat's generative UI (charts, tables and forms) needs,
+while Workspace is on. Generative UI has no switch of its own. Leaving this off,
+or not registering the `genui` endpoint as a Connector, removes its tools;
+Workspace Chat still draws a tool result in the generative UI contract's shape
+from any other Connector.
 
 ### `platformMcp.image.repository`
 
@@ -126,12 +129,18 @@ and an optional `resources` block with `requests` and `limits` for `cpu` and
 `PLATFORM_MCP_MAX_BODY_BYTES` (default `262144`). The chart sets
 `PLATFORM_MCP_TOOLSETS` and `PLATFORM_MCP_LISTEN_ADDR` itself and fails the
 render when `env` sets either. The server checks the other values at startup.
-Empty runs the default `admin` endpoint while Enterprise Manager is enabled.
-Setting any endpoint replaces `admin`. While the `generativeUi` experiment is
-on, the chart adds a `genui` endpoint unless one of yours runs `genui`, and
-deploys an endpoint of yours that runs only `genui` only while generative UI is
-on. An endpoint that runs `genui` must not also run `admin` or `insights`, or
-the render fails: `genui` takes no token, and those need the caller's.
+Empty runs the default `admin` endpoint. It runs the `admin` and `insights`
+toolsets while the Insights experiment is on
+(`global.stacklok.experiments.insightsClassification`), the license includes the
+`feature_insights` entitlement and the release channel is not Stable, and only
+`admin` otherwise. Setting any endpoint replaces `admin`. While the Insights
+experiment is not on, the chart removes `insights` from the toolsets of an
+endpoint of yours and does not deploy an endpoint that has no other toolset.
+While Workspace is on, the chart adds a `genui` endpoint unless one of yours
+runs `genui`, and deploys an endpoint of yours that runs only `genui` only while
+Workspace is on. An endpoint that runs `genui` must not also run `admin` or
+`insights`, or the render fails: `genui` takes no token, and those need the
+caller's.
 
 ### `platformMcp.networkPolicy.enabled`
 
@@ -195,16 +204,6 @@ the only port it may list is TCP 8080, the proxy port, with no `endPort` and no
 named port: any other port can reach the server pod and skip the proxy's token
 check. The render fails for a rule that does not.
 
-### `enterpriseManager.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Install Enterprise Manager when `global.stacklok.enterpriseManager.enabled` is
-unset. Prefer the global key. The render fails when the global key is false and
-this is true.
-
 ### `registryServer.enabled`
 
 **Type:** `bool`
@@ -216,7 +215,7 @@ Install the standalone Registry Server when
 install notes warn while this one installs it. The render fails when the global
 key is false and this is true. No subchart can read this key, so it derives no
 registry URL: with it alone, set `global.stacklok.registryServer.url`, or the
-render fails while the console or Workspace would get no registry URL.
+render fails while the console would get no registry URL.
 
 ### `preflight.checkEgress`
 
@@ -251,7 +250,8 @@ image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/stacklok-ent
 
 </details>
 
-Container image repository for the preflight enforcement Job.
+Container image repository for the preflight enforcement Job and, when it is not
+the default, the console and Workspace session Secret Jobs.
 `global.stacklok.preflightRunnerImage` takes precedence when set.
 
 ### `preflight.image.tag`
@@ -352,20 +352,15 @@ gRPC listener. Empty leaves authenticated calls denied unless
 
 **Type:** `list`
 
-**Default:** One `system:serviceaccount:<namespace>:<name>` subject for each
-installed caller: Connector Gateway while
-`global.stacklok.connectorGateway.enabled` is true, AI Gateway while
-`global.stacklok.aiGatewayV2.enabled` is true, and Workspace while
-`global.stacklok.experiments.workspace.enabled` is true and the license includes
-the `module_workspace` entitlement. Each `<name>` is the release name when it
-already contains the component's chart name (`connector-gateway`,
-`ai-gateway-v2` or `workspace`), else `<release>-<chart name>`, truncated to 63
-characters.
+**Default:** `[]`
 
-ServiceAccount subjects allowed to call the directory's identity RPCs: Connector
-Gateway, AI Gateway and Workspace. The default derives each one's subject from
-the release name while it is installed. An override replaces the default, so
-keep every caller.
+ServiceAccount subjects allowed to call the directory's identity RPCs, added to
+Directory's known callers. Enterprise Manager admits Connector Gateway, AI
+Gateway v2 and Workspace on its own while their global.stacklok toggles install
+them, each named from its global.stacklok.&#60;component&#62;.fullnameOverride,
+else the release name. A list set here, or an appConfig.directory override, adds
+to those and never removes one; list a caller only when it runs under another
+ServiceAccount. The same holds for every list below.
 
 ### `enterprise-manager.grpc.callerAuth.gatewaySaSubjectAllowlist`
 
@@ -374,8 +369,8 @@ keep every caller.
 **Default:** `[]`
 
 ServiceAccount subjects allowed to call gateway registration RPCs, including
-`EnsureConnectorGateway`. With caller authentication enabled, include Connector
-Gateway's subject or the gateway aborts its startup.
+EnsureConnectorGateway. Connector Gateway is admitted while it is installed and
+caller authentication is on.
 
 ### `enterprise-manager.grpc.callerAuth.credentialSaSubjectAllowlist`
 
@@ -383,93 +378,67 @@ Gateway's subject or the gateway aborts its startup.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call `ResolveSecretRef`. This
-credential-returning RPC has its own allowlist and requires TLS; empty denies
-all callers.
+ServiceAccount subjects allowed to call ResolveSecretRef. This
+credential-returning RPC has its own allowlist and requires TLS. Connector
+Gateway is admitted while it is installed, caller authentication is on and
+directory.kek.enabled is true.
 
 ### `enterprise-manager.grpc.callerAuth.meteringSaSubjectAllowlist`
 
 **Type:** `list`
 
-<details>
-<summary>Default value</summary>
+**Default:** `[]`
 
-```yaml
-- '{{- if dig "stacklok" "connectorGateway" "enabled" false .Values.global
-  -}}system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name
-  }}-connector-gateway{{- end -}}'
-```
-
-</details>
-
-ServiceAccount subjects allowed to submit metering events. Defaults to Connector
-Gateway's derived subject when it is enabled; set the actual subject if a
-ServiceAccount override changes it.
+ServiceAccount subjects allowed to submit metering events. Connector Gateway is
+admitted while it is installed.
 
 ### `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`
 
 **Type:** `list`
 
-<details>
-<summary>Default value</summary>
+**Default:** `[]`
 
-```yaml
-- '{{- if and (dig "stacklok" "connectorGateway" "enabled" false .Values.global)
-  (dig "stacklok" "enterpriseManager" "url" "" .Values.global)
-  -}}system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name
-  }}-connector-gateway{{- end -}}'
-- '{{- if and (dig "stacklok" "aiGatewayV2" "enabled" false .Values.global) (dig
-  "stacklok" "enterpriseManager" "url" "" .Values.global)
-  -}}system:serviceaccount:{{ .Release.Namespace }}:{{ if contains
-  "ai-gateway-v2" .Release.Name }}{{ .Release.Name | trunc 63 | trimSuffix "-"
-  }}{{ else }}{{ printf "%s-ai-gateway-v2" .Release.Name | trunc 63 | trimSuffix
-  "-" }}{{ end }}{{- end -}}'
-```
-
-</details>
-
-ServiceAccount subjects allowed to poll Gateway connectivity over HTTP. Defaults
-derive enabled gateways' subjects when global.stacklok.enterpriseManager.url is
-set; override when naming differs.
+ServiceAccount subjects allowed to poll Gateway connectivity over HTTP.
+Connector Gateway and AI Gateway v2 are admitted while they are installed and
+poll it, and global.stacklok.enterpriseManager.connectivityEnforcement is true.
 
 ### `enterprise-manager.grpc.callerAuth.workloadTrustSaSubjectAllowlist`
 
 **Type:** `list`
 
-<details>
-<summary>Default value</summary>
+**Default:** `[]`
 
-```yaml
-- '{{- if and (dig "stacklok" "connectorGateway" "enabled" false .Values.global)
-  (dig "stacklok" "connectorGateway" "workloadIdentity" "enabled" true
-  .Values.global) -}}system:serviceaccount:{{ .Release.Namespace }}:{{
-  .Release.Name }}-connector-gateway{{- end -}}'
-- '{{- if dig "stacklok" "aiGatewayV2" "enabled" false .Values.global
-  -}}system:serviceaccount:{{ .Release.Namespace }}:{{ if contains
-  "ai-gateway-v2" .Release.Name }}{{ .Release.Name | trunc 63 | trimSuffix "-"
-  }}{{ else }}{{ printf "%s-ai-gateway-v2" .Release.Name | trunc 63 | trimSuffix
-  "-" }}{{ end }}{{- end -}}'
-```
+ServiceAccount subjects allowed to fetch workload trust snapshots. AI Gateway v2
+is admitted while it is installed, and Connector Gateway while it is installed
+with global.stacklok.connectorGateway.workloadIdentity enabled. The Connector
+Gateway entry keys on global values only, because Enterprise Manager cannot read
+the gateway's Directory settings. It is inert where the gateway's path is off:
+the cleartext arm requires grpc.insecure, which bypasses this gate, and a
+gateway with no Directory address never calls.
 
-</details>
+### `enterprise-manager.grpc.callerAuth.enabledModelsSaSubjectAllowlist`
 
-ServiceAccount subjects allowed to fetch workload trust snapshots. Defaults
-derive the enabled AI Gateway's subject, and the Connector Gateway's when
-global.stacklok.connectorGateway.workloadIdentity.enabled is set; override when
-naming differs. The Connector Gateway entry keys on global values only, because
-this chart cannot read the gateway's Directory settings. It is inert where the
-gateway's path is off: the cleartext arm requires grpc.insecure, which bypasses
-this gate, and a gateway with no Directory address never calls.
+**Type:** `list`
+
+**Default:** `[]`
+
+ServiceAccount subjects allowed to read the model list AI Gateway serves
+(GetEnabledModels). AI Gateway v2 is admitted while it is installed and the
+modelCatalog experiment is on.
 
 ### `enterprise-manager.grpc.tls.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
 Enable the TLS listener on the shared gRPC service. Required when
 `enterprise-manager.directory.kek.enabled` is true. Configure exactly one
-certificate source: `issuerRef.name` or `existingSecret`.
+certificate source: `issuerRef.name` or `existingSecret`, or neither to use
+`global.webhooks.issuerRef`. Unset (`null`) follows
+`global.stacklok.enterpriseManager.grpcTls.enabled`; prefer the global, which
+also connects Connector Gateway, AI Gateway v2 and Workspace to the listener. A
+value here that differs from it fails the render.
 
 ### `enterprise-manager.grpc.tls.issuerRef.name`
 
@@ -500,11 +469,14 @@ this or `issuerRef.name` as the certificate source.
 
 ### `enterprise-manager.directory.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
-Enable the Enterprise Manager directory service.
+Enable the Enterprise Manager directory service. Unset (null) follows
+global.stacklok.enterpriseManager.directory.enabled; prefer the global, which
+also points the console at Enterprise Manager. A value here that differs from a
+set global fails the render.
 
 ### `enterprise-manager.directory.scimExternalBaseURL`
 
@@ -512,8 +484,8 @@ Enable the Enterprise Manager directory service.
 
 **Default:** `""`
 
-External HTTPS base URL used in SCIM `Location` headers and member `$ref`
-values. Set it for clients that require absolute URLs.
+External HTTPS base URL used in SCIM Location headers and member $ref values.
+Set it for clients that require absolute URLs.
 
 ### `enterprise-manager.directory.issuers`
 
@@ -669,8 +641,12 @@ deny-list. Never exempt loopback, link-local, or cloud metadata addresses.
 
 Enterprise Manager HTTP API base URL, for example
 `http://enterprise-manager.toolhive-system:9090`. Empty inherits
-`global.stacklok.enterpriseManager.url`. Either source enables the console pages
-backed by it and Directory session authorization.
+`global.stacklok.enterpriseManager.url`, else, while
+`global.stacklok.enterpriseManager.directory.enabled` is true and
+`global.stacklok.primaryIdp.issuer` is set, Enterprise Manager's in-release
+Service (`https` when Enterprise Manager's HTTPS listener is on, with its CA
+verified via `NODE_EXTRA_CA_CERTS`, else `http` on `servicePort`). Any source
+enables the console pages backed by it and Directory session authorization.
 
 ### `toolhive-cloud-ui.apiBaseUrl`
 
@@ -686,8 +662,8 @@ fails the render.
 
 **Type:** `string`
 
-**Default:** `http://<release>-connector-gateway-control-plane.<namespace>:8090`
-while `global.stacklok.connectorGateway.enabled` is true, else empty.
+**Default:** `http://<name>-control-plane.<namespace>:8090` while
+`global.stacklok.connectorGateway.enabled` is true, else empty.
 
 Connector Gateway control-plane API URL for the console. Defaults to the derived
 Service address when the gateway is enabled; set it when naming or ports differ.
@@ -697,18 +673,24 @@ Empty hides the Connectors pages.
 
 **Type:** `string`
 
-**Default:** `http://<service>.<namespace>:8080` while the Workspace experiment
-is on and the license includes `module_workspace`, else empty. `<service>` is
-the release name when it already contains `workspace`, else
-`<release>-workspace`, truncated to 63 characters.
+**Default:**
+`http://<service>.<namespace>:<global.stacklok.workspace.servicePort>` while the
+Workspace experiment is on and the license includes `module_workspace`, else
+empty. `<service>` is `global.stacklok.workspace.fullnameOverride`, else the
+release name when it already contains `workspace`, else `<release>-workspace`,
+truncated to 63 characters.
 
 Front Door URL for the Workspace pages, derived from the `workspace` subchart's
 Service. Rendered only while `global.stacklok.experiments.workspace.enabled` is
 true and the license includes the `module_workspace` entitlement, the same check
 that shows the Workspace pages. The Service name follows the subchart's full
-name: the release name alone when it already contains `workspace`, else
-`<release>-workspace`. Set it by hand when `workspace.fullnameOverride` or
-`workspace.nameOverride` is set.
+name: `global.stacklok.workspace.fullnameOverride`, else the release name alone
+when it already contains `workspace`, else `<release>-workspace`. Rename
+Workspace through that global and move its port with
+`global.stacklok.workspace.servicePort`; the render fails while this default
+names a Service Workspace does not serve (a local `workspace.fullnameOverride`,
+`nameOverride` or `service.port`). Set it when Front Door is reached at another
+address.
 
 ### `toolhive-cloud-ui.localSpeechToTextEnabled`
 
@@ -821,29 +803,6 @@ Container image repository for Workspace.
 Deploy the development MinIO object store for Workspace. Requires
 `workspace.production` to be false.
 
-### `workspace.skills.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Run Workspace's Skills Registry, which is deprecated. Off, so Workspace creates
-no `skillsregistry` schema in its database. Turning it on creates it; turning it
-off again keeps it. The `workspaceSkills` experiment
-(`global.stacklok.experiments.workspaceSkills`) turns skills on with the
-Stacklok Enterprise Platform skills catalog as their source instead, whatever
-this value says.
-
-### `workspace.memory.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Run Workspace's memory: the model's memory tools and the `memory` schema in its
-database. Off, so Workspace creates no `memory` schema. Turning it on creates
-it; turning it off again keeps it and its rows.
-
 ### `workspace.networkPolicy.cloudUI.enabled`
 
 **Type:** `bool`
@@ -868,45 +827,39 @@ connections API there while `workspace.sep.enabled` is true.
 
 **Type:** `string`
 
-**Default:** `<host>:9443` while `global.stacklok.enterpriseManager.enabled` is
-true, else empty. `<host>` is the host of
-`global.stacklok.enterpriseManager.url` when it is a Service name, else
-`<name>.<namespace>.svc`, where `<name>` is the release name when it already
-contains `enterprise-manager`, else `<release>-enterprise-manager`, truncated to
-63 characters.
+**Default:** `<host>:9443`. `<host>` is `<name>.<namespace>.svc`, where `<name>`
+is `global.stacklok.enterpriseManager.fullnameOverride` when set, else the
+release name when it already contains `enterprise-manager`, else
+`<release>-enterprise-manager`, truncated to 63 characters.
 
 Enterprise Manager directory gRPC endpoint (TLS) that Workspace calls. Defaults
-to Enterprise Manager's Service on its gRPC TLS port 9443 while
-`global.stacklok.enterpriseManager.enabled` is on: the host of
-`global.stacklok.enterpriseManager.url` when that host is a Service name
-(`<svc>`, `<svc>.<ns>`, `<svc>.<ns>.svc[.cluster.local]`), else the Service the
-release name derives. The render fails when
-`enterprise-manager.directory.enabled` is off, that host is not Enterprise
-Manager's Service, or `enterprise-manager.grpc.tls` is off or on another port;
-set it then, or when the directory runs elsewhere.
+to Enterprise Manager's Service on its gRPC TLS port 9443: the Service
+`global.stacklok.enterpriseManager.fullnameOverride` names, else the Service the
+release name derives. The render fails when the Directory is off, that host is
+not Enterprise Manager's Service, or `enterprise-manager.grpc.tls` is off or on
+another port; set it then, or when the directory runs elsewhere.
 
 ### `workspace.sep.connections.origin`
 
 **Type:** `string`
 
-**Default:** `http://<host>` while `global.stacklok.enterpriseManager.enabled`
-is true, else empty, with the same `<host>` as the
-`workspace.sep.directory.endpoint` default.
+**Default:** `http://<host>[:<global.stacklok.enterpriseManager.servicePort>]`,
+with the same `<host>` as the `workspace.sep.directory.endpoint` default.
 
 Enterprise Manager origin serving the connections API that Workspace calls.
-Defaults, while `global.stacklok.enterpriseManager.enabled` is on, to Enterprise
-Manager's HTTP Service on port 80: `http://` and the host of
-`workspace.sep.directory.endpoint`'s default. The render fails when that host is
-not Enterprise Manager's Service or `enterprise-manager.service.port` is not 80.
-Set it then, when Enterprise Manager runs elsewhere, or to an `https` origin,
-which Workspace verifies with `workspace.sep.caSecret`.
+Defaults to Enterprise Manager's HTTP Service: `http://`, the host of
+`workspace.sep.directory.endpoint`'s default and
+`global.stacklok.enterpriseManager.servicePort` when it is not 80. The render
+fails when that host is not Enterprise Manager's Service or
+`enterprise-manager.service.port` differs from that port. Set it then, when
+Enterprise Manager runs elsewhere, or to an `https` origin, which Workspace
+verifies with `workspace.sep.caSecret`.
 
 ### `workspace.sep.connectorGateway.controlPlaneOrigin`
 
 **Type:** `string`
 
-**Default:**
-`http://<release>-connector-gateway-control-plane.<namespace>.svc:8090` while
+**Default:** `http://<name>-control-plane.<namespace>.svc:8090` while
 `global.stacklok.connectorGateway.enabled` is true, else empty.
 
 Connector Gateway control-plane origin that Workspace calls to list and manage
@@ -930,7 +883,8 @@ object store, the preflight Job, the Platform MCP ServiceAccount and the
 Replicated SDK. The operator also adds the list to its
 `defaultImagePullSecrets`, which every workload it creates uses, so create the
 Secrets in each namespace that holds MCP servers, virtual MCP servers or
-registries.
+registries. Changing the list restarts the operator, which then rolls every MCP
+server proxy Deployment it manages.
 
 ### `global.stacklok.preflightRunnerImage`
 
@@ -940,10 +894,10 @@ registries.
 
 Full image reference (`repository:tag`) of the preflight runner for the
 preflight enforcement Job and the console and Workspace session Secret bootstrap
-Jobs. Set it when you mirror images. Empty uses `preflight.image` for the
-preflight Job and the default runner image at the chart app version for the
-bootstrap Jobs. While either bootstrap Job is on, the render fails if
-`preflight.image` is customized and this is empty.
+Jobs. Empty uses `preflight.image` for all three, so a mirror of this release's
+runner needs nothing else. While a bootstrap Job runs, a `preflight.image.tag`
+other than the chart's version fails the render until this is set, since an
+older runner lacks the session key tool.
 
 ### `global.stacklok.sessionSecretJobs.apiServerEgress.enabled`
 
@@ -984,24 +938,29 @@ addresses and its ClusterIP. Empty allows any destination.
 
 Turn the NetworkPolicy of every SEP component that ships one on (true) or off
 (false): the console, Connector Gateway, AI Gateway v2, the Registry Server,
-Workspace and the Platform MCP server. Unset leaves each on its own default,
-which is off except for Platform MCP. A component's own networkPolicy.enabled,
-true or false, wins. False turns off Platform MCP's policy, which keeps clients
-from reaching its endpoints without going through Connector Gateway; an endpoint
-that takes no token, such as `genui`, keeps its policy. For the console,
-Connector Gateway, AI Gateway v2 and Registry Server, each policy limits ingress
-to its declared ports (AI Gateway v2 requires
-networkPolicy.ingress.gatewayNamespaces and gatewayPodSelector) and keeps egress
-open while that subchart's allowExternalEgress is true, which re-opens those
-ports and that egress on a cluster with a default-deny policy. Workspace denies
-egress by default. The umbrella admits the in-release Connector Gateway control
-plane while Workspace's policy is on; with workspace.sepGateway.configMapName,
-the render fails until Workspace's networkPolicy admits the control plane in
-that sep.json. Set Workspace peers or `extraEgress` for the IdP and external
-endpoints. PostgreSQL, custom Registry Server URLs, artifact downloads,
-inherited AI Gateway URLs and OTLP can open TCP ports to any destination. These
-rules can widen an existing allowlist. Additional peer rules add access.
-ToolHive operator and customer workload policies are configured separately.
+Workspace, Enterprise Manager's gRPC policy and the Platform MCP server. Unset
+leaves each on its own default, which is off except for Platform MCP. A
+component's own networkPolicy.enabled, true or false, wins. False turns off
+Platform MCP's policy, which keeps clients from reaching its endpoints without
+going through Connector Gateway; an endpoint that takes no token, such as
+`genui`, keeps its policy. For the console, Connector Gateway, AI Gateway v2 and
+Registry Server, each policy limits ingress to its declared ports (AI Gateway v2
+requires networkPolicy.ingress.gatewayNamespaces and gatewayPodSelector) and
+keeps egress open while that subchart's allowExternalEgress is true, which
+re-opens those ports and that egress on a cluster with a default-deny policy.
+Workspace denies egress by default. The umbrella admits the in-release Connector
+Gateway control plane while Workspace's policy is on; with
+workspace.sepGateway.configMapName, the render fails until Workspace's
+networkPolicy admits the control plane in that sep.json. Workspace opens the TCP
+port of each host outside the cluster it calls (the IdP's JWKS URL, the public
+Connector Gateway endpoint, a managed object store, PostgreSQL, inherited AI
+Gateway URLs and OTLP) to any destination; a peer's CIDRs narrow it, and a host
+in the cluster needs a selector peer. These rules can widen an existing
+allowlist. Additional peer rules add access. Enterprise Manager's policy admits
+its HTTP, gRPC and HTTPS callers but not the metrics port (8080), so with it on,
+even with the Directory off, Prometheus needs its own policy to scrape
+Enterprise Manager. ToolHive operator and customer workload policies are
+configured separately.
 
 ### `global.stacklok.sessionHeaders`
 
@@ -1009,9 +968,14 @@ ToolHive operator and customer workload policies are configured separately.
 
 **Default:** `[]`
 
-Ordered request headers used to correlate conversations; the first non-empty
-wins. Empty uses `x-claude-code-session-id`, `x-mecatl-root-session-id`,
-`x-mecatl-session-id`, `session-id`. Changing it rolls the pods that read it.
+Ordered request headers AI Gateway reads a turn's session id from, and forwards,
+to correlate conversations; the first non-empty wins. Empty uses
+`x-claude-code-session-id`, `x-mecatl-root-session-id`, `x-mecatl-session-id`,
+`session-id`. Changing it rolls the pods that read it. AI Gateway sends the
+session id it resolves with each turn, and Enterprise Manager keys capture and
+usage on it, so this is the list to change. Enterprise Manager's own list,
+`operations.sessionHeaders` of `/v1/insights/config`, applies only to a turn a
+gateway sends without a session id.
 
 ### `global.stacklok.directoryGrpcEndpoint`
 
@@ -1042,16 +1006,30 @@ Not read by any subchart. AI Gateway takes its directory transport from its own
 
 **Type:** `object`
 
-**Default:**
-`{"platformSettings":{"connectivityPollIntervalSeconds":5},"url":""}`
+<details>
+<summary>Default value</summary>
 
-Enterprise Manager's install toggle and shared HTTP configuration propagated to
-adopting subcharts. Configure directory gRPC through
-`global.stacklok.directoryGrpcEndpoint`. Set `enabled: true` to install
-Enterprise Manager, after configuring the primary IdP issuer and the expected
-audience. The toggle has no default here, so that an unset key falls back to the
-top-level `enterpriseManager.enabled`; unset and false both leave it off. The
-gateways do not read the toggle.
+```yaml
+connectivityEnforcement: true
+directory:
+  enabled: null
+fullnameOverride: ''
+grpcTls:
+  enabled: null
+platformSettings:
+  connectivityPollIntervalSeconds: 5
+servicePort: null
+url: ''
+webhookAudience: ''
+webhookTls:
+  enabled: null
+```
+
+</details>
+
+Enterprise Manager's shared HTTP configuration propagated to adopting subcharts.
+Enterprise Manager is always installed. Configure directory gRPC through
+`global.stacklok.directoryGrpcEndpoint`.
 
 ### `global.stacklok.enterpriseManager.url`
 
@@ -1061,11 +1039,147 @@ gateways do not read the toggle.
 
 Enterprise Manager HTTP base URL, without a path suffix. Callers append their
 endpoint paths. The console inherits it when
-`toolhive-cloud-ui.enterpriseManagerUrl` is empty. Empty disables features that
-require this address, including Gateway connectivity enforcement. A host shaped
-like a Service name also sets the defaults Workspace uses while
-`workspace.sep.enabled` is true: `workspace.sep.directory.endpoint` (the host on
-port 9443) and `workspace.sep.connections.origin` (`http://` and the host).
+toolhive-cloud-ui.enterpriseManagerUrl is empty (which turns on the console's
+administration pages and Directory session authorization), and the gateways call
+it. The Platform MCP server never reads it. Empty, Connector Gateway, AI Gateway
+v2 and Enterprise Manager's caller allowlist use Enterprise Manager's Service,
+http://&#60;em&#62;.&#60;namespace&#62;.svc, on `servicePort` below; the console
+does not (it derives the Service only when `directory.enabled` and
+`primaryIdp.issuer` are set). The gateways poll their connectivity state at that
+URL unless connectivityEnforcement is false. This key never renames an
+in-release Enterprise Manager Service; set `fullnameOverride` and `servicePort`
+below for an in-release Service. With `fullnameOverride` set, a host shaped like
+a Service name must name that Service, or the render fails.
+
+### `global.stacklok.enterpriseManager.fullnameOverride`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Enterprise Manager's name, for an install that renames it. Its Service,
+ServiceAccount and Secrets take it, the directory key Secrets included, and
+every default that names it follows it: Connector Gateway's approvals webhook
+and internal API caller, Workspace's Directory endpoint and connections origin,
+and the Platform MCP server. Empty derives &#60;release&#62;-enterprise-manager.
+Use this instead of enterprise-manager.fullnameOverride; a local value that
+differs fails the render, as does a `directoryGrpcEndpoint`,
+`ai-gateway-v2.directory.endpoint` or `ai-gateway-v2.budgets.endpoint` still
+naming the release-derived Enterprise Manager Service. Adopting a name on an
+install never renamed fails while its directory key Secrets exist under the old
+name; pin them as `enterprise-manager.directory.hmac.secretName` describes.
+
+### `global.stacklok.enterpriseManager.servicePort`
+
+**Type:** `int`
+
+**Default:** 80
+
+Enterprise Manager's HTTP Service port, from 1 to 65535, and not one of its
+other Service ports (`enterprise-manager.service.grpcPort`, and `grpc.tls.port`
+or `webhookTLS.port` while that listener is on). Its Service and every URL
+derived from it take it: Connector Gateway's and AI Gateway v2's while `url` is
+empty, the console's, Workspace's `sep.connections.origin` and the Platform MCP
+server's. Use this instead of `enterprise-manager.service.port`; a local value
+that differs fails the render, and a local value other than 80 with this unset
+fails it wherever a derived URL is in use.
+
+### `global.stacklok.enterpriseManager.connectivityEnforcement`
+
+**Type:** `bool`
+
+**Default:** `true`
+
+Have Connector Gateway and AI Gateway v2 poll their Gateway connectivity state
+at Enterprise Manager's URL (url, else its Service) and refuse traffic while an
+Admin has them disconnected. The poll authenticates with a ServiceAccount token
+that Enterprise Manager verifies against
+enterprise-manager.grpc.callerAuth.clusterOidcIssuer, so the render fails while
+that is empty. False turns the poll and the gate off in both gateways; AI
+Gateway v2 keeps the URL for its catalog admin check.
+
+### `global.stacklok.enterpriseManager.webhookAudience`
+
+**Type:** `string`
+
+**Default:** `<em>.<namespace>.budgets`
+
+Audience of the token AI Gateway presents to Enterprise Manager's budgets and
+model-access receivers. Empty is `<em>.<namespace>.budgets` (`<em>` from
+`fullnameOverride` above, else the release), so a receiver AI Gateway calls
+elsewhere is never sent a token Enterprise Manager accepts. A set local value
+wins, and the render fails while `enterprise-manager.webhookAuth.audience` (or
+its `appConfig.budgetsWebhook.audience`) and
+`ai-gateway-v2.budgets.tokenProjection.audience` are both set and differ, or
+while AI Gateway sends Enterprise Manager's audience to a budgets or
+model-access endpoint other than Enterprise Manager. AI Gateway inherits it
+while its local value is empty and its budgets endpoint is derived. Enterprise
+Manager inherits it only while AI Gateway calls its receiver with no wiring:
+`global.stacklok.aiGatewayV2.enabled` is true, `global.webhooks.issuerRef.name`
+is set and `global.stacklok.aiGatewayV2.acknowledgeUnmetered` is false.
+Enterprise Manager's HTTPS listener then turns on and
+`ai-gateway-v2.budgets.endpoint` defaults to it. Otherwise Enterprise Manager's
+audience stays empty and its receivers refuse every call.
+
+### `global.stacklok.enterpriseManager.directory.enabled`
+
+**Type:** `string`
+
+**Default:** `nil`
+
+Run Enterprise Manager's Directory. `enterprise-manager.directory.enabled`
+follows it while unset. With `global.stacklok.primaryIdp.issuer` set, the
+console's `enterpriseManagerUrl` also defaults to Enterprise Manager's Service
+(`https://<enterprise-manager>.<namespace>.svc` when Enterprise Manager's HTTPS
+listener is on, verifying its CA via `NODE_EXTRA_CA_CERTS`, else
+`http://<enterprise-manager>.<namespace>.svc` on `servicePort` above), which
+switches on the console's administration pages and its Directory session
+authorization: only an active Directory profile may sign in. Needs a database
+host (`global.postgres.host` or `enterprise-manager.database.host`), a Directory
+issuer for the corporate IdP (derived by default) and matching Service/HTTPS
+ports. Unset changes nothing.
+
+### `global.stacklok.enterpriseManager.grpcTls.enabled`
+
+**Type:** `string`
+
+**Default:** `nil`
+
+Turn on Enterprise Manager's gRPC TLS listener, and connect the other SEP
+components to it with no wiring. Connector Gateway's directory.addr and AI
+Gateway v2's directory.endpoint default to
+&#60;em&#62;.&#60;namespace&#62;.svc:9443 with a projected token, and their CA,
+like Workspace's sep.caSecret, defaults to global.webhooks.caBundleSecret, else
+to Enterprise Manager's &#60;em&#62;-grpc-tls-cert Secret (only ca.crt is
+mounted). With enterprise-manager.grpc.tls.existingSecret, or a
+grpc.tls.issuerRef other than global.webhooks.issuerRef while the bundle is set,
+set each component's CA Secret yourself, or the render fails; Workspace's https
+sep.connections.origin also fails under that other issuer without its own
+sep.caSecret. The derived CA assumes a CA issuer signs both listeners; with a
+SelfSigned issuer, set each component's CA Secret or point grpc.tls.issuerRef at
+a CA issuer. Requires enterprise-manager.grpc.callerAuth.clusterOidcIssuer. AI
+Gateway v2 then resolves every JWT caller in the Directory; set
+ai-gateway-v2.directory.enabled false to keep it off. Unset leaves every
+component as configured.
+
+### `global.stacklok.enterpriseManager.webhookTls.enabled`
+
+**Type:** `bool`
+
+**Default:** `nil`
+
+Turn on Enterprise Manager's HTTPS listener (`webhook-https`, port 443) and
+derive an `https` Enterprise Manager URL for the console.
+`enterprise-manager.webhookTLS.enabled` follows it while unset; a set local
+value that differs fails the render. Unset (`null`) still turns the listener on
+automatically while the derived AI Gateway budgets receiver or the approvals
+experiment (off the Stable channel) is active. Requires
+`global.webhooks.issuerRef.name`. The console verifies the certificate with
+`global.webhooks.caBundleSecret`, else Enterprise Manager's
+`<enterprise-manager>-webhook-tls-cert` Secret (`ca.crt` only). The derived CA
+assumes a CA issuer (or `global.webhooks.caBundleSecret` holding a CA); with a
+`SelfSigned` issuer, `ca.crt` is the leaf certificate and renewing it requires
+rolling the console pods.
 
 ### `global.stacklok.enterpriseManager.platformSettings`
 
@@ -1084,11 +1198,18 @@ the gateways read.
 
 How often, in seconds, Connector Gateway and AI Gateway poll Enterprise Manager
 for the Gateway connectivity state an Admin sets, which decides whether the
-gateway serves traffic. Applies only while
-`global.stacklok.enterpriseManager.url` is set. A disconnect takes effect within
-one interval. Lower it for faster disconnects, at the cost of more requests to
-Enterprise Manager from every gateway replica. Connector Gateway refuses to
-start with an interval below 1 second.
+gateway serves traffic. Applies only while the gateways poll:
+`global.stacklok.enterpriseManager.connectivityEnforcement` is true. A
+disconnect takes effect within one interval. Lower it for faster disconnects, at
+the cost of more requests to Enterprise Manager from every gateway replica. Set
+a whole number of seconds, 1 or more: with connectivity enforcement on, a value
+below 1 stops AI Gateway at startup, and Connector Gateway polls at its 5s
+default instead. With `global.stacklok.experiments.modelCatalog.enabled` on and
+a TLS connection to Enterprise Manager's Directory, AI Gateway also polls
+Enterprise Manager for its models at this interval, whether or not the URL is
+set. That poll truncates a fraction of 1 or more to whole seconds (2.5 polls
+every 2s), takes 0 as the 5s default, and fails the render on a value below 1 or
+one that is not a number.
 
 ### `global.stacklok.experiments.insightsClassification.enabled`
 
@@ -1138,19 +1259,15 @@ installed with `directory.enabled`, `global.redis.host` and
 `global.stacklok.primaryIdp.clientId`: only a token issued to that client, the
 console, can read or approve a request. Its client claim is
 `primaryIdp.clientClaim` (`cid`, `client_id` or `azp`). The gateway builds
-Enterprise Manager's Service and Secret names from the host of
-`global.stacklok.enterpriseManager.url` when that host is a Service name
-(`<svc>`, `<svc>.<ns>`, `<svc>.<ns>.svc[.cluster.local]`), else from the release
-name. With a `nameOverride` or `fullnameOverride` on `enterprise-manager`, set
-that URL to the renamed Service on its `service.port` (80 by default), for
-example `http://enterprise-server.<ns>.svc`, or the `enterprise-manager` render
-refuses the experiment. The URL is also Enterprise Manager's address for AI
-Gateway, Connector Gateway and the console. A URL naming any other Service fails
-the same render, because the gateway would call that Service for approvals. The
-chart generates the HMAC secret and keeps it across upgrades. A renderer that
-cannot read the cluster, such as a GitOps tool, generates a new secret on every
-sync, which briefly denies gated calls while the two pods pick it up. Subject to
-the release-channel guard: it stays off on the Stable channel.
+Enterprise Manager's Service and Secret names from
+`global.stacklok.enterpriseManager.fullnameOverride`, else from the release
+name. Rename Enterprise Manager through
+`global.stacklok.enterpriseManager.fullnameOverride` rather than a local
+`nameOverride` or `fullnameOverride` so both charts derive the same Service and
+Secret names. The chart generates the HMAC secret and keeps it across upgrades.
+A renderer that cannot read the cluster, such as a GitOps tool, generates a new
+secret on every sync, which briefly denies gated calls while the two pods pick
+it up. Subject to the release-channel guard: it stays off on the Stable channel.
 
 ### `global.stacklok.experiments.approvals.tools`
 
@@ -1183,33 +1300,10 @@ Enable the experimental Workspace: the console pages and the Workspace backend
 (the `workspace` subchart). Both also require the `module_workspace` license
 field. Like `fusedConnectors` and unlike the other experiments, it has no
 release-channel guard: a licensed install turns it on from any channel, Stable
-included.
-
-### `global.stacklok.experiments.generativeUi.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Enable generative UI in Workspace Chat: the console draws charts and tables from
-tool results, the Platform MCP server runs the tools as its `genui` endpoint,
-and the Workspace backend sends the model only the text of tool results. Needs
-the `workspace` experiment on too, and `toolhiveOperator.enabled` and
-`platformMcp.enabled` for the endpoint. Subject to the release-channel guard: it
-stays off on the Stable channel.
-
-### `global.stacklok.experiments.workspaceSkills.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Let Workspace Chat use the Stacklok Enterprise Platform skills catalog: the
-`workspace` subchart takes its skills from the catalog with each user's own
-token, and the console offers them in the chat composer's `/` menu. Needs the
-`workspace` experiment on and `workspace.sep.enabled: true`; the render fails
-without `workspace.sep.enabled`. Subject to the release-channel guard: it stays
-off on the Stable channel.
+included. Generative UI in Workspace Chat comes with it: the console draws
+charts, tables and forms from tool results, and the Workspace backend sends the
+model only the text of tool results. The tools run in the Platform MCP server's
+`genui` endpoint (`platformMcp`).
 
 ### `global.stacklok.experiments.platformIdpBearers.enabled`
 
@@ -1269,10 +1363,23 @@ every channel, Stable included.
 
 **Default:** `false`
 
-Reserved for the experimental model catalog, where admins manage in the console
-which models users get and what they cost. Not available in this release: the
-render refuses true. Subject to the release-channel guard: it stays off on the
-Stable channel.
+Enable the experimental model catalog: Enterprise Manager keeps the models AI
+Gateway serves, importing the models listed in `ai-gateway-v2.providers` when it
+starts, and AI Gateway takes its models from Enterprise Manager. AI Gateway
+reads them from Enterprise Manager's Directory over TLS, which needs
+`global.stacklok.enterpriseManager.directory.enabled` and
+`global.stacklok.enterpriseManager.grpcTls.enabled` true, plus
+`enterprise-manager.grpc.callerAuth.clusterOidcIssuer` and a certificate source
+such as `global.webhooks.issuerRef.name`. The Directory holds the catalog, and
+with gRPC TLS on AI Gateway resolves every JWT caller in it, so your callers
+must be provisioned there. AI Gateway reads only the global switch: a Directory
+turned on through the local `enterprise-manager.directory.enabled` alone does
+not count, and the render refuses a local `false` under the global switch.
+Without a TLS connection, or with the global Directory switch unset or false, AI
+Gateway serves the models listed in `ai-gateway-v2.providers` and the install
+notes name what to set. Set `ai-gateway-v2.directory.endpoint` instead only for
+an Enterprise Manager TLS listener outside this release. Subject to the
+release-channel guard: it stays off on the Stable channel.
 
 ### `global.stacklok.experiments.modelCatalogAdmin.enabled`
 
@@ -1280,10 +1387,10 @@ Stable channel.
 
 **Default:** `false`
 
-Internal: reserved for the admin routes and console pages of the experimental
-model catalog, and removed in the next release. Not available in this release:
-the render refuses true. Takes effect only with `modelCatalog` on. Subject to
-the release-channel guard: it stays off on the Stable channel.
+Internal: turns on the admin routes Enterprise Manager serves for the
+experimental model catalog and the console's model catalog pages, and is removed
+in the next release. Takes effect only with `modelCatalog` on. Subject to the
+release-channel guard: it stays off on the Stable channel.
 
 ### `global.stacklok.connectorGateway.enabled`
 
@@ -1293,6 +1400,19 @@ the release-channel guard: it stays off on the Stable channel.
 
 Install Connector Gateway and expose its capability to sibling components. Also
 set `global.stacklok.connectorGatewayId` and `global.stacklok.authServerIssuer`.
+
+### `global.stacklok.connectorGateway.fullnameOverride`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Connector Gateway's name, for an install that renames it. The gateway's Services
+and ServiceAccount take it, and every default that names the gateway follows it:
+Enterprise Manager's internal API and control-plane URLs and caller allowlists,
+the console's connectorGatewayUrl and Workspace's controlPlaneOrigin. Empty
+derives &#60;release&#62;-connector-gateway. Use this instead of
+connector-gateway.fullnameOverride; a local value that differs fails the render.
 
 ### `global.stacklok.connectorGateway.workloadIdentity.enabled`
 
@@ -1322,12 +1442,11 @@ names.
 
 The Registry Server API root, for example `https://registry.example.com`: the
 one place its URL is set. Empty uses the in-cluster `registry-api` Service while
-`enabled` is true. The console (`toolhive-cloud-ui.apiBaseUrl`), Workspace
-(`workspace.registry.url`, while `workspace.sep.enabled` is true and
-`workspace.registry.name` is set) and Enterprise Manager (`server_api_url` in an
-`enterpriseConfig.registry` directive you write) derive their registry URL from
-it, and the render fails while any of them sets a different one. Set it when the
-Registry Server runs elsewhere, or under another Service name or port.
+`enabled` is true. The console (`toolhive-cloud-ui.apiBaseUrl`) and Enterprise
+Manager (`server_api_url` in an `enterpriseConfig.registry` directive you write)
+derive their registry URL from it, and the render fails while either of them
+sets a different one. Set it when the Registry Server runs elsewhere, or under
+another Service name or port.
 
 ### `global.stacklok.aiGatewayV2.enabled`
 
@@ -1349,6 +1468,17 @@ Workspace uses it as `llmGateway.url`. Enterprise Manager uses the HTTPS URL
 plus `/v1` as `insights.classifier.baseURL`. `ai-gateway-v2.httpRoute.hostname`
 defaults to its host. Local overrides take precedence.
 
+### `global.stacklok.aiGatewayV2.fullnameOverride`
+
+**Type:** `string`
+
+**Default:** `""`
+
+AI Gateway v2's name, for an install that renames it. Its objects and
+ServiceAccount take it, and Enterprise Manager's caller allowlist defaults
+follow it. Empty derives `<release>-ai-gateway-v2`. Use this instead of
+`ai-gateway-v2.fullnameOverride`; a local value that differs fails the render.
+
 ### `global.stacklok.aiGatewayV2.maxFrameBytes`
 
 **Type:** `int`
@@ -1363,6 +1493,44 @@ request's tool schemas in its lifecycle frames, so a frame grows with an agent's
 tool surface. A stream holds a few copies of its largest frame, and AI Gateway's
 pod is limited to 256Mi and Workspace's to 512Mi, so raise
 `ai-gateway-v2.resources` and `workspace.resources` before raising this value.
+
+### `global.stacklok.aiGatewayV2.acknowledgeUnmetered`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Render AI Gateway deliberately unmetered, with no budgets receiver.
+`ai-gateway-v2.budgets.acknowledgeUnmetered` acknowledges it too, but Enterprise
+Manager reads only this key: while it is `false`, with Enterprise Manager
+installed and `global.webhooks.issuerRef.name` set, Enterprise Manager serves
+its budgets receiver and AI Gateway calls it with no wiring. With the local key
+`true` and this one `false`, the render fails, so Enterprise Manager never
+accepts budget charges that no metered gateway sends.
+
+### `global.stacklok.workspace.fullnameOverride`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Workspace's name, for an install that renames it. Its Service and ServiceAccount
+take it, and every default that names it follows it: the console's
+`frontDoorUrl` and Enterprise Manager's caller allowlist. Empty derives
+`<release>-workspace`. Use this instead of `workspace.fullnameOverride`; a local
+value that differs fails the render. Workspace itself is switched on by
+`experiments.workspace`.
+
+### `global.stacklok.workspace.servicePort`
+
+**Type:** `int`
+
+**Default:** `8080`
+
+Workspace's Service port, from 1 to 65535. Its Service and the console's
+`frontDoorUrl` default both take it. Use this instead of
+`workspace.service.port`, which moves the Service alone and fails the render
+while `frontDoorUrl` keeps its default.
 
 ### `global.stacklok.consoleUrl`
 
@@ -1411,7 +1579,30 @@ integration.
 
 **Default:** `""`
 
-Existing Secret containing the corporate IdP OAuth client secret.
+Existing Secret containing the corporate IdP OAuth client secret. Set this or
+`vault`, not both: the render fails when both are set.
+
+### `global.stacklok.primaryIdp.clientSecretRef.vault`
+
+**Type:** `object`
+
+**Default:** `{}`
+
+HashiCorp Vault KV v2 secret holding the corporate IdP OAuth client secret, as
+`{mount, path}`, in place of `name`. Enterprise Manager's Directory reads it
+live, so a rotated value applies without a restart. It requires
+`enterprise-manager.directory.kek.enabled` and
+`enterprise-manager.directory.vaultSecretRefs` (address and auth). The Directory
+Vault role needs `read` on this path, and no `vaultSecretRefs.allowed` entry may
+cover it. Connector Gateway reads it through Directory. The render fails when
+`mount` or `path` is not a safe Vault path (segments joined by single slashes,
+none empty, `.` or `..`). The console reads it through the Vault Agent Injector,
+which the Operator installs: set `toolhive-cloud-ui.vaultAgent.auth.role` to a
+Vault Kubernetes-auth role bound to the console's ServiceAccount, with `read` on
+`<mount>/data/<path>`. The console chart creates that ServiceAccount unless
+`toolhive-cloud-ui.serviceAccount.name` names one, and fails the render without
+the role or on the namespace's `default` ServiceAccount. The render fails when
+`name` is also set.
 
 ### `global.stacklok.primaryIdp.clientSecretRef.key`
 
@@ -1419,7 +1610,8 @@ Existing Secret containing the corporate IdP OAuth client secret.
 
 **Default:** `"client-secret"`
 
-Key within the existing Secret that contains the corporate IdP client secret.
+Key within the Secret, or within the Vault secret's data, that holds the
+corporate IdP client secret.
 
 ### `global.stacklok.primaryIdp.scopes`
 
@@ -1617,7 +1809,9 @@ Certificate.
 **Default:** `""`
 
 Secret containing the shared webhook issuer's CA certificate under `ca.crt`.
-Create it in each namespace where a consumer mounts it.
+Create it in each namespace where a consumer mounts it. The Directory clients
+that grpcTls connects trust it too, which assumes a CA issuer: with a SelfSigned
+issuer, set each component's CA Secret.
 
 ### `global.redis.host`
 
@@ -1661,7 +1855,7 @@ authentication.
 **Default:** `""`
 
 Existing Secret containing the Redis password. Create it in every consumer pod's
-namespace. AI Gateway requires the fixed Secret name `redis-auth`.
+namespace.
 
 ### `global.redis.existingSecretKey`
 
@@ -1669,8 +1863,7 @@ namespace. AI Gateway requires the fixed Secret name `redis-auth`.
 
 **Default:** `"redis-password"`
 
-Key containing the Redis password. AI Gateway requires `redis-password`; other
-adopters read this setting.
+Key containing the Redis password.
 
 ### `global.redis.tls.enabled`
 

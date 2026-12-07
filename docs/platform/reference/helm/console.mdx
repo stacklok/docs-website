@@ -11,8 +11,8 @@ Configure the console chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `toolhive-cloud-ui`. Chart version: `0.32.0`. Generated from the platform
-source at `v0.32.0`.
+Chart: `toolhive-cloud-ui`. Chart version: `0.33.0`. Generated from the platform
+source at `v0.33.0`.
 
 ## Values
 
@@ -142,7 +142,11 @@ Override the full name of the resources
 
 **Default:** `false`
 
-Specifies whether a service account should be created
+Specifies whether a service account should be created. The chart also creates
+one when `global.stacklok.primaryIdp.clientSecretRef.vault` is set and `name` is
+empty, since the Vault role must bind to a ServiceAccount the console does not
+share with other pods; `false` does not stop that. To run the console as a
+ServiceAccount you manage, set `name` instead.
 
 ### `serviceAccount.automount`
 
@@ -166,8 +170,10 @@ Annotations to add to the service account
 
 **Default:** `""`
 
-The name of the service account to use (if not set and create is true, a name is
-generated using the fullname template)
+The name of the ServiceAccount the console runs as. Empty uses the console's
+full name when the chart creates the ServiceAccount (`create` is true, or the
+vault arm is set), and `default` otherwise. A name with `create` false names an
+existing ServiceAccount the chart does not create.
 
 ### `podAnnotations`
 
@@ -175,7 +181,37 @@ generated using the fullname template)
 
 **Default:** `{}`
 
-Annotations to add to the pod
+Annotations to add to the pod. They win over the Vault Agent Injector
+annotations the chart renders, so they can carry the injector's per-pod
+overrides (`vault.hashicorp.com/namespace`, `vault.hashicorp.com/ca-cert`).
+
+### `vaultAgent.auth.mount`
+
+**Type:** `string`
+
+**Default:** `"kubernetes"`
+
+Mount path of the Vault Kubernetes auth method the Vault Agent logs in through,
+without the `auth/` prefix, such as `kubernetes` or `k8s/prod`. Read only when
+`global.stacklok.primaryIdp.clientSecretRef.vault` is set. The render fails on
+an empty, `.` or `..` segment, a leading or trailing slash or whitespace, `%`,
+`?`, `#` or a control character.
+
+### `vaultAgent.auth.role`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Vault role the Vault Agent logs in as. Required when
+`global.stacklok.primaryIdp.clientSecretRef.vault` is set: the chart then
+annotates the pod so the Vault Agent Injector, which the Operator installs and
+runs, renders that one key to a file the console re-reads at sign-in. Bind the
+role to the console's own ServiceAccount (the one the chart creates, or a
+dedicated `serviceAccount.name`; the render fails on the namespace's `default`)
+with a policy granting `read` on `<mount>/data/<path>` and nothing else. The
+render fails on leading or trailing whitespace or a control character. The Vault
+address, namespace and CA are the injector's own configuration.
 
 ### `podLabels`
 
@@ -450,10 +486,14 @@ Allow all egress traffic. Every destination is a URL you configure, so set
 **Default:** `[]`
 
 Egress rules (NetworkPolicyEgressRule shape) applied when `allowExternalEgress`
-is `false`. Must cover DNS and every configured destination; a missing one fails
-silently at run time. With the policy enabled, the render fails when this is
-empty and `allowExternalEgress` is `false`, because the pod would have no egress
-at all.
+is `false`. Must cover DNS and every configured destination, including the Vault
+server when `global.stacklok.primaryIdp.clientSecretRef.vault` is set (the Vault
+Agent runs in this pod); a missing one fails silently at run time. When
+`enterpriseManagerUrl` is derived from Enterprise Manager's in-release Service,
+the chart appends the matching Enterprise Manager egress rule (`webhook-https`
+for `https`, `http` for `http`) automatically. With the policy enabled, the
+render fails when this is empty and `allowExternalEgress` is `false`, because
+the pod would have no egress at all.
 
 ### `apiBaseUrl`
 
@@ -516,10 +556,10 @@ Token encryption secret as a plain value, at least 32 characters long. Prefer
 `existingSecret`, which keeps the key out of Helm values. With neither set, a
 Helm hook Job generates the key into `<fullname>-better-auth` in the cluster;
 upgrades reuse it and the Secret survives uninstall. The Job pulls
-`global.stacklok.preflightRunnerImage` (the default runner image when empty) and
-reaches the Kubernetes API through an egress-only hook NetworkPolicy while this
-chart's NetworkPolicy or
-`global.stacklok.sessionSecretJobs.apiServerEgress.enabled` is on. It fails
+`global.stacklok.preflightRunnerImage` (the default runner image when empty; the
+umbrella fills it from a custom `preflight.image`) and reaches the Kubernetes
+API through an egress-only hook NetworkPolicy while this chart's NetworkPolicy
+or `global.stacklok.sessionSecretJobs.apiServerEgress.enabled` is on. It fails
 after 3 minutes under default-deny egress without that switch, or in an
 Istio-injected namespace without native sidecars, where the proxy keeps the pod
 running. Deployers that render without a cluster (Argo CD, `helm template`) must
@@ -558,8 +598,30 @@ Required. Empty inherits `global.stacklok.consoleUrl`.
 **Default:** `""`
 
 Base URL of Enterprise Manager. Required for the administration pages, which
-fail without it. Empty inherits `global.stacklok.enterpriseManager.url`. Once
-set, only an active Directory profile may sign in.
+fail without it. Empty inherits `global.stacklok.enterpriseManager.url`, else,
+while `global.stacklok.enterpriseManager.directory.enabled` is true and
+`global.stacklok.primaryIdp.issuer` is set, Enterprise Manager's Service. When
+Enterprise Manager's HTTPS listener is on (via
+`global.stacklok.enterpriseManager.webhookTls.enabled`, the derived AI Gateway
+budgets receiver, or the approvals experiment off the Stable channel), the
+derived URL is `https://<enterprise-manager>.<namespace>.svc` and the pod trusts
+`global.webhooks.caBundleSecret` (or `<enterprise-manager>-webhook-tls-cert`
+`ca.crt` when `global.webhooks.issuerRef.name` is set) via
+`NODE_EXTRA_CA_CERTS`, merged with `global.stacklok.primaryIdp.caBundleRef` when
+both are configured. The derived CA assumes a CA issuer (or
+`global.webhooks.caBundleSecret` holding a CA): with a `SelfSigned` issuer,
+`ca.crt` is the leaf certificate and renewing it requires rolling the console
+pods. Otherwise the derived URL is
+`http://<enterprise-manager>.<namespace>.svc`, on
+`global.stacklok.enterpriseManager.servicePort` when set and not 80. Once any of
+these resolves, only an active Directory profile may sign in. Only the umbrella
+chart (`stacklok-enterprise-platform`) validates Enterprise Manager's side of a
+derived URL (that Enterprise Manager has a database host so it serves `/v1/me`,
+serves a Directory issuer for `global.stacklok.primaryIdp.issuer`, and matches
+the derived Service name, listener, and port). A standalone install of this
+chart cannot read Enterprise Manager's values, so any mismatch surfaces only at
+sign-in; set `enterpriseManagerUrl` explicitly or verify Enterprise Manager's
+configuration when installing standalone.
 
 ### `gatewayProxyUrl`
 
