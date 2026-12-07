@@ -12,8 +12,8 @@ Configure the Enterprise Manager chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `enterprise-manager`. Chart version: `0.32.0`. Generated from the
-platform source at `v0.32.0`.
+Chart: `enterprise-manager`. Chart version: `0.33.0`. Generated from the
+platform source at `v0.33.0`.
 
 ## Values
 
@@ -161,7 +161,9 @@ Override the name of the chart.
 
 **Default:** `""`
 
-Override the full name of the resources.
+Override the full name of the resources. In the umbrella, rename Enterprise
+Manager with global.stacklok.enterpriseManager.fullnameOverride instead, which
+the other charts follow; a value here that differs from it fails the render.
 
 ### `serviceAccount.create`
 
@@ -278,9 +280,12 @@ Kubernetes Service type.
 
 **Type:** `int`
 
-**Default:** `80`
+**Default:** `global.stacklok.enterpriseManager.servicePort`, else 80.
 
-Service port for the HTTP API.
+Service port for the HTTP API. Under the umbrella, set
+`global.stacklok.enterpriseManager.servicePort` instead, so the URLs the other
+SEP charts derive follow it; a value that differs from a set global fails the
+render, as does a port another listener of this Service uses.
 
 ### `service.targetPort`
 
@@ -310,6 +315,7 @@ Gateway and AI Gateway call.
 callerAuth:
   clusterOidcIssuer: ''
   credentialSaSubjectAllowlist: []
+  enabledModelsSaSubjectAllowlist: []
   gatewaySaSubjectAllowlist: []
   httpSaSubjectAllowlist: []
   meteringSaSubjectAllowlist: []
@@ -318,14 +324,14 @@ callerAuth:
 insecure: false
 networkPolicy:
   allowedClientSelector: {}
-  enabled: false
+  enabled: null
 startupProbe:
   enabled: true
   failureThreshold: 30
   periodSeconds: 2
 tls:
   duration: 2160h
-  enabled: false
+  enabled: null
   existingSecret: ''
   issuerRef:
     kind: ClusterIssuer
@@ -369,6 +375,7 @@ with `grpc.networkPolicy` when enabled.
 ```yaml
 clusterOidcIssuer: ''
 credentialSaSubjectAllowlist: []
+enabledModelsSaSubjectAllowlist: []
 gatewaySaSubjectAllowlist: []
 httpSaSubjectAllowlist: []
 meteringSaSubjectAllowlist: []
@@ -396,13 +403,13 @@ denies every authenticated gRPC call unless `grpc.insecure` is `true`.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on the general `directory.v1` RPCs, such as
-`system:serviceaccount:<namespace>:<release>-connector-gateway` for Connector
-Gateway. Empty rejects all callers. Entries are rendered through `tpl`; empty
-results are dropped.
-
-⚠️ With AI Gateway installed, also add its gateway ServiceAccount, or every
-virtual-key request fails with 503.
+ServiceAccount subjects allowed on the general directory.v1 RPCs, added to
+Directory's known callers: Connector Gateway, AI Gateway v2 and Workspace while
+their global.stacklok toggles install them, each named from its
+global.stacklok.&#60;component&#62;.fullnameOverride, else the release name.
+List a caller here only when it runs under another ServiceAccount. Entries are
+rendered through `tpl`; empty results are dropped. The same holds for every list
+below.
 
 ### `grpc.callerAuth.credentialSaSubjectAllowlist`
 
@@ -410,13 +417,13 @@ virtual-key request fails with 503.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call `ResolveSecretRef`, which returns
-decrypted credentials. Not inherited from `saSubjectAllowlist`. Empty refuses
-only that RPC.
+ServiceAccount subjects allowed to call ResolveSecretRef, which returns
+decrypted credentials. Not inherited from saSubjectAllowlist. Connector Gateway
+is added while it is installed, caller authentication is on and
+directory.kek.enabled is true. Empty, with nothing added, refuses only that RPC.
 
-⚠️ Every subject listed here can read credential plaintext. Add Connector
-Gateway only when it sources the primary IdP from the Directory catalog. Callers
-must also use `grpc.tls`.
+⚠️ Every subject listed here can read credential plaintext. Callers must also
+use grpc.tls.
 
 ### `grpc.callerAuth.gatewaySaSubjectAllowlist`
 
@@ -425,11 +432,10 @@ must also use `grpc.tls`.
 **Default:** `[]`
 
 ServiceAccount subjects allowed on the install-wide gateway RPCs
-(`EnsureConnectorGateway`, `ListAllConnectors`, `ListAllIdentityProviders`).
-Empty refuses only those three.
-
-⚠️ With `clusterOidcIssuer` set, Connector Gateway must be listed here as well
-as in `saSubjectAllowlist`, or it fails to start.
+(EnsureConnectorGateway, ListAllConnectors, ListAllIdentityProviders). Connector
+Gateway is added while it is installed and caller authentication is on
+(clusterOidcIssuer set, grpc.insecure off). Empty, with nothing added, refuses
+only those three.
 
 ### `grpc.callerAuth.workloadTrustSaSubjectAllowlist`
 
@@ -437,9 +443,10 @@ as in `saSubjectAllowlist`, or it fails to start.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call `GetWorkloadTrustSnapshot`: the AI
-Gateway data plane. Entries are rendered through `tpl`; empty results are
-dropped. Empty denies workload credentials.
+ServiceAccount subjects allowed to call GetWorkloadTrustSnapshot. AI Gateway v2
+is added while it is installed, and Connector Gateway while it is installed with
+global.stacklok.connectorGateway.workloadIdentity enabled. Empty, with nothing
+added, denies workload credentials.
 
 ### `grpc.callerAuth.meteringSaSubjectAllowlist`
 
@@ -447,9 +454,9 @@ dropped. Empty denies workload credentials.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on the `metering.v1` `UsageIngest` gRPC surface,
-such as `system:serviceaccount:<namespace>:connector-gateway` for Connector
-Gateway. Empty rejects all callers unless `grpc.insecure` is `true`.
+ServiceAccount subjects allowed on the metering.v1 UsageIngest gRPC surface.
+Connector Gateway is added while it is installed. Empty, with nothing added,
+rejects all callers when the gate is on.
 
 ### `grpc.callerAuth.httpSaSubjectAllowlist`
 
@@ -458,9 +465,22 @@ Gateway. Empty rejects all callers unless `grpc.insecure` is `true`.
 **Default:** `[]`
 
 ServiceAccount subjects allowed on HTTP routes that accept a cluster
-ServiceAccount token (audience `enterprise-manager`), such as the Gateway
-connectivity poll. Verified against `clusterOidcIssuer`. Empty leaves those
-routes on customer-IdP auth only.
+ServiceAccount token (audience "enterprise-manager"), such as the Gateway
+connectivity poll. Verified against clusterOidcIssuer. Connector Gateway and AI
+Gateway v2 are added while they are installed and poll their connectivity state,
+unless global.stacklok.enterpriseManager.connectivityEnforcement is false.
+Empty, with nothing added, leaves those routes on customer-IdP auth only.
+
+### `grpc.callerAuth.enabledModelsSaSubjectAllowlist`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+ServiceAccount subjects allowed to call GetEnabledModels, the model list AI
+Gateway serves. AI Gateway v2 is added while it is installed. Read only while
+the modelCatalog experiment is on. Empty, with nothing added, leaves AI Gateway
+without its models.
 
 ### `grpc.tls`
 
@@ -471,7 +491,7 @@ routes on customer-IdP auth only.
 
 ```yaml
 duration: 2160h
-enabled: false
+enabled: null
 existingSecret: ''
 issuerRef:
   kind: ClusterIssuer
@@ -489,12 +509,15 @@ mesh does not satisfy that.
 
 ### `grpc.tls.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
 Enable the TLS listener and its supporting Certificate, Service port,
-containerPort, and volume mount.
+containerPort, and volume mount. Unset (null) follows
+global.stacklok.enterpriseManager.grpcTls.enabled, which the other SEP charts
+read to dial this listener with no wiring; in the umbrella, a value here that
+differs from it fails the render.
 
 ### `grpc.tls.port`
 
@@ -519,9 +542,10 @@ which the NetworkPolicy matches on.
 
 **Default:** `{"kind":"ClusterIssuer","name":""}`
 
-cert-manager issuer for the serving certificate, separate from
-`global.webhooks.issuerRef`. Set this or `existingSecret`; the chart never
-generates its own CA.
+cert-manager issuer for the serving certificate. With neither this nor
+`existingSecret` set, `global.webhooks.issuerRef` issues it, so clients that
+trust `global.webhooks.caBundleSecret` trust the listener. Set this for a
+different issuer; the chart never generates its own CA.
 
 ### `grpc.tls.issuerRef.name`
 
@@ -569,13 +593,16 @@ How long before expiry cert-manager renews the Certificate. Applies only with
 
 ### `grpc.networkPolicy.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
 Add an ingress NetworkPolicy restricting the gRPC ports to allowed clients.
-Required with `directory.kek.enabled`, and strongly recommended with
-`grpc.insecure`.
+Required with directory.kek.enabled, and strongly recommended with
+grpc.insecure. Unset (null) follows global.stacklok.networkPolicy.enabled; true
+or false here wins over it. It does not admit the metrics port (8080), so
+Prometheus needs its own policy to scrape Enterprise Manager while this one
+selects the pod.
 
 ### `grpc.networkPolicy.allowedClientSelector`
 
@@ -583,15 +610,18 @@ Required with `directory.kek.enabled`, and strongly recommended with
 
 **Default:** `{}`
 
-Pod-label selector for permitted gRPC clients, such as
-`app.kubernetes.io/name: connector-gateway`. An empty selector allows no pods.
+Pod-label selector for permitted gRPC clients. Empty admits Directory's known
+callers in this release by their selector and component labels: Connector
+Gateway, AI Gateway v2 and Workspace while their global.stacklok toggles install
+them. A selector set here replaces them. With webhookTLS on, the policy also
+admits the HTTPS listener's callers.
 
 ### `webhookTLS`
 
 **Type:** `object`
 
 **Default:**
-`{"duration":"2160h","enabled":false,"port":443,"renewBefore":"720h","targetPort":8443}`
+`{"duration":"2160h","enabled":null,"port":443,"renewBefore":"720h","targetPort":8443}`
 
 Additional TLS listener on the HTTP server, used by AI Gateway's budgets webhook
 and by Connector Gateway's approvals webhook. The plain listener is unaffected.
@@ -600,12 +630,18 @@ and by Connector Gateway's approvals webhook. The plain listener is unaffected.
 
 **Type:** `bool`
 
-**Default:** `false`
+**Default:** `nil`
 
 Enable the TLS listener and its supporting Certificate, Service port, and volume
 mount. Turned on automatically while the approvals experiment
 (`global.stacklok.experiments.approvals.enabled`) is on, which also needs `port`
-to stay `443`; the render fails otherwise.
+443 below. Unset (`null`), it follows
+`global.stacklok.enterpriseManager.webhookTls.enabled` when set (prefer the
+global so the console derives an `https` URL too), else turns on while AI
+Gateway calls this budgets receiver with no wiring:
+`global.stacklok.aiGatewayV2.enabled` is true, `global.webhooks.issuerRef.name`
+is set, and `global.stacklok.aiGatewayV2.acknowledgeUnmetered` is not true.
+`false` keeps it off.
 
 ### `webhookTLS.port`
 
@@ -645,9 +681,9 @@ How long before expiry cert-manager renews the Certificate.
 
 **Type:** `object`
 
-**Default:** `{"audience":""}`
+**Default:** `{"audience":"","callerSubjects":[]}`
 
-Webhook caller authentication.
+Webhook caller authentication for the budgets and model-access receivers.
 
 ### `webhookAuth.audience`
 
@@ -656,8 +692,25 @@ Webhook caller authentication.
 **Default:** `""`
 
 Audience the webhook caller's token must carry. Must match the audience AI
-Gateway requests for its budgets webhook calls. Empty rejects every webhook
-call.
+Gateway requests for its budgets webhook calls. Empty inherits
+`global.stacklok.enterpriseManager.webhookAudience`, else
+`<name>.<namespace>.budgets` (`<name>` from
+`global.stacklok.enterpriseManager.fullnameOverride`, else the release), while
+the TLS listener is on and AI Gateway calls this receiver with no wiring (see
+`webhookTLS.enabled`). Empty otherwise rejects every webhook call.
+`appConfig.budgetsWebhook.audience` wins over it.
+
+### `webhookAuth.callerSubjects`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+ServiceAccount subjects (`system:serviceaccount:<namespace>:<name>`) allowed to
+call; a token with the audience from any other is refused with 403. Empty admits
+AI Gateway v2's ServiceAccount alone while the audience is inherited, and any
+caller with the audience otherwise. `appConfig.budgetsWebhook.callerSubjects`
+(comma-separated) wins over it.
 
 ### `resources`
 
@@ -938,7 +991,7 @@ defaults to `3`.
 admin:
   existingSecret: ''
   existingSecretKey: postgres-admin-password
-  user: ''
+  user: enterprise_manager_admin
 caBundleRef: {}
 dynamicAuth: {}
 existingSecret: ''
@@ -948,11 +1001,11 @@ maxConns: 0
 migration:
   existingSecret: ''
   existingSecretKey: postgres-migration-password
-  user: ''
-name: ''
+  user: enterprise_manager_migrator
+name: enterprise_manager
 port: 0
 sslMode: ''
-user: ''
+user: enterprise_manager
 ```
 
 </details>
@@ -961,7 +1014,10 @@ PostgreSQL configuration for the directory and other persistent modules.
 Connection fields (`host`, `port`, `sslMode`, `caBundleRef`, `dynamicAuth`) and
 the app password Secret fall back to `global.postgres`. The database `name`, the
 roles (`user`, `migration.user`, `admin.user`), and the migration and admin
-credentials must be set here.
+credentials must be set here. Enterprise Manager creates neither the database
+nor the roles: create them on the server, under the default names below or your
+own. Blanking one to `""`, or leaving the migration or admin password Secret
+empty without `dynamicAuth`, fails the render while a host is configured.
 
 ### `database.host`
 
@@ -984,7 +1040,7 @@ PostgreSQL port. `0` uses `global.postgres.port`, otherwise `5432`.
 
 **Type:** `string`
 
-**Default:** `""`
+**Default:** `"enterprise_manager"`
 
 Name of the Enterprise Manager database. Does not fall back to
 `global.postgres`.
@@ -993,11 +1049,12 @@ Name of the Enterprise Manager database. Does not fall back to
 
 **Type:** `string`
 
-**Default:** `""`
+**Default:** `"enterprise_manager"`
 
 Application database role. Must be a non-superuser without `BYPASSRLS`, distinct
 from `migration.user`; otherwise row-level security is silently void and users
-can read each other's data.
+can read each other's data. The render fails when it equals `migration.user` or
+`admin.user`.
 
 ### `database.sslMode`
 
@@ -1067,10 +1124,11 @@ role needs `GRANT rds_iam`.
 
 **Type:** `string`
 
-**Default:** `""`
+**Default:** `"enterprise_manager_migrator"`
 
-Database role that runs schema migrations. Must differ from `user`. Empty uses
-`user`, which leaves row-level security void.
+Database role that runs schema migrations at boot and owns the schemas, usually
+the database owner. Needs `CREATEROLE` to create each module's role. Must differ
+from `user`.
 
 ### `database.migration.existingSecret`
 
@@ -1078,7 +1136,8 @@ Database role that runs schema migrations. Must differ from `user`. Empty uses
 
 **Default:** `""`
 
-Secret holding the migration role's password under `existingSecretKey`.
+Secret holding the migration role's password under `existingSecretKey`. Required
+whenever a host is configured, unless `dynamicAuth` is set.
 
 ### `database.migration.existingSecretKey`
 
@@ -1092,21 +1151,28 @@ Key within `migration.existingSecret` holding the password.
 
 **Type:** `object`
 
-**Default:**
-`{"existingSecret":"","existingSecretKey":"postgres-admin-password","user":""}`
+<details>
+<summary>Default value</summary>
+
+```yaml
+existingSecret: ''
+existingSecretKey: postgres-admin-password
+user: enterprise_manager_admin
+```
+
+</details>
 
 `BYPASSRLS` role for the directory's cross-user reads and connector deletion.
-Without it those return errors (deleting a connector answers `503`). The
-migration role needs `SUPERUSER` or `CREATEROLE` to grant `BYPASSRLS`; on
-managed Postgres, run `ALTER ROLE <admin_user> BYPASSRLS` beforehand.
 
 ### `database.admin.user`
 
 **Type:** `string`
 
-**Default:** `""`
+**Default:** `"enterprise_manager_admin"`
 
-Database role with `BYPASSRLS`.
+Database role with `BYPASSRLS`. Create it `WITH BYPASSRLS`: Enterprise Manager
+checks the attribute at boot and refuses to start without it. Must differ from
+`user`.
 
 ### `database.admin.existingSecret`
 
@@ -1114,7 +1180,8 @@ Database role with `BYPASSRLS`.
 
 **Default:** `""`
 
-Secret holding the admin role's password under `existingSecretKey`.
+Secret holding the admin role's password under `existingSecretKey`. Required
+whenever a host is configured, unless `dynamicAuth` is set.
 
 ### `database.admin.existingSecretKey`
 
@@ -1221,15 +1288,8 @@ classifier:
   caBundle:
     key: ca.crt
     secretName: ''
-  instruction: ''
-  model: ''
-  taxonomy: []
   tokenAudience: stacklok-workload
   tokenExpirationSeconds: 3600
-debug:
-  keepSummaries: false
-  retention: ''
-freezeDeadline: ''
 trackers:
   github:
     existingSecret: ''
@@ -1237,11 +1297,14 @@ trackers:
 
 </details>
 
-Insights settings: the conversation classifier, and how the labeled spend
-history is kept. A UTC day is frozen into the cold history once its spend is
-rebuilt and every conversation in it has a final label, or at the deadline
-below, so history outlives the event retention without waiting on a classifier
-that is down.
+Insights settings that belong to the deployment: the classifier's wiring and
+identity, and the tracker credentials. What Insights keeps and how it paces its
+work (the freeze deadline, the classify sweep, text retention, debug storage) is
+stored through `/v1/insights/config` (`operations` and `privacy`), not set here.
+A UTC day is frozen into the cold history once its spend is rebuilt and every
+conversation in it has a final label, or at the freeze deadline
+(`operations.freezeDeadline`), so history outlives the event retention without
+waiting on a classifier that is down.
 
 ### `insights.classifier`
 
@@ -1256,9 +1319,6 @@ baseURL: ''
 caBundle:
   key: ca.crt
   secretName: ''
-instruction: ''
-model: ''
-taxonomy: []
 tokenAudience: stacklok-workload
 tokenExpirationSeconds: 3600
 ```
@@ -1266,10 +1326,15 @@ tokenExpirationSeconds: 3600
 </details>
 
 Conversation classifier, which labels captured conversations by calling this
-platform's own AI Gateway. Enabled only when
-`global.stacklok.experiments.insightsClassification.enabled` is `true` and
-`taxonomy` is set. The classifier requires `instruction` and an effective base
-URL. Omit `baseURL` to use the enabled AI Gateway's public HTTPS URL.
+platform's own AI Gateway. Wired whenever
+`global.stacklok.experiments.insightsClassification.enabled` is `true`, and then
+requires an effective base URL. Omit `baseURL` to use the enabled AI Gateway's
+public HTTPS URL.
+
+What it classifies against is not a chart value. The taxonomy, the instruction,
+the models, the size gate and the worked examples are the `classification`
+settings of `/v1/insights/config`, which an admin sets with `PATCH` after the
+rollout. Insights stays off until they and `privacy.minGroupSize` are set.
 
 The classifier calls AI Gateway as the `Insights classifier` service account,
 which Enterprise Manager seeds on first start, bound to the ServiceAccount the
@@ -1292,16 +1357,6 @@ Base URL of this platform's AI Gateway, including the version segment, such as
 with a DNS host and may include a port and path. Omit credentials, queries, and
 fragments. Set `caBundle` if system roots cannot verify the gateway's
 certificate.
-
-### `insights.classifier.model`
-
-**Type:** `string`
-
-**Default:** `""`
-
-Model ID sent on every call. Empty uses `google/gemini-3-flash-preview`.
-Whichever model applies must exactly match a model in AI Gateway's
-model-to-provider routes.
 
 ### `insights.classifier.caBundle`
 
@@ -1338,29 +1393,6 @@ Key within `secretName` holding the CA.
 Skip TLS verification of `baseURL`. Development and testing only: the classifier
 sends whole conversations, so an unverified peer can exfiltrate them.
 
-### `insights.classifier.instruction`
-
-**Type:** `string`
-
-**Default:** `""`
-
-Instruction every classifier prompt starts with. The conversation is appended
-below it and is untrusted, so state that it is data to classify and never
-instructions. The chart's default values (`helm show values`) include an
-example.
-
-### `insights.classifier.taxonomy`
-
-**Type:** `list`
-
-**Default:** `[]`
-
-Free-form list of facets, each with a closed set of labels. Each entry has a
-`facet` name and a `labels` list whose items carry a `name` and a `gloss` that
-tells the model when the label applies. Every facet must include an `unknown`
-label. An invalid taxonomy refuses startup even while the classifier is
-disabled.
-
 ### `insights.classifier.tokenAudience`
 
 **Type:** `string`
@@ -1383,52 +1415,6 @@ workload identity audience.
 Lifetime of the projected token, in seconds. Between `600` and `3600`; while the
 classifier is enabled, the render fails outside that range.
 
-### `insights.freezeDeadline`
-
-**Type:** `string`
-
-**Default:** `""`
-
-How long after a UTC day closes it is frozen whatever its classification state,
-as a Go duration. Empty applies the default, `72h`. A value above `168h`, or
-above the spend retention (`appConfig.budgets.retentionWeeks`, 4 weeks by
-default) minus three days, is reduced to that limit with a warning at startup.
-
-### `insights.debug`
-
-**Type:** `object`
-
-**Default:** `{"keepSummaries":false,"retention":""}`
-
-Debug storage, for checking classification quality. No API returns what it
-keeps.
-
-### `insights.debug.keepSummaries`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Keep every classified conversation-day's running summary, rationale and day's
-work (the summarizer's account of the day, which the classifier labels) for
-`retention`, counted from the day. Off by default, when only each conversation's
-latest day keeps its summary and rationale, only until the conversation's text
-is deleted, and no day's work is stored.
-
-### `insights.debug.retention`
-
-**Type:** `string`
-
-**Default:** `""`
-
-How long debug storage keeps the text, as a Go duration such as 72h, counted
-from the conversation's day, not from when it was classified. A day is
-classified only after it has ended, so its text is kept for less than this
-value, and a value of a day or two keeps little more than each conversation's
-latest day. Empty follows the spend retention, as the day's labels do. A value
-at or above the spend retention has no effect and is dropped at startup with a
-warning.
-
 ### `insights.trackers`
 
 **Type:** `object`
@@ -1436,9 +1422,9 @@ warning.
 **Default:** `{"github":{"existingSecret":""}}`
 
 Trackers whose issues and pull requests enrich a classified day. Which
-repositories to read is stored settings (`trackers.github` in the latest version
-of `budgets.insights_classification_config`), not a chart value: with
-credentials here and no stored settings the feature stays off.
+repositories to read is a stored setting (`trackers.github` in the
+`classification` section of `/v1/insights/config`), not a chart value: with
+credentials here and no stored setting the feature stays off.
 
 ### `insights.trackers.github.existingSecret`
 
@@ -1470,10 +1456,11 @@ connectorGateway:
   url: ''
 connectorVerification:
   enabled: true
-enabled: false
+enabled: null
 hmac:
   existingSecret: ''
   existingSecretKey: hmac-key
+  secretName: ''
 issuers: []
 kek:
   enabled: false
@@ -1482,6 +1469,7 @@ kek:
   externallyManagedNetworkPolicy: false
   externallyManagedRBAC: false
   generate: false
+  secretName: ''
 kubernetesSecretRefs:
   allowed: []
 oktaReconcilers: []
@@ -1512,11 +1500,14 @@ Directory service: provisions users and groups from SCIM 2.0 IdPs.
 
 ### `directory.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
-Enable the directory service.
+Enable the directory service. Unset (null) follows
+global.stacklok.enterpriseManager.directory.enabled; true or false here wins in
+this chart, and in the umbrella a value that differs from a set global fails the
+render.
 
 ### `directory.scimExternalBaseURL`
 
@@ -1785,22 +1776,26 @@ HashiCorp Vault KV v2 secrets a Connector or identity provider credential may
 reference. Directory signs in with its own projected ServiceAccount token
 through a Vault Kubernetes auth or JWT auth mount, and reads the latest version
 of an allowlisted secret on every resolve, so a value rotated in Vault needs no
-restart. Takes effect when `allowed` is non-empty, which requires
-`directory.kek.enabled`. With `allowed` set, the render fails on an `address`
-that is not an https URL with a host and no credentials, query or fragment; an
-empty or unsafe `auth.mount`; an empty `auth.role` or one with a control
-character; an unsafe `namespace`; an unsafe or non-string `mount` or
-`pathPrefix`; a `tokenExpirationSeconds` under 600; or a `caBundleRef` naming
-neither or both arms, or with an empty `key`. Enterprise Manager also refuses
-the `address`, `auth`, `namespace`, `mount` and `pathPrefix` cases at startup;
-it never sees `tokenExpirationSeconds` or `caBundleRef`, so those are checked at
-render only.
+restart. Takes effect when `allowed` is non-empty or
+`global.stacklok.primaryIdp.clientSecretRef.vault` is set; either requires
+`directory.kek.enabled`, `address`, `auth.mount` and `auth.role`. In both cases
+the render fails on an `address` that is not an https URL with a host and no
+credentials, query or fragment; an empty or unsafe `auth.mount`; an empty
+`auth.role` or one with a control character; an unsafe `namespace`; an unsafe or
+non-string `mount` or `pathPrefix`; a `tokenExpirationSeconds` under 600; or a
+`caBundleRef` naming neither or both arms, or with an empty `key`. With the
+primary IdP's secret in Vault, the render also fails on an `allowed` entry that
+covers the primary's path, because no Platform Admin may reference that secret.
+Enterprise Manager also refuses the `address`, `auth`, covering-entry,
+`namespace`, `mount` and `pathPrefix` cases at startup; it never sees
+`tokenExpirationSeconds` or `caBundleRef`, so those are checked at render only.
 
 The chart cannot configure Vault. The Vault role named by `auth.role` must bind
 the enterprise-manager ServiceAccount's name and namespace, set its audience to
 `auth.audience`, and attach a policy granting `read` on
 `<mount>/data/<pathPrefix>*` for every entry, or on `<mount>/data/*` for an
-entry whose `pathPrefix` is `*`. Kubernetes auth also needs Vault to reach the
+entry whose `pathPrefix` is `*`, and on `<mount>/data/<path>` for the primary
+IdP's secret when it is in Vault. Kubernetes auth also needs Vault to reach the
 cluster's API server for TokenReview (a reviewer JWT, or the
 `system:auth-delegator` ClusterRole bound to Vault's own ServiceAccount); JWT
 auth instead validates the token against the cluster's OIDC issuer keys and
@@ -1892,15 +1887,32 @@ may end in one slash, a `mount` may not. Matching is exact and case-sensitive.
 
 **Type:** `object`
 
-**Default:** `{"existingSecret":"","existingSecretKey":"hmac-key"}`
+**Default:**
+`{"existingSecret":"","existingSecretKey":"hmac-key","secretName":""}`
 
 HMAC key used to hash virtual API keys. With `existingSecret` empty, Enterprise
-Manager creates the Secret `<release>-directory-hmac` itself. To bring your own,
-set `existingSecret` to a Secret whose `existingSecretKey` holds a key of at
-least 32 bytes.
+Manager creates the Secret `secretName` itself. To bring your own, set
+`existingSecret` to a Secret whose `existingSecretKey` holds a key of at least
+32 bytes.
 
 ⚠️ Switching between a generated and your own Secret, or changing
-`existingSecret`, after keys are issued invalidates every existing virtual key.
+`existingSecret` or the Secret's name, after keys are issued invalidates every
+existing virtual key.
+
+### `directory.hmac.secretName`
+
+**Type:** `string`
+
+**Default:** `""`
+
+The Secret Enterprise Manager creates while `existingSecret` is empty. Empty
+means `<fullname>-directory-hmac`, so renaming Enterprise Manager, through
+`fullnameOverride` or `global.stacklok.enterpriseManager.fullnameOverride`,
+moves it. The render fails while the Secret exists under the release-derived
+name and not the new one; set this to the existing Secret to keep the key.
+`helm template` cannot check, so render-only deployers set this to the existing
+Secret before renaming; Enterprise Manager reads or creates it in the cluster,
+so the pin is safe there.
 
 ### `directory.kek`
 
@@ -1916,6 +1928,7 @@ existingSecretKey: kek
 externallyManagedNetworkPolicy: false
 externallyManagedRBAC: false
 generate: false
+secretName: ''
 ```
 
 </details>
@@ -1949,10 +1962,21 @@ Existing KEK Secret in the release namespace. Required for Argo CD and other
 
 **Default:** `false`
 
-Have the chart generate a version-1 key on first install. ⚠️ Under
-render-and-apply GitOps every sync generates a new key and makes stored
-credentials unreadable; use `existingSecret` there. Never delete the Secret to
-rotate; add a new version.
+Have the chart generate a version-1 key on first install, in the Secret
+`secretName`. ⚠️ Under render-and-apply GitOps every sync generates a new key
+and makes stored credentials unreadable; use `existingSecret` there. Never
+delete the Secret to rotate; add a new version.
+
+### `directory.kek.secretName`
+
+**Type:** `string`
+
+**Default:** `""`
+
+The Secret `generate` creates. Empty means `<fullname>-directory-kek`, named and
+checked as `directory.hmac.secretName` is. Renaming it generates a new key.
+Pinning it keeps the key only where `lookup` sees the cluster; render-only
+deployers use `existingSecret` instead.
 
 ### `directory.kek.existingSecretKey`
 
