@@ -1,0 +1,210 @@
+---
+title: Move model lists to the Model Catalog
+sidebar_label: Move to the Model Catalog
+description:
+  Upgrade an AI Gateway that serves Helm model lists to the console's Model
+  Catalog, with the values to change first, the one-time import, and rollback.
+---
+
+When the Enterprise Manager runs its directory, the AI Gateway serves the models
+enabled in the console's [Model Catalog](./manage-models.mdx) instead of the
+`providers[].models` lists in the chart values. This guide covers the upgrade of
+a platform that served its Helm model lists to a release that runs the Model
+Catalog.
+
+The guide applies when the Enterprise Manager runs its directory, turned on with
+`enterprise-manager.directory.enabled` or
+`global.stacklok.enterpriseManager.directory.enabled`, and the AI Gateway is
+installed. Without the directory, the AI Gateway keeps serving its
+`providers[].models` lists, and nothing in this guide applies.
+
+## What changes
+
+| Topic                                                | Before the upgrade                       | After the upgrade                                                  |
+| ---------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------ |
+| The models the gateway serves                        | The models in `providers[].models`       | The models enabled in the Model Catalog                            |
+| How you add, enable, disable, or delete a model      | Edit the values and roll out the gateway | Use the Model Catalog in the console, with no rollout              |
+| `providers[].models` on a provider                   | The gateway's route table                | Imported into the Model Catalog once, then ignored                 |
+| `providers[].models` on a provider with `mock: true` | The gateway's route table                | Unchanged                                                          |
+| A model in a model set that lists its models         | Grants the model                         | Grants the model while it's enabled in the Model Catalog           |
+| What the chart requires                              | The directory connection you configured  | The Enterprise Manager's gRPC TLS listener and cluster OIDC issuer |
+
+### The one-time import
+
+On its first start with the directory, the Enterprise Manager imports every
+model in your `providers[].models` lists into the Model Catalog, enabled. Every
+model you serve before the upgrade stays served, and model set grants keep
+working. A platform that skips releases, or turns the directory on later,
+imports on its first start with the directory.
+
+The import runs once. After it, the Enterprise Manager ignores every change to
+the lists: an edit, an addition, or a removal. On each start that finds the
+lists changed, it logs this warning and sets the
+`stacklok.enterprise_manager.directory.model_catalog.helm_models_changed` gauge
+to `1`:
+
+```text
+model catalog: providers[].models changed after the models were imported; the change is ignored. Add models in the console or the API
+```
+
+A model id belongs to one provider in the Model Catalog. When two providers list
+the same model id, the first provider in `providers` keeps it, and the other
+stops serving it. The Enterprise Manager logs an error that names the model id
+and both providers.
+
+### How the gateway reads the models
+
+Each AI Gateway pod reads the enabled models from the Enterprise Manager every
+few seconds, over a TLS connection to the Enterprise Manager's gRPC listener
+that the chart derives. A new pod isn't ready until its first read succeeds. A
+running pod keeps serving its last model list while the Enterprise Manager is
+unreachable, so a rolling upgrade keeps the old pods serving until the new ones
+are ready.
+
+The derived connection reads the model list only. The gateway also resolves
+callers through it when you set `directory.enabled: true`,
+`directory.groupLabels`, or `modelAccess.enabled`, or set `directory.endpoint`
+yourself. Virtual API keys, model access, group labels, and service account
+workloads need caller resolution. With it, a JWT caller the directory doesn't
+know gets `403`.
+
+## Before you upgrade
+
+1. **Turn on the Enterprise Manager's gRPC TLS listener and caller
+   authentication.** The Enterprise Manager serves the model list only over gRPC
+   TLS, to callers whose ServiceAccount token it verifies. Without both
+   settings, the chart refuses to render and names both values:
+
+   ```yaml title="values.yaml"
+   global:
+     stacklok:
+       enterpriseManager:
+         grpcTls:
+           enabled: true
+     webhooks:
+       issuerRef:
+         name: <CLUSTER_ISSUER>
+         kind: ClusterIssuer
+
+   enterprise-manager:
+     grpc:
+       callerAuth:
+         clusterOidcIssuer: '<CLUSTER_OIDC_ISSUER>'
+   ```
+
+   `global.webhooks.issuerRef` names the cert-manager `ClusterIssuer` that signs
+   the listener's certificate, unless you set
+   `enterprise-manager.grpc.tls.issuerRef` or
+   `enterprise-manager.grpc.tls.existingSecret`. To find the cluster OIDC
+   issuer, see
+   [Bring it up in this order](../platform/enterprise-platform/configure-ai-gateway.mdx#bring-it-up-in-this-order).
+
+2. **Move the gateway's directory connection to TLS.** The chart refuses to
+   render while `ai-gateway-v2.directory` sets `insecure: true`, names the
+   cleartext listener, or sets `enabled: false`. Remove `directory.endpoint` and
+   `directory.insecure` so the chart derives the connection to the TLS listener,
+   and set `directory.enabled: true` if the gateway resolves callers today:
+
+   ```yaml title="values.yaml"
+   ai-gateway-v2:
+     directory:
+       enabled: true
+       groupsResolutionIssuer: '<IDP_ISSUER_URL>'
+   ```
+
+   The derived connection trusts the CA in the listener's certificate Secret,
+   `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` by default. That works when
+   cert-manager issues the certificate from an issuer that reports a CA, which
+   an ACME issuer doesn't. When the certificate comes from
+   `enterprise-manager.grpc.tls.existingSecret`, the chart refuses to render
+   until you set `directory.caBundle.secretName` to a Secret that holds its CA
+   under `ca.crt`.
+
+3. **Check for model ids that two providers list.** Remove each duplicate from
+   the provider that shouldn't serve it, because the import gives the model to
+   the first provider that lists it.
+
+4. **Remove the experiment keys** `global.stacklok.experiments.modelCatalog` and
+   `global.stacklok.experiments.modelCatalogAdmin` from your values if you set
+   them. They have no effect.
+
+## Upgrade and verify
+
+1. Upgrade the release, then wait for the Enterprise Manager and the AI Gateway
+   rollouts to finish:
+
+   ```bash
+   helm upgrade <RELEASE_NAME> <CHART> -n <NAMESPACE> -f values.yaml
+   kubectl rollout status deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
+   kubectl rollout status deployment/<RELEASE_NAME>-ai-gateway-v2 -n <NAMESPACE>
+   ```
+
+2. In the console, open **Model Catalog** and select each provider. Every model
+   from your `providers[].models` lists appears enabled.
+
+3. Send a test request for one of the models, as described in step 5 of
+   [Add a provider](./providers-and-models.mdx#add-a-provider).
+
+## After the upgrade
+
+Manage models in the [Model Catalog](./manage-models.mdx) from now on. Leave the
+existing `providers[].models` lists as they are, because removing them also
+counts as a change and logs the warning on each start. A provider you add later
+needs no `models` list. Alert when the
+`stacklok.enterprise_manager.directory.model_catalog.helm_models_changed` gauge
+is `1`, which means someone edited a list and expected the change to apply.
+
+If you upgrade from a release before v0.32.0, a model set whose **All models**
+selection an administrator changes during the rollout can grant either every
+model or only its listed models. Save that set again after the rollout.
+
+## Roll back
+
+The AI Gateway can roll back on its own. An earlier AI Gateway serves the models
+in your `providers[].models` lists, not the Model Catalog, so changes you made
+in the console don't apply to it.
+
+The upgrade adds a column to the Enterprise Manager's directory database. Pods
+from the previous release keep working beside it during the rolling upgrade, but
+an earlier Enterprise Manager doesn't start on a database that this release
+migrated.
+
+## Next steps
+
+- [Manage models in the Model Catalog](./manage-models.mdx) to enable, add, and
+  price models.
+- [Control model access](./control-model-access.mdx) to decide who can call each
+  enabled model.
+
+## Troubleshooting
+
+<details>
+<summary>AI Gateway pods stay not ready after the upgrade</summary>
+
+A new pod isn't ready until it reads the enabled models from the Enterprise
+Manager. Read the gateway's log. A warning, repeated at most every five minutes,
+names why the read failed:
+
+- `model catalog poll refused by Enterprise Manager`: the `directory_message`
+  field gives the Enterprise Manager's reason. Either it hasn't imported the
+  models yet, for example because its upgrade hasn't finished or its import
+  failed, or its pod has no AI Gateway provider configuration. The Enterprise
+  Manager's log says which.
+- `PermissionDenied` or `Unauthenticated`: the Enterprise Manager doesn't admit
+  the gateway's ServiceAccount on
+  `enterprise-manager.grpc.callerAuth.enabledModelsSaSubjectAllowlist`, or can't
+  verify its token against `clusterOidcIssuer`. The platform chart admits the
+  gateway's ServiceAccount on that list while the AI Gateway is installed.
+- `Unavailable` or a TLS error: the gateway can't reach the Enterprise Manager's
+  gRPC TLS listener, or doesn't trust its certificate. Check the CA described in
+  [Before you upgrade](#before-you-upgrade).
+
+</details>
+
+<details>
+<summary>A model you added to a Helm list isn't served</summary>
+
+The Enterprise Manager imports the lists only once. Add the model in the
+[Model Catalog](./manage-models.mdx#add-a-model) instead.
+
+</details>

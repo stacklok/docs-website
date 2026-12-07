@@ -581,6 +581,11 @@ const aiGatewaySidebar: SidebarsConfig[string] = [
   },
   {
     type: 'doc',
+    id: 'ai-gateway/manage-models',
+    label: 'Model Catalog',
+  },
+  {
+    type: 'doc',
     id: 'ai-gateway/model-routing',
     label: 'Model routing',
   },
@@ -625,6 +630,11 @@ const aiGatewaySidebar: SidebarsConfig[string] = [
         label: 'Endpoints reference',
       },
     ],
+  },
+  {
+    type: 'doc',
+    id: 'ai-gateway/migrate-to-model-catalog',
+    label: 'Move to the Model Catalog',
   },
   {
     type: 'doc',

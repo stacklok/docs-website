@@ -6,9 +6,9 @@ description:
   and OpenRouter to the AI Gateway, and rotate their credentials.
 ---
 
-A _provider_ is an upstream API endpoint, its credential, and the models it
-serves. Declare providers in `providers` and store credentials in Kubernetes
-Secrets.
+A _provider_ is an upstream API endpoint and its credential. Declare providers
+in `providers`, store credentials in Kubernetes Secrets, and choose the models
+each provider serves in the console's [Model Catalog](./manage-models.mdx).
 
 For the legacy AI Gateway, see
 [legacy gateway provider setup](./legacy/providers-and-models.mdx).
@@ -34,8 +34,9 @@ request format and requires `region`. `bedrock-openai` calls Bedrock's
 OpenAI-compatible API with the OpenAI request format and requires `region`.
 `vertex` uses the Vertex Gemini API and requires `project` and `region`.
 
-Each provider needs `kind`, `baseUrl`, and at least one model. The chart refuses
-to render a provider that is missing one of them or uses an unknown `kind`.
+Each provider needs `kind` and `baseUrl`. The chart refuses to render a provider
+that is missing one of them or uses an unknown `kind`, and it accepts one
+provider entry for each `kind`.
 
 Audit events identify a provider by its `kind`.
 
@@ -49,56 +50,38 @@ Audit events identify a provider by its `kind`.
      --from-literal=api-key='<OPENAI_API_KEY>'
    ```
 
-2. Declare the provider and the models it serves. `credentialSecretRef` names
-   the Secret and the data key that holds the credential:
+2. Declare the provider. `credentialSecretRef` names the Secret and the data key
+   that holds the credential:
 
    ```yaml title="values.yaml"
    ai-gateway-v2:
      providers:
        - kind: openai
          baseUrl: https://api.openai.com
-         models: ['gpt-5', 'gpt-5-mini']
          credentialSecretRef:
            name: ai-gateway-v2-openai
            key: api-key
    ```
 
-   The `models` list is the route table. See
-   [Route models to providers](./model-routing.mdx) for how the gateway matches
-   a request to a provider.
-
-3. Confirm that each model has a price in the pricing catalog. The gateway
-   refuses requests for a model with no catalog entry, even when the provider
-   credential works. Look up the entry by its catalog provider and model:
-
-   ```bash
-   curl -s <ENTERPRISE_MANAGER_URL>/v1/budgets/pricing \
-     -H "Authorization: Bearer <ADMIN_TOKEN>" \
-     | jq '.spec.entries[] | select(.provider == "openai" and .model == "gpt-5-mini")'
-   ```
-
-   Replace `<ENTERPRISE_MANAGER_URL>` with the Enterprise Manager API
-   [base URL](../platform/enterprise-platform/enterprise-manager-api.mdx#base-url)
-   and `<ADMIN_TOKEN>` with a
-   [platform administrator's access token](../platform/enterprise-platform/enterprise-manager-api.mdx#authenticate).
-   An entry with a rate block, such as `openai`, means the model is priced. If
-   the command prints nothing, or the entry has `"unpriced": true`, price the
-   model first. See
-   [Update the pricing catalog](./budgets-and-pricing.mdx#update-the-pricing-catalog)
-   for the request, and
-   [Match provider kinds to catalog entries](./budgets-and-pricing.mdx#match-provider-kinds-to-catalog-entries)
-   for the catalog provider name of each `kind`.
-
-4. Upgrade the release and wait for the rollout to finish:
+3. Upgrade the release and wait for the rollout to finish. The Enterprise
+   Manager reads the provider list when it starts, so restart it too, then wait
+   for both rollouts:
 
    ```bash
    helm upgrade <RELEASE_NAME> <CHART> -n <NAMESPACE> -f values.yaml
+   kubectl rollout restart deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
+   kubectl rollout status deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
    kubectl rollout status deployment/<RELEASE_NAME>-ai-gateway-v2 -n <NAMESPACE>
    ```
 
-   If the rollout stalls, the gateway rejected the configuration and the
+   If the gateway rollout stalls, the gateway rejected the configuration and the
    previous pods keep serving. See
    [How configuration changes apply](../platform/enterprise-platform/configure-ai-gateway.mdx#how-configuration-changes-apply).
+
+4. In the console's **Model Catalog**, select the provider and enable the models
+   it should serve, or add a model its list doesn't include. A model needs a
+   price before you can enable it. See
+   [Manage models in the Model Catalog](./manage-models.mdx).
 
 5. Send a request through the gateway to confirm the credential works end to
    end. Send it as a caller with an applicable [budget](./manage-budgets.mdx)
@@ -116,6 +99,28 @@ Audit events identify a provider by its `kind`.
    caller has no budget with capacity, and a `403` means the caller has no grant
    for the model.
 
+### Without the directory
+
+When the Enterprise Manager doesn't run its directory, the platform has no Model
+Catalog, and the gateway serves the models listed in each provider's `models`
+field. The chart then refuses to render a provider without models:
+
+```yaml title="values.yaml"
+ai-gateway-v2:
+  providers:
+    - kind: openai
+      baseUrl: https://api.openai.com
+      models: ['gpt-5', 'gpt-5-mini']
+      credentialSecretRef:
+        name: ai-gateway-v2-openai
+        key: api-key
+```
+
+With the directory, the Enterprise Manager imports these lists into the Model
+Catalog once, at its first start with the directory, and ignores later changes
+to them. See
+[Move model lists to the Model Catalog](./migrate-to-model-catalog.mdx).
+
 ## Provider specifics
 
 ### Anthropic
@@ -125,7 +130,6 @@ ai-gateway-v2:
   providers:
     - kind: anthropic
       baseUrl: https://api.anthropic.com
-      models: ['claude-sonnet-5', 'claude-haiku-4-5']
       credentialSecretRef:
         name: ai-gateway-v2-anthropic
         key: api-key
@@ -143,7 +147,6 @@ ai-gateway-v2:
     - kind: bedrock-anthropic
       baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com
       region: us-east-1
-      models: ['us.anthropic.claude-sonnet-5']
 ```
 
 To use long-lived keys instead, store an AWS shared credentials file in a
@@ -162,7 +165,6 @@ ai-gateway-v2:
     - kind: bedrock-anthropic
       baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com
       region: us-east-1
-      models: ['us.anthropic.claude-sonnet-5']
       credentialSecretRef:
         name: ai-gateway-v2-bedrock
         key: credentials
@@ -178,32 +180,26 @@ credentials and takes the same credential options as
 a credentials file in `credentialSecretRef` with an optional `awsProfile`.
 
 Set `baseUrl` to the `bedrock-runtime` endpoint with the `/openai` prefix. The
-gateway appends the OpenAI API path, such as `/v1/chat/completions`. List
-Bedrock's model IDs. OpenAI models use `us.` or `global.` inference profiles.
-Open-weight models, such as gpt-oss, Nemotron, Qwen, and DeepSeek, have no
-inference profile, so list the in-region model ID and use a `region` that offers
-the model.
-
-Bedrock serves open-weight models on Chat Completions only, so list them in a
-separate provider block with `dialects: ['openai-chat']`. Valid values are
-`openai-chat` and `openai-responses`, and the gateway refuses to start if a
-block names a dialect its kind doesn't serve.
+gateway appends the OpenAI API path, such as `/v1/chat/completions`.
 
 ```yaml
 ai-gateway-v2:
   providers:
-    # OpenAI models: Chat Completions and Responses
     - kind: bedrock-openai
       baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai
       region: us-east-1
-      models: ['us.openai.gpt-6.1-sol', 'us.openai.gpt-6-luna']
-    # Open-weight models: Chat Completions only
-    - kind: bedrock-openai
-      baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai
-      region: us-east-1
-      dialects: ['openai-chat']
-      models: ['nvidia.nemotron-super-3-120b', 'qwen.qwen3-coder-next']
 ```
+
+In the Model Catalog, use Bedrock's model IDs. OpenAI models use `us.` or
+`global.` inference profiles, such as `us.openai.gpt-6.1-sol`. Open-weight
+models, such as gpt-oss, Nemotron, Qwen, and DeepSeek, have no inference
+profile, so use the in-region model ID, such as `qwen.qwen3-coder-next`, and a
+`region` that offers the model.
+
+Bedrock serves open-weight models on Chat Completions only. After you add one,
+set its dialects to `openai-chat` through the API, as shown in
+[Automate with the API](./manage-models.mdx#automate-with-the-api). Valid values
+are `openai-chat` and `openai-responses`.
 
 `GET /v1/models` still lists Chat-only models, because the endpoint can't tell a
 Chat Completions client from a Responses client. A Responses client, such as
@@ -233,8 +229,8 @@ A few Bedrock behaviors affect clients on this kind:
   on Chat Completions, and the gateway relays it unchanged.
 
 The baseline pricing catalog includes `bedrock-openai` rates, priced separately
-from `openai`. To confirm a model is priced, look up its `bedrock-openai` entry
-as described in step 3 of [Add a provider](#add-a-provider).
+from `openai`. The Model Catalog shows each Bedrock model's own price on the
+`bedrock-openai` provider's page.
 
 ### Google Vertex AI
 
@@ -262,7 +258,6 @@ ai-gateway-v2:
       baseUrl: https://aiplatform.googleapis.com
       project: <GCP_PROJECT_ID>
       region: <GCP_REGION>
-      models: ['gemini-2.5-pro']
       credentialSecretRef:
         name: ai-gateway-v2-vertex
         key: service_account.json
@@ -277,7 +272,6 @@ ai-gateway-v2:
   providers:
     - kind: gemini-aistudio
       baseUrl: https://generativelanguage.googleapis.com
-      models: ['gemini-2.5-flash']
       credentialSecretRef:
         name: ai-gateway-v2-gemini
         key: api-key
@@ -294,7 +288,6 @@ ai-gateway-v2:
   providers:
     - kind: openrouter
       baseUrl: https://openrouter.ai
-      models: ['deepseek/deepseek-v4-pro', 'moonshotai/kimi-k3']
       credentialSecretRef:
         name: ai-gateway-v2-openrouter
         key: api-key
@@ -320,19 +313,27 @@ in use.
 
 ## Remove a provider
 
-Remove the provider entry from `providers`, upgrade the release, and wait for
-the rollout to finish. Delete the provider's Secret only after both commands
-succeed, because pods from the previous ReplicaSet still mount it until the
-rollout completes:
+Remove the provider entry from `providers`, upgrade the release, restart the
+Enterprise Manager, and wait for the rollouts to finish. Delete the provider's
+Secret only after these commands succeed, because pods from the previous
+ReplicaSet still mount it until the rollout completes:
 
 ```bash
 helm upgrade <RELEASE_NAME> <CHART> -n <NAMESPACE> -f values.yaml
+kubectl rollout restart deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
+kubectl rollout status deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
 kubectl rollout status deployment/<RELEASE_NAME>-ai-gateway-v2 -n <NAMESPACE>
 kubectl delete secret ai-gateway-v2-openai -n <NAMESPACE>
 ```
 
+When it starts, the Enterprise Manager disables the removed provider's models
+and hides them from the Model Catalog. If you configure the provider again
+later, its models come back disabled.
+
 ## Next steps
 
+- [Manage models in the Model Catalog](./manage-models.mdx) to enable and price
+  the provider's models.
 - [Control model access](./control-model-access.mdx) to decide which users and
   groups can call the models you added.
 - [Route models to providers](./model-routing.mdx) to understand how requests
