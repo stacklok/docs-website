@@ -35,8 +35,11 @@ agent acting for?"
 
 To accept an assertion, ToolHive needs an
 `inboundGrants.jwtBearer.issuerPolicies` entry naming the workload's subject and
-the resource it may request. These fragments nest under `spec.authServerConfig`.
-What the entry looks like depends on the identity provider:
+the resource it may request. (For assertions from an agent platform, a binding
+can match a claim instead of a subject; see
+[Accept Workload Authorization Grants from an agent platform](#accept-workload-authorization-grants-from-an-agent-platform).)
+These fragments nest under `spec.authServerConfig`. What the entry looks like
+depends on the identity provider:
 
 <Tabs groupId="jwt-bearer-issuer">
 <TabItem value="okta" label="Okta" default>
@@ -157,14 +160,21 @@ as a plain bearer credential.
 
 ## Limit which assertion forms an issuer accepts
 
-The JWT-bearer grant accepts two forms of signed assertion from a trusted
-issuer: a plain RFC 7523 assertion, as shown above, and an Identity Assertion
-JWT Authorization Grant (ID-JAG), the assertion an IdP mints for
-[cross-application access](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-identity-assertion-authz-grant).
-By default, an issuer policy accepts both, so trusting an issuer for one form
-also trusts it for the other.
+The JWT-bearer grant accepts three forms of signed assertion from a trusted
+issuer:
 
-Set `acceptedAssertionTypes` on the issuer policy to limit it to one form:
+- A plain RFC 7523 assertion, as shown above.
+- An Identity Assertion JWT Authorization Grant (ID-JAG), the assertion an IdP
+  mints for
+  [cross-application access](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-identity-assertion-authz-grant).
+- A Workload Authorization Grant (WAG) from an agent platform.
+
+By default, an issuer policy accepts plain assertions and ID-JAGs, so trusting
+an issuer for one of those forms also trusts it for the other. ToolHive accepts
+WAGs only from an issuer that lists `wag` explicitly.
+
+Set `acceptedAssertionTypes` on the issuer policy to choose which forms it
+accepts:
 
 ```yaml title="VirtualMCPServer: issuer policy limited to ID-JAG"
 inboundGrants:
@@ -185,6 +195,7 @@ inboundGrants:
 | `['jwt_bearer']`           | ToolHive accepts only plain assertions from the issuer.             |
 | `['id_jag']`               | ToolHive accepts only ID-JAGs from the issuer.                      |
 | `['jwt_bearer', 'id_jag']` | Same as omitting the field.                                         |
+| `['wag']`                  | ToolHive accepts only WAGs from the issuer.                         |
 
 An assertion of a form the issuer doesn't accept gets `invalid_grant` with the
 same "issuer is not enabled for this grant" hint as an unknown issuer.
@@ -209,6 +220,130 @@ Redeeming an ID-JAG has two requirements that the plain grant doesn't:
   `id_jag` explicitly, the server fails to start if `acceptedAudiences` is set
   but doesn't include the issuer, or if `acceptedAudiences` is omitted and the
   issuer is also listed as an allowed resource.
+
+## Accept Workload Authorization Grants from an agent platform
+
+A Workload Authorization Grant (WAG), defined in
+[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/draft-carleton-workload-authz-grant/),
+is a JWT with the `typ` header `oauth-wag+jwt`, signed by an agent platform that
+runs many agents on your behalf. The platform asserts claims about each agent,
+such as its `roles` or `team`, and ToolHive decides access from those claims.
+
+With subject bindings, you list every agent's `sub` before its first request.
+With WAGs, you trust the platform once and list the claim values that may reach
+each resource. Any agent the platform vouches for with a matching claim can then
+get a token, with no per-agent configuration.
+
+To accept WAGs, list `wag` in `acceptedAssertionTypes`, say how ToolHive tells
+your tenant apart at the platform, and bind claims to resources:
+
+```yaml title="VirtualMCPServer: issuer policy for an agent platform"
+trustedIssuers:
+  - name: agent-platform
+    issuerUrl: 'https://agents.platform.example'
+    jwksUrl: 'https://agents.platform.example/.well-known/jwks.json'
+inboundGrants:
+  jwtBearer:
+    issuerPolicies:
+      - issuerRef: agent-platform
+        maxAssertionAge: 5m
+        # highlight-start
+        acceptedAssertionTypes: ['wag']
+        tenantClaim:
+          name: tenant
+          value: '<YOUR_TENANT_ID>'
+        subjectBindings:
+          - claim:
+              name: roles
+              value: databases-team
+            allowedResources:
+              - https://vmcp.example.com/mcp-resource
+          - claim:
+              name: team
+              value: sre
+            allowedResources:
+              - https://vmcp.example.com/mcp-resource
+        # highlight-end
+```
+
+The workload redeems a WAG the same way as any other assertion, with a `POST` to
+`/oauth/token` and no client credentials. When at least one issuer accepts WAGs,
+the authorization server's discovery documents list
+`urn:ietf:params:oauth:grant-profile:wag` in
+`authorization_grant_profiles_supported`.
+
+### Identify your tenant at the platform
+
+An agent platform often signs WAGs for many customers under one issuer URL.
+Without a tenant check, a binding on `roles: databases-team` would admit any
+customer's agent that carries that role. A policy that lists `wag` must set
+exactly one of these fields:
+
+- `tenantClaim` (`name` and `value`): for an issuer shared by several customers.
+  ToolHive checks this claim on every WAG before it evaluates any binding, so
+  subject and claim bindings are both limited to your tenant. The claim must be
+  a JSON string exactly equal to `value`; the comparison is case-sensitive, and
+  an array, number, or missing claim never matches. This field requires
+  `acceptedAssertionTypes` to be exactly `['wag']`.
+- `singleTenantIssuer: true`: the issuer signs WAGs for your tenant only, so
+  ToolHive needs no claim to tell tenants apart. Use this when the policy lists
+  `wag` together with another form. If you combine it with a claim binding, the
+  authorization server logs a warning at startup, because that binding then
+  admits every assertion the issuer signs.
+
+Use the partition claim the platform defines for tenants (`tenant` in the WAG
+draft) and a value that belongs to your organization alone and can't be renamed,
+such as an ID rather than a display name. Check who sets the claim: a value the
+platform's customers can choose doesn't separate them. One authorization server
+supports one tenant per issuer URL.
+
+### Bind claims to resources
+
+A claim binding sets `claim` (`name` and `value`) instead of `subject`. Each
+binding sets exactly one of the two.
+
+- A claim matches when it's a string equal to `value`, or an array of strings
+  that contains `value`. Names and values compare exactly, and ToolHive never
+  converts other types to strings.
+- Bindings combine: a resource is allowed when any binding that matches the
+  assertion lists it. Two bindings may repeat the same claim with different
+  resources.
+- Claim bindings require `acceptedAssertionTypes` to be exactly `['wag']`.
+  Subject bindings still work on a WAG issuer.
+- These claim names are reserved and can't be used in a binding or as the tenant
+  claim: `sub`, `iss`, `aud`, `exp`, `iat`, `nbf`, `jti`, `name`, `email`,
+  `scope`, `scp`, `may_act`, `act`, `cnf`, `authorization_details`, `at_hash`,
+  `c_hash`, and `nickname`. A binding can't use the tenant claim's name either.
+
+The Kubernetes API server refuses a policy that breaks these rules when you
+apply it, with a message that names the rule. The exception is a binding on the
+tenant claim's name, which the operator reports as `Valid=False` on the
+resource's status instead.
+
+### WAG assertion rules
+
+A WAG follows the same rules as an ID-JAG, except that it needs no client
+authentication:
+
+- Its `aud` must hold exactly one value: this authorization server's issuer
+  identifier or its token endpoint URL. A non-empty `acceptedAudiences` list
+  replaces both defaults and must include the issuer.
+- It must carry a `jti` claim, and each WAG can be redeemed once. With in-memory
+  storage, the replay record is kept per pod, so use Redis storage when you run
+  more than one replica.
+- It must not carry a `cnf` claim.
+- When a policy lists both `jwt_bearer` and `wag`, omit `acceptedAudiences`.
+
+Keep `maxAssertionAge` short (5 minutes or less) so a stolen WAG is useful only
+briefly. Trust also moves to the platform: a compromised platform signing key
+yields every resource its claims match, and there's no per-agent entry to
+revoke. Choose claim names and values the platform controls, and keep each
+binding's `allowedResources` narrow.
+
+The issued token names `<issuer>#<subject>` as its subject and carries none of
+the platform's claims, so Cedar policies can't see a WAG's `roles` or `team`
+claims. To authorize individual agents more narrowly than a claim binding
+allows, write Cedar policies on the issued token's subject.
 
 ## Next steps
 
@@ -256,4 +391,8 @@ without parsing the hint.
 | `invalid_grant`: "invalid_assertion: The assertion must not carry an 'authorization_details' claim."          | A plain assertion carries an `authorization_details` claim. Ask the issuer for an assertion without that claim.                                                                                               |
 | `invalid_authorization_details`: "parameter_not_allowed"                                                      | The redemption request sent an `authorization_details` parameter. Remove the parameter from the token request.                                                                                                |
 | `invalid_request`: "The authorization_details parameter must not be repeated."                                | The token request sent the `authorization_details` parameter more than once.                                                                                                                                  |
+| `invalid_grant`: "invalid_assertion: The WAG assertion issuer is not enabled for this grant."                 | The issuer policy doesn't list `wag`, or the WAG's tenant claim doesn't match `tenantClaim`. The authorization server logs the reason `tenant_mismatch` for a tenant mismatch.                                |
+| `invalid_grant`: "invalid_assertion: The WAG assertion must carry a 'jti' claim."                             | The WAG has no `jti`. Ask the platform to include one.                                                                                                                                                        |
+| `invalid_grant`: "invalid_assertion: The WAG assertion aud must name exactly one audience."                   | The WAG's `aud` holds more than one value.                                                                                                                                                                    |
+| `invalid_target`: "resource_denied"                                                                           | A WAG's claims match no binding, or no matching binding lists the requested `resource`. Add or widen a claim binding.                                                                                         |
 | `invalid_authorization_details`: "unknown_type"                                                               | An ID-JAG carries an `authorization_details` claim with an entry type this authorization server doesn't support. Ask the issuer for an ID-JAG without the claim.                                              |
