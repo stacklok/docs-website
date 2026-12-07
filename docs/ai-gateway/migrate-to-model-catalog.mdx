@@ -63,26 +63,39 @@ running pod keeps serving its last model list while the Enterprise Manager is
 unreachable, so a rolling upgrade keeps the old pods serving until the new ones
 are ready.
 
-The derived connection reads the model list only. The gateway also resolves
-callers through it when you set `directory.enabled: true`,
-`directory.groupLabels`, or `modelAccess.enabled`, or set `directory.endpoint`
-yourself. Virtual API keys, model access, group labels, and service account
-workloads need caller resolution. With it, a JWT caller the directory doesn't
-know gets `403`.
+### What changes for callers
+
+The gateway always connects to the directory to read the models. Whether it also
+_resolves callers_ through that connection, looking up each verified caller's
+directory identity and groups, depends on your values. Virtual API keys, group
+labels, model access, and service account workloads need caller resolution. With
+it, a JWT caller the directory doesn't know gets `403`.
+
+| Your values                                                                      | After the upgrade                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `global.stacklok.enterpriseManager.grpcTls.enabled: true`                        | The gateway resolves callers, as before.                                                                                                                                                                                                                                                          |
+| gRPC TLS on only through `enterprise-manager.grpc.tls.enabled`                   | The connection only reads the models, so JWT callers need no directory record. Set `ai-gateway-v2.directory.enabled: true`, `directory.groupLabels`, or `modelAccess.enabled` to resolve callers through it. `directory.groupsResolutionIssuer` and `directory.workloadTrust.pollInterval` don't. |
+| `ai-gateway-v2.directory.enabled: false`                                         | No caller gets a `403` from the directory, as before. The connection only reads the models. The chart refuses to render if you also set `directory.groupLabels` or `modelAccess.enabled`.                                                                                                         |
+| `ai-gateway-v2.directory.endpoint` set to a TLS listener                         | The gateway resolves callers through that endpoint, as before.                                                                                                                                                                                                                                    |
+| `ai-gateway-v2.directory.insecure: true`                                         | The chart refuses to render. See step 2 of [Before you upgrade](#before-you-upgrade).                                                                                                                                                                                                             |
+| `global.stacklok.enterpriseManager.grpcTls.enabled: true` with the directory off | The chart derives no directory connection, so the gateway stops resolving callers through the Enterprise Manager. Set `ai-gateway-v2.directory.endpoint` to keep resolving them.                                                                                                                  |
+
+For the full rules, see
+[When the gateway resolves callers](../platform/enterprise-platform/configure-ai-gateway.mdx#when-the-gateway-resolves-callers).
 
 ## Before you upgrade
 
+Each step applies only to some platforms. Skip a step that doesn't apply to you.
+
 1. **Turn on the Enterprise Manager's gRPC TLS listener and caller
-   authentication.** The Enterprise Manager serves the model list only over gRPC
-   TLS, to callers whose ServiceAccount token it verifies. Without both
-   settings, the chart refuses to render and names each missing value:
+   authentication.** Only if this applies to you: the directory runs, the AI
+   Gateway is installed, and your values don't already set both. The Enterprise
+   Manager serves the model list only over gRPC TLS, to callers whose
+   ServiceAccount token it verifies. Without both settings, the chart refuses to
+   render and names each missing value:
 
    ```yaml title="values.yaml"
    global:
-     stacklok:
-       enterpriseManager:
-         grpcTls:
-           enabled: true
      webhooks:
        issuerRef:
          name: <CLUSTER_ISSUER>
@@ -90,6 +103,8 @@ know gets `403`.
 
    enterprise-manager:
      grpc:
+       tls:
+         enabled: true
        callerAuth:
          clusterOidcIssuer: '<CLUSTER_OIDC_ISSUER>'
    ```
@@ -101,33 +116,47 @@ know gets `403`.
    issuer, see
    [Bring it up in this order](../platform/enterprise-platform/configure-ai-gateway.mdx#bring-it-up-in-this-order).
 
-2. **Move the gateway's directory connection to TLS.** The chart refuses to
-   render while `ai-gateway-v2.directory` sets `insecure: true`, names the
-   cleartext listener, or sets `enabled: false`. Remove `directory.endpoint` and
-   `directory.insecure` so the chart derives the connection to the TLS listener,
-   and set `directory.enabled: true` if the gateway resolves callers today:
+   `global.stacklok.enterpriseManager.grpcTls.enabled: true` also turns the
+   listener on. It connects the Connector Gateway and Workspace to the listener
+   too, and makes the AI Gateway resolve callers, as described in
+   [What changes for callers](#what-changes-for-callers).
+
+2. **Move a cleartext directory connection to TLS.** Only if this applies to
+   you: `ai-gateway-v2.directory` sets `insecure: true` or names the cleartext
+   listener on port `9091`. Earlier versions of this documentation told you to
+   configure exactly that. The Enterprise Manager serves the model list only
+   over TLS, so the chart refuses to render a cleartext connection. Delete
+   `directory.endpoint` and `directory.insecure`, so the chart derives the
+   connection to the TLS listener, and keep the rest of the block:
 
    ```yaml title="values.yaml"
    ai-gateway-v2:
      directory:
-       enabled: true
+       # highlight-start
+       # Delete these two lines
+       endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc:9091'
+       insecure: true
+       # highlight-end
        groupsResolutionIssuer: '<IDP_ISSUER_URL>'
+       tokenProjection:
+         enabled: true
    ```
 
-   If you supply the listener's certificate with
-   `enterprise-manager.grpc.tls.existingSecret`, also set
-   `directory.caBundle.secretName` to a Secret that holds its CA under `ca.crt`.
-   For how the gateway trusts the listener's certificate, see
+   Whether the derived connection resolves callers depends on the rest of your
+   values, as described in
+   [What changes for callers](#what-changes-for-callers).
+
+3. **Name the CA of a certificate you supply.** Only if this applies to you: you
+   supply the listener's certificate with
+   `enterprise-manager.grpc.tls.existingSecret`. The chart can't know which CA
+   signed it, so it refuses to render until you set
+   `ai-gateway-v2.directory.caBundle.secretName` to a Secret that holds that CA
+   under `ca.crt`. For how the gateway trusts the listener's certificate, see
    [Bring it up in this order](../platform/enterprise-platform/configure-ai-gateway.mdx#bring-it-up-in-this-order).
 
-3. **Check for model ids that two providers list.** Remove each duplicate from
-   the provider that shouldn't serve it, because the import gives the model to
-   the first provider that lists it. Mock providers don't count, because the
-   import skips them.
-
-4. **Remove the experiment keys** `global.stacklok.experiments.modelCatalog` and
-   `global.stacklok.experiments.modelCatalogAdmin` from your values if you set
-   them. They have no effect.
+The `global.stacklok.experiments.modelCatalog` and
+`global.stacklok.experiments.modelCatalogAdmin` keys are ignored. You can delete
+them from your values whenever convenient.
 
 ## Upgrade and verify
 
@@ -154,6 +183,10 @@ counts as a change and logs the warning on each start. A provider you add later
 needs no `models` list. Alert when the
 `stacklok.enterprise_manager.directory.model_catalog.helm_models_changed` gauge
 is `1`, which means someone edited a list and expected the change to apply.
+
+If the Enterprise Manager logs an error that names a model id and two providers,
+both providers listed that id, and only the first one serves it. See
+[The one-time import](#the-one-time-import).
 
 If you upgrade from a release before v0.32.0, a model set whose **All models**
 selection an administrator changes during the rollout can grant either every
