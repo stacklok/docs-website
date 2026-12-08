@@ -143,6 +143,20 @@ application, because it runs an authorization code flow on its server.
 | Stacklok CLI | Native (PKCE, no secret)   | `enterprise-manager` |
 | Console      | Web (confidential, secret) | `cloud-ui`           |
 
+Register the Stacklok CLI application with these settings:
+
+- **Grant types:** authorization code and refresh token.
+- **Sign-in redirect URIs:** `http://localhost:<PORT>/callback` and
+  `http://127.0.0.1:<PORT>/callback`. Your identity provider matches the port
+  exactly, and the CLI stops with an error when the port is in use. `<PORT>` is
+  `8666`, the port `thv login` uses unless you pass `--callback-port`. If you
+  set the console's `thvCliOidcCallbackPort` to another port, register that
+  port's URIs too.
+- **Authorization server:** a custom one whose access tokens are JWTs, so the AI
+  Gateway can verify them with the issuer's key set.
+- **Scope:** `toolhive:config:read`, defined on the authorization server and
+  allowed for the application by its access policy.
+
 Note the client IDs and, for the console, the client secret for the next step.
 
 ### Step 6: Configure component chart values
@@ -158,6 +172,7 @@ global:
     primaryIdp:
       issuer: 'https://<TENANT>.okta.com/oauth2/default'
       clientId: '<CONSOLE_CLIENT_ID>'
+      cliClientId: '<STACKLOK_CLI_CLIENT_ID>'
       clientSecretRef:
         name: '<SECRET_NAME>'
         key: 'client-secret'
@@ -167,19 +182,52 @@ global:
 Pre-create that Secret. There is no plaintext fallback for a corporate identity
 provider credential.
 
+`cliClientId` is the Stacklok CLI's public client, registered at the same
+issuer. Setting it once covers both places that hand the client to the CLI:
+
+- `enterprise-manager.clientID` is advertised with the issuer at
+  `/.well-known/toolhive-configuration`, so `thv login` finds the issuer and
+  client ID without flags.
+- `toolhive-cloud-ui.thvCliOidcClientId` is the client in the `thv llm setup`
+  command on the console's Clients page. The console inherits `cliClientId`
+  while its CLI issuer is the primary identity provider's: `thvCliOidcIssuerUrl`
+  is empty or equal to `primaryIdp.issuer`, and `thvCliSetupEnabled` isn't
+  `false`.
+
+A value you set on either key takes precedence over `cliClientId`, so the two
+surfaces can name different clients.
+
 Then give the [Enterprise Manager](../enterprise-manager/configure.mdx) its own
-audience, scope, and client ID:
+audience and scope:
 
 ```yaml title="enterprise-manager values.yaml"
 idpConfig:
   audience: 'enterprise-manager'
   requiredScope: 'toolhive:config:read'
   idpType: 'okta'
-clientID: '<STACKLOK_CLI_CLIENT_ID>'
 ```
 
 Replace `<TENANT>` with your Okta subdomain and the `<*_CLIENT_ID>` placeholders
 with the client IDs from step 5.
+
+The CLI's access token carries one audience, and both services that accept it
+reject a token whose `aud` claim differs from the value they expect:
+
+- Enterprise Manager reads `enterprise-manager.idpConfig.audience` and refuses
+  to start without it.
+- The AI Gateway reads `audience` on each entry in `ai-gateway-v2.auth.issuers`.
+  The render fails for an entry with no audience. See
+  [Trust an identity provider](./configure-ai-gateway.mdx#trust-an-identity-provider).
+
+Set both to the audience your authorization server puts in the CLI's access
+token. The console's `thvCliOidcAudience` is optional. When set, the CLI
+requests that audience, and when empty your authorization server decides.
+[Verify a token](#verify-a-token) shows how to check the value.
+
+The CLI sends its access token, not its ID token. Enterprise Manager reads
+groups from the access token's claim, `groups` by default, so add the claim to
+the access token on your authorization server. Set `idpConfig.groupsClaim` to
+use a different claim name.
 
 When deploying with the umbrella chart, keep `global` at the top level of your
 values file. It is the one values tree every subchart can read, so a
