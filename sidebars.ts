@@ -372,6 +372,7 @@ const platformSidebar: SidebarsConfig[string] = [
       id: 'platform/enterprise-platform/index',
     },
     items: [
+      'platform/enterprise-platform/supported-platforms',
       {
         type: 'category',
         label: 'Deploy the platform',
