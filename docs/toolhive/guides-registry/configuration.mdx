@@ -82,8 +82,7 @@ registry with team-scoped claims, both backed by the same source data.
 
 Source names must be valid DNS subdomain labels: lowercase alphanumeric
 characters and hyphens, maximum 63 characters (for example, `toolhive`,
-`platform-tools`, `k8s-prod`). This is required because source names are used as
-Kubernetes lease name suffixes for leader election.
+`platform-tools`, `k8s-prod`).
 
 ## Command-line flags
 
@@ -276,8 +275,11 @@ Server, include the registry path in the endpoint, for example
 
 API sources don't send credentials, so the upstream must allow anonymous read
 access. If the check fails, the `syncStatus.message` field in the source's
-details (`GET /v1/sources/{name}`) shows the underlying error, such as an HTTP
-404 or 401 response.
+details (`GET /v1/sources/{name}`) shows `Fetch failed`, and the server log
+records the underlying error, such as an HTTP 404 or 401 response. Sync status
+messages are always one of these categories (`Fetch failed`,
+`Registry validation failed`, `Storage failed`, or `Sync cancelled`) because raw
+error text can carry credentials.
 
 ### File source
 
@@ -413,7 +415,20 @@ registries:
   namespaces to watch. If empty, falls back to the
   `THV_REGISTRY_WATCH_NAMESPACE` environment variable, or all namespaces if
   neither is set
-- No sync policy required (Kubernetes sources query live deployments on-demand)
+- No sync policy required. Kubernetes sources sync when an exported resource
+  changes and re-list every 5 minutes. `GET /v1/sources/{name}` reports the
+  outcome of the last sync and the server count.
+
+Kubernetes sources created or updated through the admin API
+(`PUT /v1/sources/{name}`) follow the same rules: an empty `namespaces` list
+uses `THV_REGISTRY_WATCH_NAMESPACE`, and an invalid namespace name, or a scope
+the server can't list resources in, returns `400 Bad Request`.
+
+If the server can't list a Kubernetes source from the configuration file at
+startup (for example, because of missing RBAC permissions, missing CRDs, or an
+unreachable API server), it logs the source, kind, namespace, and reason, then
+starts anyway. The Kubernetes source keeps retrying in the background, and the
+other sources keep syncing.
 
 #### Per-entry claims via annotation
 
@@ -436,11 +451,18 @@ spec:
   # ...
 ```
 
-Entry claims come exclusively from the annotation. Source-level claims are
-**not** inherited. Entries without the annotation have no claims, which means
-they are visible in anonymous mode and
-[auth-only mode](./authorization.mdx#auth-only-mode) but invisible when full
-authorization is configured.
+An entry with the annotation gets exactly the claims from the annotation; the
+source's claims are **not** merged in. An entry without the annotation inherits
+the source's claims. If the source has no claims either, the entry is visible in
+anonymous mode and [auth-only mode](./authorization.mdx#auth-only-mode) but
+invisible when full authorization is configured.
+
+When the same server name is annotated on more than one resource kind, the
+claims are applied in the order `MCPServer`, `VirtualMCPServer`,
+`MCPRemoteProxy`, and the last one wins.
+
+In [Cedar mode](./authorization-cedar.mdx), the server doesn't read this
+annotation.
 
 If the annotation contains invalid JSON or unsupported claim value types
 (anything other than strings or arrays of strings), the entry is **skipped
@@ -481,18 +503,18 @@ spec:
   # ... MCP server spec
 ```
 
-| Annotation                                   | Required | Description                                                                               |
-| -------------------------------------------- | -------- | ----------------------------------------------------------------------------------------- |
-| `toolhive.stacklok.dev/registry-export`      | Yes      | Must be `"true"` to include in registry                                                   |
-| `toolhive.stacklok.dev/registry-url`         | Yes      | The external endpoint URL for this server                                                 |
-| `toolhive.stacklok.dev/registry-description` | Yes      | Description text displayed in registry listings                                           |
-| `toolhive.stacklok.dev/registry-title`       | No       | Human-friendly display name for the registry entry (overrides the generated name)         |
-| `toolhive.stacklok.dev/registry-icon`        | No       | Icon URL displayed alongside the entry in registry listings                               |
-| `toolhive.stacklok.dev/registry-category`    | No       | Category label used to group and filter this entry (added as a ToolHive tag)              |
-| `toolhive.stacklok.dev/tools`                | No       | JSON array of tool name strings (e.g., `["get_weather","get_forecast"]`)                  |
-| `toolhive.stacklok.dev/tool-definitions`     | No       | JSON array of tool definitions with MCP tool metadata (name, description, schema)         |
-| `toolhive.stacklok.dev/authz-claims`         | No       | JSON object of authorization claims for per-entry visibility control                      |
-| `toolhive.stacklok.dev/registry-version`     | No       | Semantic version string used as the entry's version (see [Entry version](#entry-version)) |
+| Annotation                                   | Required | Description                                                                                 |
+| -------------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `toolhive.stacklok.dev/registry-export`      | Yes      | Must be `"true"` to include in registry                                                     |
+| `toolhive.stacklok.dev/registry-url`         | Yes      | The external endpoint URL for this server, also used as `transport.url` on network packages |
+| `toolhive.stacklok.dev/registry-description` | Yes      | Description text displayed in registry listings                                             |
+| `toolhive.stacklok.dev/registry-title`       | No       | Human-friendly display name for the registry entry (overrides the generated name)           |
+| `toolhive.stacklok.dev/registry-icon`        | No       | Icon URL displayed alongside the entry in registry listings                                 |
+| `toolhive.stacklok.dev/registry-category`    | No       | Category label used to group and filter this entry (added as a ToolHive tag)                |
+| `toolhive.stacklok.dev/tools`                | No       | JSON array of tool name strings (e.g., `["get_weather","get_forecast"]`)                    |
+| `toolhive.stacklok.dev/tool-definitions`     | No       | JSON array of tool definitions with MCP tool metadata (name, description, schema)           |
+| `toolhive.stacklok.dev/authz-claims`         | No       | JSON object of authorization claims for per-entry visibility control                        |
+| `toolhive.stacklok.dev/registry-version`     | No       | Semantic version string used as the entry's version (see [Entry version](#entry-version))   |
 
 #### Entry version
 
@@ -603,8 +625,14 @@ sources:
       interval: '30m'
 ```
 
-The `interval` field specifies how often the server should fetch updates from
-the source. Use Go duration format (e.g., `"30m"`, `"1h"`, `"24h"`).
+The `interval` field specifies how often the server fetches updates from the
+source. Use Go duration format (e.g., `"30m"`, `"1h"`, `"24h"`). A zero or
+negative interval is treated as `2m`, and an interval below one second is
+treated as `1s`; the server logs a warning naming the source in both cases.
+
+When a sync fails, the server retries it after two minutes, or after the
+interval if that's shorter. A failure in one source never stops the other
+sources from syncing.
 
 The server also triggers a sync when filter configuration changes, even if the
 upstream data has not changed. This ensures that updated filter rules take
@@ -714,12 +742,15 @@ information on configuring each mode.
 
 ## Authorization configuration
 
-When authentication is enabled, you can configure role-based access control
-(RBAC) and claims-based authorization to control who can manage sources,
-registries, and entries.
+The server authorizes requests in one of two modes, fixed for the life of a
+deployment:
 
-See the [Authorization](./authorization.mdx) guide for detailed information on
-configuring roles and claims.
+- **Claims mode** (the default, used when there's no `authorization` block):
+  role-based access control (RBAC) under `auth.authz` plus claims on sources,
+  registries, and entries. See [Authorization](./authorization.mdx).
+- **Cedar mode** (selected by an `authorization` block): a Cedar policy admits
+  each request, and an `admin` block controls whether the admin API is served.
+  See [Cedar authorization](./authorization-cedar.mdx).
 
 ## Database configuration
 
@@ -746,12 +777,11 @@ Most configuration values can be overridden with environment variables prefixed
 with `THV_REGISTRY_`. Nested keys use underscores; for example `database.host`
 maps to `THV_REGISTRY_DATABASE_HOST`. A few settings are environment-only:
 
-| Variable                          | Description                                                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `THV_REGISTRY_COMPRESS_RESPONSE`  | Set to `true` to enable gzip compression on HTTP responses                                                       |
-| `THV_REGISTRY_WATCH_NAMESPACE`    | Comma-separated list of namespaces to watch for Kubernetes sources (see [Kubernetes source](#kubernetes-source)) |
-| `THV_REGISTRY_LEADER_ELECTION_ID` | Unique identifier for the leader election lease when running multiple instances                                  |
-| `THV_REGISTRY_INSECURE_URL`       | Set to `true` to allow HTTP OAuth issuer URLs (development only)                                                 |
+| Variable                         | Description                                                                                                      |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `THV_REGISTRY_COMPRESS_RESPONSE` | Set to `true` to enable gzip compression on HTTP responses                                                       |
+| `THV_REGISTRY_WATCH_NAMESPACE`   | Comma-separated list of namespaces to watch for Kubernetes sources (see [Kubernetes source](#kubernetes-source)) |
+| `THV_REGISTRY_INSECURE_URL`      | Set to `true` to allow HTTP OAuth issuer URLs (development only)                                                 |
 
 Database passwords can also be provided via environment variables. See
 [Database configuration](./database.mdx#password-configuration) for the full
