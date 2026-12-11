@@ -81,7 +81,7 @@ Gateway with its own `replicaCount` and `resources` values.
 
 | `AIGateway` field                                                                                      | AI Gateway value                                                                                                      |
 | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `spec.providers[]`                                                                                     | `providers[]` with `kind`, `baseUrl`, `models`, `credentialSecretRef`, `region`, `project`, `awsProfile`              |
+| `spec.providers[]`                                                                                     | `providers[]` with `kind`, `baseUrl`, `credentialSecretRef`, `region`, `project`, `awsProfile`                        |
 | `schema: OpenAI`                                                                                       | `kind: openai`                                                                                                        |
 | `schema: OpenAI` with the OpenRouter `pathPrefix`                                                      | `kind: openrouter`                                                                                                    |
 | `schema: Anthropic`                                                                                    | `kind: anthropic`                                                                                                     |
@@ -89,7 +89,7 @@ Gateway with its own `replicaCount` and `resources` values.
 | `schema: GCPVertexAI`                                                                                  | `kind: vertex`, for Gemini models only                                                                                |
 | `schema: GeminiAIStudio`, `schema: GoogleGenerativeLanguage`                                           | `kind: gemini-aistudio`                                                                                               |
 | `schema: AWSBedrock`, `schema: AzureOpenAI`                                                            | Not supported                                                                                                         |
-| `spec.routes[].match.model`                                                                            | The model's entry in its provider's `providers[].models`                                                              |
+| `spec.routes[].match.model`                                                                            | An enabled model on its provider in the [Model Catalog](./manage-models.mdx)                                          |
 | `spec.routes[].inputSchema`                                                                            | Not supported. Clients call each model on its provider's API, see [Behavior differences](#behavior-differences)       |
 | `spec.routes[].backendRefs[].weight` and `.priority`                                                   | Not supported                                                                                                         |
 | `spec.resilience.retry`                                                                                | Not configurable                                                                                                      |
@@ -100,7 +100,7 @@ Gateway with its own `replicaCount` and `resources` values.
 | `spec.gateway.listeners` and `tls`                                                                     | `httpRoute.*` on your existing Gateway                                                                                |
 | `spec.auth.oidc`                                                                                       | `auth.issuers`, with a `bindingClaim` for each issuer                                                                 |
 | `spec.auth.oidc.claimToHeaders`                                                                        | `telemetry.claimLabels`, for token usage labels                                                                       |
-| `spec.auth.virtualAPIKeys`                                                                             | `directory.endpoint`, `directory.tokenProjection.enabled`, and `directory.groupsResolutionIssuer`                     |
+| `spec.auth.virtualAPIKeys`                                                                             | `directory.enabled` and `directory.groupsResolutionIssuer`                                                            |
 | `spec.auth.authz`, `spec.auth.workloadIssuers`, `spec.policies`, and `AIPolicy`                        | Not supported                                                                                                         |
 | `spec.gateway.stripHeaders`                                                                            | Not supported                                                                                                         |
 | `spec.processor` and `nerProvider`                                                                     | `scanning.*`                                                                                                          |
@@ -126,10 +126,11 @@ Gateway with its own `replicaCount` and `resources` values.
 | Operator `upstream.modelAccessWebhook.*` values                                                        | `modelAccess.enabled`                                                                                                 |
 
 The legacy gateway turns on group label lookup with the platform value
-`global.stacklok.directoryGrpcEndpoint`. The AI Gateway uses
-`directory.endpoint` with `directory.tokenProjection.enabled` and
-`directory.groupsResolutionIssuer`, and resolves only the labels you list in
-`directory.groupLabels`. See
+`global.stacklok.directoryGrpcEndpoint`. The AI Gateway uses its directory
+connection, described in
+[Configure the AI Gateway](../platform/enterprise-platform/configure-ai-gateway.mdx#bring-it-up-in-this-order),
+with `directory.groupsResolutionIssuer`, and resolves only the labels you list
+in `directory.groupLabels`. See
 [Attribute traffic to organizational groups](telemetry.mdx#attribute-traffic-to-organizational-groups).
 
 Token usage is recorded under a different metric. The legacy gateway's
@@ -184,7 +185,8 @@ an AI Gateway equivalent:
   (`spec.auth.workloadIssuers`).
 - Custom webhooks and an operator-defined header strip list.
 - Hot reload. Configuration and credential changes apply through a rolling
-  restart.
+  restart. Model changes in the [Model Catalog](./manage-models.mdx) are the
+  exception and apply within a few seconds.
 
 ## Behavior differences
 
@@ -199,10 +201,9 @@ an AI Gateway equivalent:
   Bedrock, Gemini, or Vertex AI models through `/v1/chat/completions` today
   moves to that provider's API. See
   [Client endpoints](../platform/enterprise-platform/configure-ai-gateway.mdx#client-endpoints).
-- **Unknown models are refused.** A model no provider lists returns `404`. When
+- **Unknown models are refused.** A model that isn't enabled returns `404`. When
   no provider serves the Responses API or Gemini streaming at all, those
-  endpoints return `501`. Listing the same model twice for the same client API
-  fails startup.
+  endpoints return `501`. A model id belongs to one provider.
 - **Gemini discovery.** Gemini models are listed only on `GET /v1beta/models`.
 
 See the [endpoints reference](./endpoints-reference.mdx) for the error response
@@ -218,10 +219,11 @@ format.
    soon as it's enabled, and shows the AI Gateway URL in its `thv llm setup`
    command. Remove a `toolhive-cloud-ui.gatewayProxyUrl` that names the legacy
    gateway in the same change, since a local value wins over the global one.
-2. **Recreate your providers and models** in `providers`, using the
-   [configuration map](#map-your-configuration). Turn on the same screening you
-   run today, and set `modelAccess.enabled` if you restrict callers with model
-   sets.
+2. **Recreate your providers** in `providers`, using the
+   [configuration map](#map-your-configuration), and enable or add each model
+   your routes serve in the [Model Catalog](./manage-models.mdx). Turn on the
+   same screening you run today, and set `modelAccess.enabled` if you restrict
+   callers with model sets.
 3. **Verify with a test client.** Send requests through each client API your
    users rely on, streaming and non-streaming, with an account that calls the
    legacy gateway today.
@@ -253,9 +255,8 @@ format.
      and the operator's `<RELEASE_NAME>-upstream` in `httpSaSubjectAllowlist`.
      While the legacy gateway is enabled, the chart can refuse to render without
      the `-api-key-service` subject, so remove it in this change.
-   - `global.stacklok.directoryGrpcEndpoint`. Keep it only when the AI Gateway
-     inherits it, which happens when `ai-gateway-v2.directory.endpoint` is empty
-     and `ai-gateway-v2.directory.insecure` is `true`.
+   - `global.stacklok.directoryGrpcEndpoint`. The AI Gateway connects to the
+     Enterprise Manager's gRPC TLS listener instead.
    - Overrides under `enterprise-ai-gateway-operator`, such as
      `upstream.modelAccessWebhook`.
    - `toolhive-cloud-ui.gatewayApiUrl`. The console reads it only when the AI

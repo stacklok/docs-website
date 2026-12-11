@@ -22,7 +22,8 @@ For the legacy AI Gateway, see
   The gateway trusts the issuers you list under `auth.issuers`. See
   [Configure identity](./configure-identity.mdx).
 - **The Enterprise Manager with the directory enabled**. Budgets, pricing,
-  recorded spend, virtual API keys, and model access live there.
+  recorded spend, virtual API keys, model access, and the
+  [Model Catalog](../../ai-gateway/manage-models.mdx) live there.
 - **cert-manager, a `ClusterIssuer`, and a Secret holding its CA bundle**. The
   Enterprise Manager's budget receiver and the optional screening adapters are
   served with certificates from that issuer, and the gateway verifies them with
@@ -112,11 +113,15 @@ Complete the following sequence before sending production traffic:
    [Budgets and pricing](../../ai-gateway/budgets-and-pricing.mdx).
 
 2. **Connect the gateway to the Enterprise Manager.** Serve the Enterprise
-   Manager's webhook listener, point the gateway's budget receiver and directory
-   connection at it, and upgrade the release:
+   Manager's webhook and gRPC TLS listeners, point the gateway's budget receiver
+   at the webhook listener, and upgrade the release:
 
    ```yaml title="values.yaml"
    global:
+     stacklok:
+       enterpriseManager:
+         grpcTls:
+           enabled: true
      webhooks:
        issuerRef:
          name: <WEBHOOK_CLUSTER_ISSUER>
@@ -138,24 +143,33 @@ Complete the following sequence before sending production traffic:
        tokenProjection:
          enabled: true
      directory:
-       endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc:9091'
-       insecure: true
+       enabled: true
        groupsResolutionIssuer: '<IDP_ISSUER_URL>'
-       tokenProjection:
-         enabled: true
    ```
 
    `budgets.endpoint` must be an `https://` URL. Its token audience,
    `budgets.tokenProjection.audience`, defaults to `budgets-webhook` and must
    equal `enterprise-manager.webhookAuth.audience`. The gateway verifies the
    receiver's certificate with the CA in `global.webhooks.caBundleSecret`; set
-   `budgets.caBundle.secretName` to use a different Secret. `directory.endpoint`
-   is the `host:port` of the directory's gRPC listener, without a scheme. The
-   gateway connects to the cleartext listener on port `9091`, so set
-   `directory.insecure: true`. It still authenticates every call with its
-   projected ServiceAccount token. To accept service account workloads, connect
-   to the TLS listener instead, as described in
-   [Accept service account workloads](#accept-service-account-workloads).
+   `budgets.caBundle.secretName` to use a different Secret.
+
+   `global.stacklok.enterpriseManager.grpcTls.enabled` turns on the Enterprise
+   Manager's gRPC TLS listener, with a certificate from
+   `global.webhooks.issuerRef`, and connects the gateway to it on port `9443`
+   with a projected ServiceAccount token. The gateway reads the models enabled
+   in the Model Catalog over this connection. It trusts the CA in the listener's
+   certificate Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` by
+   default, which requires an issuer that reports a CA. If you supply the
+   certificate with `enterprise-manager.grpc.tls.existingSecret` instead, set
+   `directory.caBundle.secretName` to a Secret that holds its CA under `ca.crt`.
+   The chart refuses to render a cleartext directory connection, such as one
+   with `directory.insecure: true`.
+
+   The global switch also makes the gateway resolve callers through this
+   connection, which virtual API keys, group labels, model access, and service
+   account workloads need. `directory.enabled: true` keeps it resolving them if
+   you turn the listener on with `enterprise-manager.grpc.tls.enabled` instead.
+   See [When the gateway resolves callers](#when-the-gateway-resolves-callers).
 
    Set `directory.groupsResolutionIssuer` to the issuer the directory knows your
    users under, usually your corporate identity provider's issuer. Requests that
@@ -166,7 +180,9 @@ Complete the following sequence before sending production traffic:
    Set `enterprise-manager.grpc.callerAuth.clusterOidcIssuer` to your cluster's
    ServiceAccount token issuer. The Enterprise Manager verifies the gateway's
    tokens against it, and while it's empty, refuses the gateway's directory
-   calls and connectivity polls. This command prints the issuer:
+   calls and connectivity polls. The chart refuses to render without it, or
+   without the gRPC TLS listener, while the directory runs. This command prints
+   the issuer:
 
    ```bash
    kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
@@ -180,8 +196,9 @@ Complete the following sequence before sending production traffic:
    set that list yourself, include
    `system:serviceaccount:<NAMESPACE>:<RELEASE_NAME>-ai-gateway-v2`.
 
-3. **Add providers and models.** See
-   [Connect model providers](../../ai-gateway/providers-and-models.mdx).
+3. **Add providers, then enable their models.** See
+   [Connect model providers](../../ai-gateway/providers-and-models.mdx) and
+   [Manage models in the Model Catalog](../../ai-gateway/manage-models.mdx).
 
 4. **Optionally turn on model access**, so callers can use only the models their
    directory grants cover. See
@@ -193,6 +210,10 @@ Complete the following sequence before sending production traffic:
    kubectl get pods -n <NAMESPACE> \
      -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
    ```
+
+   A pod becomes ready after its first successful read of the enabled models
+   from the Enterprise Manager. If pods stay not ready, see
+   [AI Gateway pods stay not ready](../../ai-gateway/migrate-to-model-catalog.mdx#troubleshooting).
 
    Then confirm that the gateway reaches the budgets service. At startup, the
    gateway pings the budgets service until it answers. While pings fail, it logs
@@ -206,6 +227,40 @@ Complete the following sequence before sending production traffic:
    ```
 
    A failing ping usually means the token audience doesn't match the receiver's.
+
+## When the gateway resolves callers
+
+While the Enterprise Manager runs its directory, the gateway always connects to
+it to read the enabled models. When the gateway also _resolves callers_ through
+that connection, it looks up every verified caller in the directory for their
+identity and groups, and refuses a JWT caller the directory doesn't know with
+`403`. Virtual API keys, group labels, model access, and service account
+workloads need caller resolution.
+
+The gateway resolves callers in either of these cases:
+
+- You set `ai-gateway-v2.directory.endpoint` to the directory's TLS listener.
+  The chart refuses to render `directory.insecure: true` while the directory
+  runs.
+- The chart derives the connection, and you set any of
+  `global.stacklok.enterpriseManager.grpcTls.enabled: true`,
+  `ai-gateway-v2.directory.enabled: true`,
+  `ai-gateway-v2.directory.groupLabels`, or
+  `ai-gateway-v2.modelAccess.enabled: true`.
+
+The derived connection only reads the models, and the gateway resolves no
+caller, in these cases:
+
+- You set `ai-gateway-v2.directory.enabled: false`. The chart refuses to render
+  it together with `directory.groupLabels` or `modelAccess.enabled`.
+- The gRPC TLS listener is on only through
+  `enterprise-manager.grpc.tls.enabled`, and you set none of the three gateway
+  values above. `directory.groupsResolutionIssuer` and
+  `directory.workloadTrust.pollInterval` don't turn caller resolution on.
+
+Without the Enterprise Manager's directory, the chart derives no connection,
+even with `global.stacklok.enterpriseManager.grpcTls.enabled: true`. To resolve
+callers then, set `ai-gateway-v2.directory.endpoint`.
 
 ## Publish the endpoint
 
@@ -340,38 +395,18 @@ directory, the gateway polls it for those issuers every 30 seconds, set by
 `directory.workloadTrust.pollInterval`, and fetches each issuer's public keys.
 Complete these steps before the first workload calls the gateway:
 
-1. **Connect to the directory over TLS.** The directory serves trusted issuers
-   only on the Enterprise Manager's TLS gRPC port (`9443`). Over the cleartext
-   listener, the gateway installs no issuer and refuses every workload with
-   `401`, while users and virtual API keys keep working. Turn on the Enterprise
-   Manager's TLS listener, as described in
-   [Encrypting stored credentials](./deployment.mdx#encrypting-stored-credentials),
-   and point the gateway at it:
+1. **Resolve callers through the directory.** The directory serves trusted
+   issuers only on the Enterprise Manager's TLS gRPC port (`9443`), which the
+   connection from [Bring it up in this order](#bring-it-up-in-this-order) uses.
+   The gateway polls for trusted issuers only while it resolves callers, so keep
+   one of the settings listed in
+   [When the gateway resolves callers](#when-the-gateway-resolves-callers).
 
-   ```yaml title="values.yaml"
-   enterprise-manager:
-     grpc:
-       tls:
-         enabled: true
-         existingSecret: 'enterprise-manager-grpc-tls'
-
-   ai-gateway-v2:
-     directory:
-       endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc.cluster.local:9443'
-       insecure: false
-       caBundle:
-         secretName: 'enterprise-manager-grpc-ca'
-   ```
-
-   Use a host name that the Enterprise Manager's gRPC certificate covers. A
-   certificate that cert-manager issues through
-   `enterprise-manager.grpc.tls.issuerRef` covers every form of the Service
-   name.
-
-   `directory.caBundle.secretName` names a Secret in the gateway's namespace
-   that holds only the CA certificate, under the key `ca.crt`. If cert-manager
-   issues the Enterprise Manager's certificate, copy `ca.crt` out of its Secret
-   rather than referencing that Secret, which also holds the private key:
+   If you supply the Enterprise Manager's gRPC certificate with
+   `enterprise-manager.grpc.tls.existingSecret`, `directory.caBundle.secretName`
+   names a Secret in the gateway's namespace that holds only the CA certificate,
+   under the key `ca.crt`. Copy `ca.crt` out of the certificate's Secret rather
+   than referencing that Secret, which also holds the private key:
 
    ```bash
    kubectl create secret generic enterprise-manager-grpc-ca \
@@ -485,11 +520,15 @@ provider unscreened. See
 ## How configuration changes apply
 
 The gateway reads its configuration at startup, so every change applies through
-a rollout. The chart renders the configuration into a ConfigMap, and a changed
-value changes the pod template. A credential Secret edited in place rolls the
-pods on the next `helm upgrade`, because the chart hashes Secret contents. With
-Argo CD or another renderer without cluster access, run
-`kubectl rollout restart` after editing a Secret.
+a rollout. Models are the exception: the gateway reads the models enabled in the
+[Model Catalog](../../ai-gateway/manage-models.mdx) every few seconds, so
+enabling, disabling, adding, or switching a model needs no rollout. The
+Enterprise Manager reads the provider list when it starts, so restart it after
+you add or remove a provider. The chart renders the configuration into a
+ConfigMap, and a changed value changes the pod template. A credential Secret
+edited in place rolls the pods on the next `helm upgrade`, because the chart
+hashes Secret contents. With Argo CD or another renderer without cluster access,
+run `kubectl rollout restart` after editing a Secret.
 
 Existing pods keep serving until new pods are ready, so a change that leaves the
 new pods unready stalls the rollout and leaves the gateway up. Check
