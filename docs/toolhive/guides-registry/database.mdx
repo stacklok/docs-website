@@ -137,9 +137,12 @@ Store passwords in a pgpass file with restricted permissions:
 echo "db.example.com:5432:registry:db_app:app_password" > /etc/secrets/pgpassfile
 echo "db.example.com:5432:registry:db_migrator:migrator_password" >> /etc/secrets/pgpassfile
 
-# Mandatory: restrict permissions to 0600, will be ignored otherwise
+# Restrict access to the file owner
 chmod 600 /etc/secrets/pgpassfile
 ```
+
+The server reads the pgpass file regardless of its permissions and doesn't warn
+about a world-readable file, so set the permissions yourself.
 
 Set the `PGPASSFILE` environment variable when running the server:
 
@@ -221,7 +224,20 @@ By default, the server runs migrations automatically when it starts:
 3. Applies any pending migrations
 4. Switches to the application user for normal operations
 
-This ensures the database schema is always up to date.
+This ensures the database schema is always up to date. When several replicas
+start against the same database at once, one runs the migrations while the
+others wait for it to finish.
+
+:::info[Changed in v1.6.0]
+
+Upgrading from v1.5.x changes a table that v1.5.x replicas write to. During a
+rolling update, v1.5.x replicas that are still running after the first new
+replica migrates the database fail writes: publishing returns
+`500 failed to publish entry` and their syncs fail. Reads are unaffected, and
+each failed write rolls back completely. To upgrade without failed writes, scale
+the Deployment to zero before upgrading or use the `Recreate` update strategy.
+
+:::
 
 ### Manual migrations
 
@@ -242,6 +258,48 @@ thv-registry-api migrate down --config config.yaml --num-steps N [--yes]
 ```
 
 The `--num-steps` parameter specifies how many migration steps to roll back.
+
+#### Migration preconditions
+
+Before applying or reverting migrations, `serve`, `migrate up`, and
+`migrate down` check that the database can take them. If a check fails, the
+command stops with an error that names the problem and leaves the database
+unchanged. Fix the problem and run the command again.
+
+| Direction | Refused when                                                                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Up        | The database has more than one managed source. Remove the extra managed sources with the older server version, then upgrade again.                                                                                 |
+| Down      | A sync job holds a live lease. Stop every server, wait for the leases to expire (one minute by default), then retry.                                                                                               |
+| Down      | The database runs in [Cedar authorization mode](./authorization-cedar.mdx). Earlier server versions don't support Cedar mode, so a Cedar deployment can't be rolled back past the migration that records the mode. |
+
+The checks aren't locks. Stop every server before a manual `migrate down` so no
+replica takes a new lease between the check and the migration.
+
+#### Recover from a dirty schema version
+
+If a migration fails partway through (for example, because the connection was
+lost), the schema version is recorded as _dirty_. Every later migration, and the
+server's startup, refuses to run until you record which version the schema
+actually matches:
+
+```bash
+thv-registry-api migrate force <VERSION> --config config.yaml [--yes]
+```
+
+`migrate force` doesn't change the schema; it only rewrites the recorded version
+and clears the dirty flag. Use `-1` to record no version. Before you run it,
+back up the database, then finish or undo the failed migration by hand so the
+schema matches `<VERSION>` exactly. Usually `<VERSION>` is the version before
+the failed migration, after you've undone its partial changes; `migrate up` or a
+server start then runs the failed migration again. Forcing a version the schema
+doesn't match makes later migrations fail or corrupt data.
+
+To see the recorded version and dirty flag, check the log output of any
+`migrate` command, or query the `schema_migrations` table:
+
+```sql
+SELECT version, dirty FROM schema_migrations;
+```
 
 ### Migration user privileges
 
@@ -369,14 +427,16 @@ If migrations fail on startup, the logs show errors like
 1. **Migration user privileges.** The migration user needs CREATE/ALTER/DROP on
    the target database. See
    [Migration user privileges](#migration-user-privileges) for the SQL template.
-2. **Concurrent migrations.** Running multiple Registry Server replicas against
-   an unmigrated database can produce conflicts. For first-time setup, scale to
-   a single replica until migrations complete, then scale back up.
-3. **Failed prior migration.** If a previous migration left the database in a
-   partial state, the migration tracking table may be inconsistent. Check
-   migration logs for the specific failed step. You can also run migrations
-   manually with `thv-registry-api migrate up --config config.yaml` to see the
-   failure outside of the server startup path.
+2. **Precondition failures.** An error that starts with
+   `migration precondition failed` names a condition the database must meet
+   first. See [Migration preconditions](#migration-preconditions).
+3. **Failed prior migration.** If a previous migration failed partway through,
+   the schema version is recorded as dirty and every later migration refuses to
+   run. Check migration logs for the specific failed step, then follow
+   [Recover from a dirty schema version](#recover-from-a-dirty-schema-version).
+   You can also run migrations manually with
+   `thv-registry-api migrate up --config config.yaml` to see the failure outside
+   of the server startup path.
 
 </details>
 
