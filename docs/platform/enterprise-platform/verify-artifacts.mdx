@@ -13,11 +13,14 @@ provenance, and an OpenVEX vulnerability assessment.
 
 Replace these placeholders throughout:
 
-- `<LICENSE_ID>` - your Stacklok-issued license ID.
+- `<LICENSE_ID>` - your Stacklok-issued **License ID**. Find it in the Stacklok
+  install portal at [install.stacklok.com](https://install.stacklok.com).
 - `<YOUR_EMAIL>` - the email on your customer record.
 - `<IMAGE>` - an image name from the table in
   [Which images are signed](#which-images-are-signed) (for example, `operator`).
-- `<VERSION>` - the platform version (the chart `appVersion`) you installed.
+- `<VERSION>` - the platform version you installed, for example `0.33.0`. This
+  is the chart `appVersion` and the tag of every Stacklok-built image. See
+  [Find the image tags](#find-the-image-tags).
 - `<NAMESPACE>` and `<SELECTOR>` - the namespace and label selector for a
   running workload, when you read a digest from the cluster.
 
@@ -30,15 +33,87 @@ Replace these placeholders throughout:
   [`crane`](https://github.com/google/go-containerregistry). Cosign uses the
   client's credential store.
 - `jq` and `base64` to inspect decoded attestation payloads.
-- Outbound HTTPS to `image-proxy.stacklok.com`, plus `fulcio.sigstore.dev`,
-  `rekor.sigstore.dev`, and `tuf-repo-cdn.sigstore.dev` for Sigstore's roots.
+- [Trivy](https://trivy.dev/) (optional) to apply the OpenVEX assessment to a
+  scan.
 - A valid, non-expired license. The proxy authenticates every request against
-  it. Your license is available from the Stacklok install portal at
-  [install.stacklok.com](https://install.stacklok.com).
+  it.
+- The network access in the following table.
+
+| Host                        | Port | Needed to pull                 | Needed to verify |
+| --------------------------- | ---- | ------------------------------ | ---------------- |
+| `image-proxy.stacklok.com`  | 443  | Yes                            | Yes              |
+| `proxy.replicated.com`      | 443  | Yes                            | No               |
+| `cgr.dev`                   | 443  | Only for the development MinIO | No               |
+| `tuf-repo-cdn.sigstore.dev` | 443  | No                             | Yes              |
+| `rekor.sigstore.dev`        | 443  | No                             | Yes              |
+| `fulcio.sigstore.dev`       | 443  | No                             | Yes              |
+
+`proxy.replicated.com` serves the Replicated SDK image, which Stacklok doesn't
+sign. `cgr.dev` serves the images of the development MinIO object store, which a
+standard install doesn't deploy. See
+[Which images are signed](#which-images-are-signed).
+
+Verification reads the signature and attestations from the proxy, then checks
+them against Sigstore's trusted root and transparency log. Allow the Sigstore
+hosts on the machine that runs `cosign`, even if that machine pulls from a
+mirror. See
+[Verify images in a mirrored registry](#verify-images-in-a-mirrored-registry).
+
+## Find the image tags
+
+The distributed chart's `values.yaml` ships an empty `tag: ""` for most images,
+including `connector-gateway`, `ai-gateway`, `cloud-ui`, `toolhive-enterprise`,
+`workspace`, and `preflight-runner`. This is by design: an empty tag resolves to
+the chart's `appVersion`, which is also the tag Stacklok gives every
+Stacklok-built image. For example, chart `appVersion: "0.33.0"` deploys
+`operator:0.33.0`.
+
+Use these sources to find the images for your release:
+
+- The install portal at [install.stacklok.com](https://install.stacklok.com)
+  lists every image reference for your channel and release, including the
+  air-gap bundle's image list. Treat it as the authoritative list.
+- `helm show chart` prints `appVersion` when you need the tag for a script:
+
+  ```bash
+  helm show chart <CHART_REF> --version <CHART_VERSION> | grep '^appVersion:'
+  ```
+
+The Replicated SDK image is the exception. It keeps its own upstream tag and is
+pulled from `proxy.replicated.com`.
+
+## Which images are signed
+
+Verify the images in this table. Stacklok builds each image from source and
+signs it, or repackages an upstream image by digest and signs the copy.
+
+| Image (`<IMAGE>`)                                                                                   | Origin                                                    |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `thv`, `operator`, `proxyrunner`, `vmcp`, `registry-api`, `toolhive-enterprise`, `preflight-runner` | Stacklok-built                                            |
+| `connector-gateway`, `ai-gateway`, `ai-gateway-main-processor`, `platform-mcp`, `workspace`         | Stacklok-built                                            |
+| `cloud-ui`                                                                                          | Stacklok-built                                            |
+| `presidio-analyzer`                                                                                 | Repackaged by Stacklok from a vendor-built upstream image |
+
+Not every image above is deployed on every install. The Workspace, Platform MCP,
+and AI Gateway images appear only when you enable those features.
+
+Stacklok does not sign these images. Do not expect a Stacklok signature on them:
+
+- The Replicated SDK image (`stacklok-license-manager-*` in `kubectl get pods`),
+  pulled by digest from `proxy.replicated.com/library/replicated-sdk-image`.
+  Stacklok doesn't rebuild or re-sign it.
+- The development MinIO object store images, `cgr.dev/chainguard/minio` and
+  `cgr.dev/chainguard/minio-client`. The platform deploys them only when you set
+  `workspace.production: false` and `workspace.objectStore.enabled: true`. They
+  are pulled directly from `cgr.dev`, not through the Stacklok proxy, and the
+  air-gap bundle doesn't include them. In an air-gapped cluster, mirror them and
+  point `workspace.objectStore.image.repository` and
+  `workspace.objectStore.mcImage.repository` at your registry. Stacklok doesn't
+  rebuild or re-sign them.
 
 ## Step 1: Authenticate to the proxy
 
-Log in with your customer email as the username and your **license ID** as the
+Log in with your customer email as the username and your **License ID** as the
 password. The client writes the credentials to `~/.docker/config.json` or
 `$REGISTRY_AUTH_FILE`, where Cosign can use them.
 
@@ -109,13 +184,37 @@ ensures that you check the exact image running in your cluster.
 ## Step 3: Verify the image
 
 Verify that GitHub's OIDC issuer signed the image through one of Stacklok's
-release workflows:
+release workflows, running on the release tag for your version:
 
 ```bash
-IDENTITY='^https://github\.com/stacklok/stacklok-enterprise-platform/\.github/workflows/_release-(image|toolhive-cloud-ui|upstream-repackaged)\.yml@.*$'
+VERSION='<VERSION>'   # for example, 0.33.0
+IDENTITY="^https://github\\.com/stacklok/stacklok-enterprise-platform/\\.github/workflows/_release-(image|docker-image|toolhive-cloud-ui|upstream-repackaged)\\.yml@refs/tags/v${VERSION//./\\.}\$"
 ISSUER='https://token.actions.githubusercontent.com'
 IMAGE="$BASE/<IMAGE>@${DIGEST}"
 ```
+
+Pinning the identity to `refs/tags/v<VERSION>` rejects a signature produced by a
+branch, a pull request, or a different release.
+
+:::note
+
+The commands verify the index digest of a multi-architecture image, the digest
+that `docker buildx imagetools inspect`, `crane digest`, and `oras resolve`
+print for a tag. The signature and attestations are attached to the index, so
+you don't choose a platform with `--platform`. If `cosign` finds no signature
+for a digest you read from a cluster, it might be a per-architecture digest.
+Resolve the tag's index digest and verify that instead.
+
+:::
+
+:::warning[A failed verification blocks the deployment]
+
+If any command in this section fails, don't deploy the image and don't skip the
+check. A failure means the signature, the attestation, or the signing identity
+doesn't match what Stacklok published. Re-check the digest and `<VERSION>`, then
+contact Stacklok. Run `cosign` with `--verbose` for detail.
+
+:::
 
 ### Verify the signature
 
@@ -182,7 +281,8 @@ cosign verify-attestation \
 ```
 
 The `jq` pipeline lists each CVE and its assessment. To use the document with an
-OpenVEX-compatible scanner, write the decoded predicate to a file:
+OpenVEX-compatible scanner, write the decoded predicate to a file, then pass it
+to Trivy:
 
 ```bash
 cosign verify-attestation \
@@ -191,7 +291,13 @@ cosign verify-attestation \
   --certificate-oidc-issuer="$ISSUER" \
   "$IMAGE" \
   | jq -r '.payload' | base64 -d | jq '.predicate' > vex.json
+
+trivy image --vex vex.json "$IMAGE"
 ```
+
+Trivy pulls the image with the credentials from
+[Step 1](#step-1-authenticate-to-the-proxy) and omits the findings that the
+document marks `not_affected`.
 
 ### Inspect what is attached (optional)
 
@@ -202,20 +308,32 @@ the image (signature, SBOM, attestations) in one call:
 oras discover "$IMAGE"
 ```
 
-## Which images are signed
+## Verify images in a mirrored registry
 
-| Image (`<IMAGE>`)                                                                                      | Signing workflow                   |
-| ------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| `thv`, `operator`, `proxyrunner`, `vmcp`, `registry-api`, `toolhive-enterprise`                        | `_release-image.yml`               |
-| `ai-gateway-operator`, `ai-gateway-main-processor`, `ai-gateway-api-key-service`                       | `_release-image.yml`               |
-| `cloud-ui`                                                                                             | `_release-toolhive-cloud-ui.yml`   |
-| `ai-gateway-controller`, `ai-gateway-extproc`, `envoy-gateway`, `envoy-ratelimit`, `presidio-analyzer` | `_release-upstream-repackaged.yml` |
-| Stacklok License Manager                                                                               | Upstream signature                 |
+If you mirror the images into your own registry, as in
+[Install from a private registry (air-gapped)](./airgap-install.mdx), you can
+verify them in either place. Verify after you mirror, and again whenever you
+pull an image from the mirror into production.
 
-Stacklok repackages and signs Envoy Gateway, Envoy Ratelimit, and Presidio. The
-Stacklok License Manager retains its upstream image and signature. It appears as
-`stacklok-license-manager-*` in `kubectl get pods` and is pulled by digest from
-`proxy.replicated.com/library/replicated-sdk-image`.
+- **Copy the signatures with the image.** `skopeo copy --all` copies the
+  multi-architecture image. The signature and attestations are separate OCI
+  artifacts, so the copy keeps them only when both registries support the OCI
+  Referrers API, or Cosign's tag-schema fallback. Check that your registry and
+  its repository type support one of them before you rely on it. For a copy that
+  explicitly includes the signature, SBOM, and attestations, use
+  `cosign copy <SOURCE_IMAGE> <TARGET_IMAGE>`, or
+  `oras copy --recursive <SOURCE_IMAGE> <TARGET_IMAGE>`.
+- **Verify by digest.** Copying preserves the digest, so the `DIGEST` from
+  [Step 2](#step-2-resolve-the-image-digest) is the same in the mirror. Set
+  `BASE` to your mirror's path for the image and run the same commands. Keep the
+  `IDENTITY` and `ISSUER` values: the signing identity doesn't change when the
+  registry does.
+- **Sigstore must still be reachable.** Verification checks the certificate
+  against Sigstore's trusted root and the transparency log. A host with no route
+  to the Sigstore endpoints in the [network table](#prerequisites) can't verify
+  with the default settings, even when every image is local. Run `cosign` from a
+  connected host, or follow Cosign's documentation for verifying with a Sigstore
+  trusted root you transfer in.
 
 ## Verify across all images
 
@@ -223,14 +341,14 @@ To check every Stacklok-signed image for a release in one pass:
 
 ```bash
 BASE=image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/stacklok-enterprise
-IDENTITY='^https://github\.com/stacklok/stacklok-enterprise-platform/\.github/workflows/_release-(image|toolhive-cloud-ui|upstream-repackaged)\.yml@.*$'
+VERSION='<VERSION>'   # for example, 0.33.0
+IDENTITY="^https://github\\.com/stacklok/stacklok-enterprise-platform/\\.github/workflows/_release-(image|docker-image|toolhive-cloud-ui|upstream-repackaged)\\.yml@refs/tags/v${VERSION//./\\.}\$"
 ISSUER='https://token.actions.githubusercontent.com'
-VERSION='<VERSION>'
 
-for IMAGE in thv operator proxyrunner vmcp registry-api toolhive-enterprise cloud-ui \
-             ai-gateway-operator ai-gateway-main-processor ai-gateway-api-key-service \
-             ai-gateway-controller ai-gateway-extproc \
-             envoy-gateway envoy-ratelimit presidio-analyzer; do
+for IMAGE in thv operator proxyrunner vmcp registry-api toolhive-enterprise \
+             preflight-runner cloud-ui connector-gateway ai-gateway \
+             ai-gateway-main-processor platform-mcp workspace \
+             presidio-analyzer; do
   # Digest lookup via docker buildx (swap for `crane digest` or `oras resolve`).
   DIGEST=$(docker buildx imagetools inspect "$BASE/$IMAGE:$VERSION" \
     --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
@@ -240,9 +358,16 @@ for IMAGE in thv operator proxyrunner vmcp registry-api toolhive-enterprise clou
     echo "OK    $IMAGE@$DIGEST"
   else
     echo "FAIL  $IMAGE@$DIGEST"
+    FAILED=1
   fi
 done
+
+[ -z "${FAILED:-}" ] || { echo "Verification failed. Don't deploy." >&2; exit 1; }
 ```
+
+A `SKIP` means that image has no tag for `<VERSION>`, for example because the
+feature that uses it isn't part of your release. Any `FAIL` blocks the
+deployment.
 
 ## Next steps
 
@@ -263,8 +388,17 @@ done
 <details>
 <summary>`no signatures found` or `500` on a `/referrers/` request</summary>
 
-You are likely on an older proxy deployment. The proxy must return `404` on the
-OCI Referrers endpoint so Cosign falls back to the tag schema. Contact Stacklok.
+Cosign asks the registry for the image's referrers. The registry must answer
+`404` when it has none, so that Cosign falls back to the tag schema and finds
+the signature. Stacklok's proxy at `image-proxy.stacklok.com` answers `404`, and
+there is no proxy version for you to upgrade.
+
+- If you verify against the proxy and see the `500`, retry, then contact
+  Stacklok and include the full `cosign` output.
+- If you verify in a mirror and see the `500`, the mirror doesn't support the
+  OCI Referrers API or the tag-schema fallback. Use a repository type that does,
+  then copy the image again with `cosign copy`. See
+  [Verify images in a mirrored registry](#verify-images-in-a-mirrored-registry).
 
 </details>
 
@@ -290,6 +424,8 @@ Stacklok for any other identity or issuer.
 <details>
 <summary>`no matching attestation` for SLSA provenance</summary>
 
-Request the provenance for your release from Stacklok.
+Confirm that you verify the image's index digest and the tag-pinned `IDENTITY`
+from [Step 3](#step-3-verify-the-image). If the attestation is still missing,
+request the provenance for your release from Stacklok.
 
 </details>
