@@ -38,7 +38,7 @@ name from the URL by extracting the main domain name (e.g., `notion` from
 `https://api.notion.com/mcp`).
 
 By default, remote servers use the `streamable-http` transport. If the server
-uses Server-Sent Events (SSE), specify the transport flag:
+implements the legacy HTTP+SSE transport, specify the transport flag:
 
 ```bash
 thv run https://api.example.com/sse --transport sse
@@ -164,6 +164,76 @@ thv run https://api.example.com/mcp \
 
 As with OIDC, use `--remote-auth-client-secret-file` to read the client secret
 from a file instead of passing it on the command line.
+
+You can also pin only one of the two endpoints. ToolHive uses the URL you set
+and discovers the other one from the authorization server's metadata.
+
+### Client secrets require an issuer or token URL
+
+ToolHive sends a static client secret only to a token endpoint that you chose.
+When you provide a secret with `--remote-auth-client-secret`,
+`--remote-auth-client-secret-file`, or (for `thv proxy`) the
+`TOOLHIVE_REMOTE_OAUTH_CLIENT_SECRET` environment variable, also set
+`--remote-auth-issuer` or `--remote-auth-token-url` for the authorization server
+your client is registered with. In a registry entry or the API, set
+`oauth_config.issuer` or `oauth_config.token_url`. Without one, authentication
+fails when the server asks for OAuth, with an error that starts with
+`a remote auth client secret is configured without an issuer or token URL`. The
+error appears in the proxy log (`thv logs <SERVER_NAME> --proxy`).
+
+For example, to use a GitHub OAuth app with the GitHub MCP server, pin GitHub's
+token endpoint:
+
+```bash
+thv run https://api.githubcopilot.com/mcp/ \
+  --name github \
+  --remote-auth-client-id <CLIENT_ID> \
+  --remote-auth-client-secret-file ./github-client-secret.txt \
+  --remote-auth-token-url https://github.com/login/oauth/access_token
+```
+
+Pinning the token URL keeps the scopes that the server advertises in its
+resource metadata. With `--remote-auth-issuer` instead, ToolHive requests only
+the scopes you set with `--remote-auth-scopes`.
+
+You can't add these flags to an existing server. Remove it with `thv rm` and run
+it again with the flag. API clients can update `oauth_config` through the
+workload edit endpoint instead.
+
+Public clients (a client ID without a secret, Dynamic Client Registration, or
+CIMD) don't need an issuer or token URL.
+
+### Remote servers on a private network
+
+During discovery, Dynamic Client Registration, and client secret renewal,
+ToolHive refuses to connect to private, loopback, and link-local addresses that
+the remote server names, unless the remote server itself is internal. ToolHive
+treats a remote server as internal when:
+
+- The remote URL's host is `localhost` or a private, loopback, or link-local IP
+  address, or
+- Every address the host name resolves to is private, and the server answered
+  ToolHive's first request from a private address.
+
+A host name with any public address, including a dual-stack host with a private
+`A` record and a global `AAAA` record, counts as public. For such a host,
+discovery against a private address fails with
+`the provided URL redirects to a private IP address, which is not allowed`.
+
+The token exchange and refresh reach a private token endpoint only when you name
+it with `--remote-auth-issuer` or `--remote-auth-token-url`. If an internal MCP
+server relies on an internal identity provider that ToolHive only discovers, set
+`--remote-auth-issuer` to that provider's issuer.
+
+For an internal server whose host name counts as public, use one of these
+workarounds:
+
+- Use the server's private IP address as the remote URL.
+- Set `--remote-auth-issuer`. If the issuer is on a private, non-loopback
+  address, also set a pre-registered `--remote-auth-client-id`, because Dynamic
+  Client Registration still follows the remote server's classification.
+- With `thv proxy --remote-auth`, pin both `--remote-auth-authorize-url` and
+  `--remote-auth-token-url` with a pre-registered `--remote-auth-client-id`.
 
 ### Automatic token refresh
 
@@ -302,6 +372,28 @@ Remote MCP servers are managed like any other ToolHive workload:
 - **View logs**: `thv logs <SERVER_NAME>` shows proxy and authentication logs
 - **Stop/restart**: `thv stop <SERVER_NAME>` and `thv restart <SERVER_NAME>`
 - **Remove**: `thv rm <SERVER_NAME>` removes the proxy and configuration
+
+### Remote server health checks
+
+ToolHive checks the health of each remote MCP server while its proxy runs. Every
+10 seconds, the proxy sends a request to the server's MCP endpoint and treats
+any response below HTTP 500 as healthy. After five consecutive failed checks,
+ToolHive marks the server `unhealthy`. The proxy keeps running and keeps
+checking, and the server returns to `running` on its own when a check passes, so
+you don't need to restart it.
+
+An unhealthy remote server still appears in the default `thv list` output, with
+`Remote server failed health checks` next to its status. Stopping it with
+`thv stop` marks it `stopped` and removes it from your client configuration, the
+same as a running server.
+
+If a remote server answers health checks with errors while it serves MCP
+requests normally, turn off health checks for it by setting
+`TOOLHIVE_REMOTE_HEALTHCHECKS` to `false` when you run the server:
+
+```bash
+TOOLHIVE_REMOTE_HEALTHCHECKS=false thv run https://api.example.com/mcp --name my-server
+```
 
 ## Next steps
 

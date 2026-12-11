@@ -224,6 +224,37 @@ registration, group/role configuration, and deployment YAML, see
 
 :::
 
+### Read tokens from an identity-aware proxy
+
+When vMCP runs behind an identity-aware proxy that authenticates users and
+forwards a signed JWT in its own header, such as Cloudflare Access with
+`Cf-Access-Jwt-Assertion`, set `tokenHeader` on the OIDC configuration
+reference:
+
+```yaml title="VirtualMCPServer resource"
+spec:
+  incomingAuth:
+    type: oidc
+    oidcConfigRef:
+      name: vmcp-oidc
+      audience: <PROXY_AUDIENCE>
+      # highlight-next-line
+      tokenHeader: Cf-Access-Jwt-Assertion
+```
+
+For a local vMCP, set `incomingAuth.oidc.tokenHeader` in the config file.
+
+vMCP reads the raw JWT (with no `Bearer` prefix) from that header, validates it
+against the OIDC issuer like a bearer token, and ignores the `Authorization`
+header. `audience` is required. A request with the header missing or repeated
+gets HTTP 401. Because clients authenticate through the proxy, vMCP doesn't
+serve OAuth protected resource metadata in this mode.
+
+You can't combine `tokenHeader` with token introspection, with the
+[embedded authorization server](#embedded-authorization-server), or with listing
+the same header in `passthroughHeaders`. `tokenHeader` is available only for
+vMCP; MCPServer and MCPRemoteProxy resources don't support it.
+
 ### Kubernetes service account tokens
 
 Authenticate using Kubernetes service account tokens for in-cluster clients:
@@ -366,6 +397,7 @@ Most strategies are configured per backend, keyed by name under
 | Needs no authentication                                       | [Discovery mode](#discovery-mode) (no per-backend config)                                                          | No                   |
 | Uses a static API key or shared secret                        | [Static header injection](#inject-a-static-credential-header-injection)                                            | No                   |
 | Trusts your IdP but wants a user-scoped token                 | [Token exchange](#federate-identity-with-token-exchange)                                                           | No                   |
+| Trusts Microsoft Entra ID and wants a user-scoped token       | [Entra ID on-behalf-of](#federate-with-microsoft-entra-id-on-behalf-of)                                            | No                   |
 | Is an AWS API and you want per-user IAM identity              | [AWS STS](#federate-to-aws-apis-aws-sts)                                                                           | No                   |
 | Requires a user-delegated OAuth login (GitHub, Google, Slack) | [Upstream token injection](./embedded-auth-server-vmcp.mdx#forward-a-stored-upstream-token-upstream-injection)     | Yes                  |
 | Trusts a different authorization server, with no federation   | [Cross-application access](./embedded-auth-server-vmcp.mdx#bridge-separate-trust-domains-cross-application-access) | Yes                  |
@@ -382,9 +414,12 @@ instead.
 
 ### Discovery mode
 
-When using discovery mode, vMCP checks each backend MCPServer's
-`externalAuthConfigRef` to determine how to authenticate. If a backend has no
-auth config, vMCP connects without authentication.
+When using discovery mode, vMCP checks the `externalAuthConfigRef` on each
+backend MCPServer, MCPRemoteProxy, and MCPServerEntry to determine how to
+authenticate. If a backend has no auth config, vMCP connects without
+authentication. If a backend references a type vMCP can't apply, such as
+`bearerToken`, the VirtualMCPServer reports a condition with reason
+`UnsupportedAuthType` for that backend.
 
 ```yaml title="VirtualMCPServer resource"
 spec:
@@ -499,7 +534,9 @@ spec:
 Alternatively, attach the `MCPExternalAuthConfig` to a backend `MCPServer` via
 its `externalAuthConfigRef` and use `outgoingAuth.source: discovered` to pick it
 up automatically. In that case, the reference is metadata that vMCP reads; the
-`MCPServer` does not inject the header itself.
+`MCPServer` does not inject the header itself. The MCPServer's
+`ExternalAuthConfigValidated` condition shows reason `AppliedByVirtualMCPServer`
+to indicate this.
 
 For an `Authorization: Bearer <token>` header, set `headerName: Authorization`
 and store the full `Bearer <token>` string (including the `Bearer` prefix) in
@@ -541,16 +578,60 @@ When vMCP runs the embedded auth server, you can exchange a stored upstream
 token instead of the vMCP JWT by adding `subjectProviderName`. See
 [Exchange a stored upstream token](./embedded-auth-server-vmcp.mdx#exchange-a-stored-upstream-token-token-exchange).
 
-:::enterprise
+### Federate with Microsoft Entra ID (on-behalf-of)
 
-Microsoft Entra ID doesn't implement RFC 8693 token exchange. It has its own
-On-Behalf-Of (OBO) flow, based on the RFC 7523 JWT bearer grant, that solves the
-same backend-federation problem in a non-standard way. Stacklok Enterprise adds
-a dedicated `obo` backend authentication type for this flow.
+Microsoft Entra ID doesn't implement RFC 8693 token exchange. Its On-Behalf-Of
+(OBO) flow solves the same problem: the `obo` strategy exchanges the user's
+Entra ID token for a token scoped to the backend API, issued for the same user.
 
-[Learn more about Stacklok Enterprise](../../platform/index.mdx).
+Create an `MCPExternalAuthConfig` of type `obo`. See
+[Use the Microsoft Entra ID on-behalf-of flow](../guides-k8s/token-exchange-k8s.mdx#use-the-microsoft-entra-id-on-behalf-of-flow)
+for the Entra ID app registration steps and the full field list:
 
-:::
+```yaml title="MCPExternalAuthConfig resource"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPExternalAuthConfig
+metadata:
+  name: backend-entra-obo
+  namespace: toolhive-system
+spec:
+  type: obo
+  obo:
+    tenantId: <TENANT_ID>
+    clientId: <CLIENT_ID>
+    clientSecretRef:
+      name: entra-obo-secret
+      key: client-secret
+    audience: api://<BACKEND_API_CLIENT_ID>
+```
+
+Reference it from the backend in `outgoingAuth.backends`, or from an
+MCPServerEntry's `externalAuthConfigRef` in [discovery mode](#discovery-mode):
+
+```yaml title="VirtualMCPServer resource"
+spec:
+  outgoingAuth:
+    source: inline
+    backends:
+      backend-sharepoint:
+        type: externalAuthConfigRef
+        externalAuthConfigRef:
+          name: backend-entra-obo
+```
+
+The token that vMCP exchanges depends on how clients authenticate:
+
+- With `incomingAuth` validating Entra ID tokens directly, vMCP exchanges the
+  token the client presented. That token must be issued for the app in
+  `clientId`.
+- With the [embedded authorization server](./embedded-auth-server-vmcp.mdx),
+  vMCP exchanges the stored Entra ID token from the upstream provider. When the
+  auth server has one upstream provider, vMCP selects it automatically. With
+  several, set `subjectTokenProviderName` to the provider's name; otherwise the
+  backend reports an `AmbiguousSubjectProvider` condition.
+
+When an exchange fails, vMCP returns a generic error to the MCP client and logs
+the Entra ID error detail.
 
 ### Federate to AWS APIs (AWS STS)
 

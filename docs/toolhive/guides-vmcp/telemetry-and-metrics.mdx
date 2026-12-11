@@ -164,13 +164,18 @@ vMCP supports two methods for collecting metrics:
 
 These metrics track requests to individual MCP server backends:
 
-| Metric                                    | Type      | Description                                                                   |
-| ----------------------------------------- | --------- | ----------------------------------------------------------------------------- |
-| `toolhive_vmcp_backends_discovered`       | Gauge     | Number of backends discovered                                                 |
-| `toolhive_vmcp_backend_requests`          | Counter   | Total requests per backend                                                    |
-| `toolhive_vmcp_backend_errors`            | Counter   | Total errors per backend                                                      |
-| `toolhive_vmcp_backend_requests_duration` | Histogram | Duration of backend requests                                                  |
-| `mcp.client.operation.duration`           | Histogram | MCP client operation duration (`mcp_client_operation_duration` on `/metrics`) |
+| Metric                                    | Type      | Description                                                                                                                   |
+| ----------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `toolhive_vmcp_backends_discovered`       | Gauge     | Number of backends discovered                                                                                                 |
+| `toolhive_vmcp_backend_requests`          | Counter   | Total requests per backend                                                                                                    |
+| `toolhive_vmcp_backend_errors`            | Counter   | Total backend requests that failed with an error (tool results marked `isError` count in `toolhive_vmcp_backend_tool_errors`) |
+| `toolhive_vmcp_backend_tool_errors`       | Counter   | Total tool calls a backend answered with an `isError` result, with the same attributes as `toolhive_vmcp_backend_requests`    |
+| `toolhive_vmcp_backend_requests_duration` | Histogram | Duration of backend requests                                                                                                  |
+| `mcp.client.operation.duration`           | Histogram | MCP client operation duration (`mcp_client_operation_duration` on `/metrics`)                                                 |
+
+vMCP logs a backend's tool error text only at the debug level, because it can
+repeat the caller's input. Use `toolhive_vmcp_backend_tool_errors` to monitor
+these failures.
 
 ### Workflow metrics
 
@@ -189,12 +194,12 @@ VirtualMCPServer, these metrics track token bucket decisions and the health of
 the Redis backend that stores the buckets. Each metric carries `namespace` and
 `server` attributes identifying the resource:
 
-| Metric                              | Type      | Description                                                                                                                                            |
-| ----------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `toolhive_rate_limit_decisions`     | Counter   | Bucket decisions. Additional attributes: `decision` (`allowed` or `rejected`), `scope` (`shared` or `per_user`), `operation_type` (`server` or `tool`) |
-| `toolhive_rate_limit_redis_errors`  | Counter   | Redis errors during rate limit checks. Additional attribute: `error_type` (`timeout`, `connection`, `auth`, or `other`)                                |
-| `toolhive_rate_limit_fail_open`     | Counter   | Requests allowed because the rate limit check failed open after a Redis error. Additional attribute: `error_type` (matches `redis_errors`)             |
-| `toolhive_rate_limit_check_latency` | Histogram | Duration of the atomic Redis Lua rate limit check, in seconds (each check, including failures)                                                         |
+| Metric                              | Type      | Description                                                                                                                                                                                     |
+| ----------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `toolhive_rate_limit_decisions`     | Counter   | Bucket decisions. Additional attributes: `decision` (`allowed` or `rejected`), `scope` (`shared` or `per_user`), `operation_type` (`server` or `tool`), and `tool_name` for tool-scoped buckets |
+| `toolhive_rate_limit_redis_errors`  | Counter   | Redis errors during rate limit checks. Additional attribute: `error_type` (`timeout`, `connection`, `auth`, or `other`)                                                                         |
+| `toolhive_rate_limit_fail_open`     | Counter   | Requests allowed because the rate limit check failed open after a Redis error                                                                                                                   |
+| `toolhive_rate_limit_check_latency` | Histogram | Duration of the atomic Redis Lua rate limit check, in seconds (each check, including failures)                                                                                                  |
 
 For the counting semantics (allowed increments per bucket, rejected only for the
 first rejected bucket) and example PromQL queries, see
@@ -218,6 +223,49 @@ tool-calling performance:
 | `toolhive_vmcp_optimizer_call_tool_not_found`   | Counter   | CallTool calls where tool was not found |
 | `toolhive_vmcp_optimizer_call_tool_duration`    | Histogram | Duration of CallTool calls              |
 
+### Code mode metrics
+
+When [code mode](./code-mode.mdx) is enabled, these metrics track calls to the
+`execute_tool_script` tool. Each metric except the gauge carries a `status`
+attribute: `success`, `error`, `timeout`, `step_limit`, or `memory_limit` (the
+script exceeded its [sandbox](./code-mode.mdx#script-sandbox) memory limit).
+
+| Metric                                | Type      | Description                                                                         |
+| ------------------------------------- | --------- | ----------------------------------------------------------------------------------- |
+| `toolhive_vmcp_code_mode_enabled`     | Gauge     | `1` when code mode is enabled on the server, `0` when it isn't. Attribute: `server` |
+| `toolhive_vmcp_script_executions`     | Counter   | Total `execute_tool_script` calls                                                   |
+| `toolhive_vmcp_script_duration`       | Histogram | Duration of each script, in seconds                                                 |
+| `toolhive_vmcp_script_tool_calls`     | Histogram | Number of tool calls each script started, including failed and denied calls         |
+| `toolhive_vmcp_script_parallel_tasks` | Counter   | Total callables started by `parallel()` across all scripts                          |
+
+vMCP reports `toolhive_vmcp_code_mode_enabled` on every server that has
+telemetry configured, including servers without code mode. On the `/metrics`
+endpoint, the Prometheus exporter adds the `_total` suffix to counters and the
+`_seconds` suffix to the duration histogram.
+
+A script that fails still returns HTTP 200 with an `isError` result, so use
+`toolhive_vmcp_script_executions` to track script outcomes:
+
+```promql
+sum by (status) (rate(toolhive_vmcp_script_executions_total{status!="success"}[5m]))
+```
+
+To count script calls, query `toolhive_mcp_tool_calls_total` with
+`tool="execute_tool_script"`. When the optimizer is enabled, clients run scripts
+through `call_tool`, so query `toolhive_vmcp_optimizer_call_tool_requests_total`
+with `tool_name="execute_tool_script"` instead. This query works in both cases:
+
+```promql
+sum(
+  rate(toolhive_mcp_tool_calls_total{tool="execute_tool_script"}[5m])
+  or rate(toolhive_vmcp_optimizer_call_tool_requests_total{tool_name="execute_tool_script"}[5m])
+)
+```
+
+Tool calls made from inside a script don't appear in `toolhive_mcp_tool_calls`.
+`toolhive_vmcp_script_tool_calls` counts them, and
+`toolhive_vmcp_backend_requests` counts them per backend.
+
 ## Distributed tracing
 
 vMCP creates client-side spans for backend operations with the following span
@@ -231,6 +279,12 @@ names:
 Each span includes attributes for the target backend (`target.workload_id`,
 `target.workload_name`, `target.base_url`) and the relevant MCP attributes
 (`mcp.method.name`, `gen_ai.tool.name`, `mcp.resource.uri`).
+
+When code mode is enabled, each `execute_tool_script` call creates a
+`codemode.ExecuteToolScript` span, with a `codemode.CallTool` child span for
+each tool call the script makes. The script span records the outcome, tool call
+count, step count, `parallel()` usage, and a hash of the script, but never the
+script body or error text.
 
 ## Next steps
 

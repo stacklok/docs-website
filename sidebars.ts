@@ -294,6 +294,7 @@ const mcpSidebar: SidebarsConfig[string] = [
       'toolhive/guides-registry/plugins',
       'toolhive/guides-registry/authentication',
       'toolhive/guides-registry/authorization',
+      'toolhive/guides-registry/authorization-cedar',
       'toolhive/guides-registry/audit-logging',
       'toolhive/guides-registry/telemetry-metrics',
       {

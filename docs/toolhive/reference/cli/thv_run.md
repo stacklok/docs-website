@@ -80,7 +80,10 @@ You can specify the network mode for the container using the --network flag:
 - Custom network: $ thv run --network my-network <image>
 - Default (bridge): $ thv run <image>
 
-The --network flag accepts any Docker-compatible network mode.
+The --network flag accepts a Docker-compatible network mode, except one that
+joins a container or network ToolHive manages: "container:<name>" naming a
+ToolHive container, or a ToolHive network (toolhive-external, or any network
+whose name starts with "toolhive-").
 
 Examples:
   # Run a server from the registry
@@ -131,6 +134,8 @@ thv run [flags] SERVER_OR_IMAGE_OR_PROTOCOL [-- ARGS...]
       --host string                                        Host for the HTTP proxy to listen on (IP or hostname) (default "127.0.0.1")
       --ignore-globally[=true|false]                       Load global ignore patterns from ~/.config/toolhive/thvignore (default true)
       --image-verification string                          Set image verification mode (warn, enabled, disabled) (default "warn")
+      --instructions-file string                           Path to a text file whose content is added to the instructions the MCP server returns to clients
+      --instructions-mode string                           How the --instructions-file text combines with the server's instructions: replace, append, or prepend (default append)
       --isolate-network[=true|false]                       Isolate the container network from the host. Use --isolate-network=false to opt out. Not enforced with --network host or --network none (isolation requires bridge networking). (default true)
       --jwks-allow-private-ip[=true|false]                 Allow JWKS/OIDC endpoints on private IP addresses (use with caution) (default false)
       --jwks-auth-token-file string                        Path to file containing bearer token for authenticating JWKS/OIDC requests
@@ -171,8 +176,8 @@ thv run [flags] SERVER_OR_IMAGE_OR_PROTOCOL [-- ARGS...]
       --remote-auth-bearer-token-file string               Path to file containing bearer token (alternative to --remote-auth-bearer-token)
       --remote-auth-callback-port int                      Port for OAuth callback server during remote authentication (default 8666)
       --remote-auth-client-id string                       OAuth client ID for remote server authentication (optional if the authorization server supports dynamic client registration (RFC 7591))
-      --remote-auth-client-secret string                   OAuth client secret for remote server authentication (optional if the authorization server supports dynamic client registration (RFC 7591) or if using PKCE)
-      --remote-auth-client-secret-file string              Path to file containing OAuth client secret (alternative to --remote-auth-client-secret) (optional if the authorization server supports dynamic client registration (RFC 7591) or if using PKCE)
+      --remote-auth-client-secret string                   OAuth client secret for remote server authentication (optional if the authorization server supports dynamic client registration (RFC 7591) or if using PKCE); requires --remote-auth-issuer or --remote-auth-token-url
+      --remote-auth-client-secret-file string              Path to file containing OAuth client secret (alternative to --remote-auth-client-secret) (optional if the authorization server supports dynamic client registration (RFC 7591) or if using PKCE); requires --remote-auth-issuer or --remote-auth-token-url
       --remote-auth-issuer string                          OAuth/OIDC issuer URL for remote server authentication (e.g., https://accounts.google.com)
       --remote-auth-resource string                        OAuth 2.0 resource indicator (RFC 8707)
       --remote-auth-scope-param-name string                Override the query parameter name for scopes in the authorization URL (e.g., 'user_scope' for Slack OAuth)

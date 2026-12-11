@@ -12,8 +12,8 @@ Configure the Connector Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `connector-gateway`. Chart version: `0.31.1`. Generated from the platform
-source at `v0.31.1`.
+Chart: `connector-gateway`. Chart version: `0.33.0`. Generated from the platform
+source at `v0.33.0`.
 
 ## Values
 
@@ -204,10 +204,10 @@ Container port serving /gw/mcp, /health and /readyz.
 
 **Default:** `{"enabled":true,"port":8090,"type":"ClusterIP"}`
 
-Control plane (per-user connector-configuration API) on its own port and
-`<fullname>-control-plane` Service. It serves only when
-`enterpriseConfig.directory` is set and is fail-closed without auth. Disable it
-only for a data-plane-only deployment.
+Control plane (the user-self gateway API: gateway view, connect, connection
+status and tool listing) on its own port and `<fullname>-control-plane` Service.
+It serves only when `enterpriseConfig.directory` is set and is fail-closed
+without auth. Disable it only for a data-plane-only deployment.
 
 ### `controlPlane.enabled`
 
@@ -243,10 +243,13 @@ Control-plane port, used by both the container and the Service.
 ```yaml
 allowedSubjects: []
 audience: connector-gateway-internal
+caFile: ''
 deriveEnterpriseManagerSubject: false
 enabled: false
 issuer: ''
+jwksUrl: ''
 port: 8091
+tokenFile: ''
 type: ClusterIP
 ```
 
@@ -256,7 +259,8 @@ Internal service-to-service API (for example, Enterprise Manager refreshing a
 Connector's tool list), authenticated with a projected ServiceAccount token
 carrying `audience` from a subject in `allowedSubjects`. Under
 `networkPolicy.allowExternalEgress: false`, allow the kube-apiserver in
-`networkPolicy.egress` or every call is rejected as unauthenticated.
+`networkPolicy.egress`: while the gateway cannot fetch the cluster's keys, every
+call gets 503 with `Retry-After`.
 
 ### `internalApi.enabled`
 
@@ -288,8 +292,9 @@ Internal Service type. Keep ClusterIP: this API is for in-cluster callers only.
 
 **Default:** `"connector-gateway-internal"`
 
-The `aud` claim a caller's token must carry. Must equal the Enterprise Manager
-chart's `directory.connectorGateway.tokenAudience`.
+The only `aud` a caller's token may carry: a token with any second audience is
+refused. Must equal the Enterprise Manager chart's
+`directory.connectorGateway.tokenAudience`.
 
 ### `internalApi.allowedSubjects`
 
@@ -318,7 +323,45 @@ so an empty list is refused.
 
 **Default:** `""`
 
-Expected `iss` claim. Empty skips the issuer check.
+Expected `iss` claim of a caller's token. Empty reads the cluster issuer from
+the gateway's own mounted ServiceAccount token, and refuses tokens from any
+other issuer.
+
+### `internalApi.jwksUrl`
+
+**Type:** `string`
+
+**Default:** `""`
+
+JWKS URL the gateway fetches the cluster's signing keys from. Empty uses the API
+server's `https://kubernetes.default.svc/openid/v1/jwks`. The fetch does not go
+through a proxy set in `HTTPS_PROXY`, so the URL must be reachable directly from
+the pod.
+
+### `internalApi.caFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of the PEM CA bundle that verifies `jwksUrl`. Empty uses
+the mounted ServiceAccount CA,
+`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`. The bundle replaces the
+system roots for this fetch, so a key source with a publicly trusted certificate
+needs a bundle that holds its root. Mount the file yourself, for example with
+`extraVolumes`; the gateway refuses to start when it cannot read it or it holds
+no certificate.
+
+### `internalApi.tokenFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of the token the gateway presents to `jwksUrl`. Empty uses
+the mounted ServiceAccount token. With `issuer` empty, this token's `iss` is
+also the expected issuer. The gateway refuses to start when it cannot read the
+file.
 
 ### `telemetry`
 
@@ -412,7 +455,12 @@ annotations. Bound only when `telemetry.prometheus.enabled` is true.
 **Default:**
 `{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}`
 
-Resource limits and requests for the container
+Resource limits and requests for the container. When `limits.memory` is set, the
+chart sets `GOMEMLIMIT` to 90% of it, so the Go garbage collector collects
+harder before the container reaches its memory limit. The chart reads plain
+bytes and the `k`, `M`, `G`, `T`, `Ki`, `Mi`, `Gi` and `Ti` suffixes, and sets
+no `GOMEMLIMIT` for another form, such as `1Pi` or `.5Gi`. To choose another
+value, set `GOMEMLIMIT` in `extraEnv`; the chart then sets none.
 
 ### `startupProbe`
 
@@ -498,8 +546,7 @@ aggregation:
   conflictResolutionConfig:
     prefixFormat: '{workload}_'
 groupRef: ''
-incomingAuth:
-  type: anonymous
+incomingAuth: {}
 name: connector-gateway
 outgoingAuth:
   source: discovered
@@ -519,6 +566,18 @@ overrides that in full.
 **Default:** `""`
 
 MCPGroup name, used for status and logging only.
+
+### `vmcpConfig.incomingAuth`
+
+**Type:** `object`
+
+**Default:** `{}`
+
+OIDC validation of the embedded auth server's tokens. The chart defaults the
+issuer to `global.stacklok.authServerIssuer` and enables `insecureAllowHttp` for
+an `http://` issuer. The audience defaults to the gateway's MCP URL when
+allowed, or the auth server's sole allowed audience. Set `oidc.audience`
+explicitly for a list of multiple custom audiences.
 
 ### `vmcpConfig.outgoingAuth`
 
@@ -544,16 +603,17 @@ Every install needs `authServer` (the embedded authorization server, with
 `directoryTLS.enabled` or the development-only `insecure: true`), and a Redis or
 Valkey connection, which the chart fills from `global.redis` or `redis.host`
 when a host is set and which you can write as `redis` here. The chart does not
-ship Redis or Valkey. The Enterprise Manager connection
-(`enterpriseManager.url`) is filled from
-`global.stacklok.enterpriseManager.url`; keys you set here override it. Every
-tool call is recorded to a durable Redis outbox and sent to the metering ingest.
-`outbox.maxLen` tunes the stream length. The ingest address and TLS settings
-default to `directory`'s; `metering` overrides them. The chart projects the
-ingest's ServiceAccount token unless the dial is cleartext or
-`metering.tokenPath` names a token you mount yourself. Other optional sections
-are `publishedCimdClients` and `policyWebhooks`. `gateway.id` and
-`authServer.issuer` are chart-owned, set from
+ship Redis or Valkey. The connectivity poller's `enterpriseManager.url` is
+filled from `global.stacklok.enterpriseManager.url`, else Enterprise Manager's
+Service, unless `global.stacklok.enterpriseManager.connectivityEnforcement` is
+false; keys you set here override it, and setting the URL with enforcement false
+fails the render. Every tool call is recorded to a durable Redis outbox and sent
+to the metering ingest. `outbox.maxLen` tunes the stream length. The ingest
+address and TLS settings default to `directory`'s; `metering` overrides them.
+The chart projects the ingest's ServiceAccount token unless the dial is
+cleartext or `metering.tokenPath` names a token you mount yourself. Other
+optional sections are `publishedCimdClients` and `policyWebhooks`. `gateway.id`
+and `authServer.issuer` are chart-owned, set from
 `global.stacklok.connectorGatewayId` and `global.stacklok.authServerIssuer`, and
 setting either here fails the render. The commented example below this key shows
 each section.
@@ -669,7 +729,7 @@ audience: directory-service
 caBundle:
   key: ca.crt
   secretName: ''
-enabled: false
+enabled: null
 expirationSeconds: 3600
 mountPath: /etc/directory-tls
 tokenMountPath: /var/run/secrets/directory
@@ -685,12 +745,18 @@ pod restart; the token refreshes in place.
 
 ### `directoryTLS.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
-Enable the chart-managed Directory transport: the CA bundle mount, the projected
-ServiceAccount token, and the configuration paths that name them.
+Enable the chart-managed directory transport: the CA bundle mount, the projected
+ServiceAccount token, and the app-config paths that name them. Unset (null)
+turns it on with a derived Directory address: with
+enterpriseConfig.directory.addr empty and
+global.stacklok.enterpriseManager.grpcTls.enabled true, the gateway dials
+Enterprise Manager's TLS listener at &#60;em&#62;.&#60;namespace&#62;.svc:9443,
+where &#60;em&#62; is global.stacklok.enterpriseManager.fullnameOverride, else
+the release name plus -enterprise-manager. False keeps the derived address off.
 
 ### `directoryTLS.caBundle.secretName`
 
@@ -699,8 +765,12 @@ ServiceAccount token, and the configuration paths that name them.
 **Default:** `""`
 
 Secret holding the PEM bundle that verifies Directory's serving certificate.
-Required when enabled. Use a CA-only Secret, not cert-manager's
-`<fullname>-grpc-tls`, which also holds the serving private key.
+Required when enabled, unless global.stacklok.enterpriseManager.grpcTls.enabled
+is true and the address is Enterprise Manager's Service (derived, or
+&#60;em&#62;[.&#60;namespace&#62;[.svc]]): then it defaults to
+global.webhooks.caBundleSecret, else to Enterprise Manager's
+&#60;em&#62;-grpc-tls-cert, of which only the key below is mounted. Set it when
+Enterprise Manager's certificate comes from its own existingSecret or issuer.
 
 ### `directoryTLS.caBundle.key`
 
@@ -979,11 +1049,12 @@ expire: a listed compromised key keeps forged tokens valid.
 
 ### `networkPolicy.enabled`
 
-**Type:** `bool`
+**Type:** `string`
 
-**Default:** `false`
+**Default:** `nil`
 
-Enable a NetworkPolicy for the Connector Gateway pod.
+Render a NetworkPolicy for the Connector Gateway pod. Unset (null) follows
+global.stacklok.networkPolicy.enabled; true or false here wins over it.
 
 ### `networkPolicy.allowExternalEgress`
 
@@ -1006,9 +1077,10 @@ would be ignored.
 Egress rules (NetworkPolicyEgressRule shape) applied when `allowExternalEgress`
 is `false`. Must cover DNS and every IdP, Directory, backend, Redis and metering
 destination, plus the kube-apiserver when `internalApi.enabled` is true. A
-missing rule fails silently at run time. With the policy enabled, the render
-fails when this is empty and `allowExternalEgress` is `false`, because the pod
-would have no egress at all.
+missing rule fails silently at run time. While the connectivity poller runs, the
+chart adds a rule to Enterprise Manager's `http` port in the release namespace.
+With the policy enabled, the render fails when this is empty and
+`allowExternalEgress` is `false`, because the pod would have no egress at all.
 
 ## Related information
 

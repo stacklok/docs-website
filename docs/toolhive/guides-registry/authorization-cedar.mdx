@@ -1,0 +1,334 @@
+---
+title: Cedar authorization
+description:
+  Authorize Registry Server requests with a Cedar policy instead of roles and
+  claims, including identity mappings, anonymous reads, and the admin API
+---
+
+Cedar mode authorizes each Registry Server request with a
+[Cedar](https://www.cedarpolicy.com/) policy that you write. Instead of
+configuring roles under `auth.authz` and attaching claims to sources,
+registries, and entries, you grant access in one policy file: which callers can
+read which registries, and which callers can publish entries or manage sources
+and registries.
+
+Choose Cedar mode when you want access rules in a single, reviewable policy
+rather than spread across claims on individual resources, or when you already
+write Cedar policies for other ToolHive components. Choose
+[claims mode](./authorization.mdx) when you need per-entry visibility within a
+registry, because Cedar mode decides access per registry and never filters
+individual entries.
+
+## Authorization modes
+
+The server runs in one of two authorization modes:
+
+|                    | Claims mode (default)                                            | Cedar mode                                                                        |
+| ------------------ | ---------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Selected by        | No `authorization` block                                         | An `authorization` block                                                          |
+| Who can call what  | `auth.authz` roles (`superAdmin`, `manageSources`, and others)   | A Cedar policy                                                                    |
+| What a caller sees | Entries whose claims match the caller's token claims             | Every entry of a registry the policy lets them read                               |
+| Admin API (`/v1`)  | Always served, including `/v1/me` and the entry claims endpoints | Served only when `admin.enabled` is `true`; no `/v1/me` or entry claims endpoints |
+
+### One mode per deployment
+
+The server records its authorization mode in the database on its first start.
+After that, it refuses to start with the other mode and logs an error like this:
+
+```text
+authorization mode mismatch: this database uses claims mode but the configuration
+selects cedar mode; an existing deployment cannot switch modes, so start cedar mode
+on a new database
+```
+
+Databases created before the server supported Cedar mode are recorded as claims
+mode. To move a claims-mode deployment to Cedar mode, start a new instance on a
+new database. Synced sources repopulate on their first sync, so you only need to
+republish entries that you published through `POST /v1/entries`.
+
+A Cedar-mode database can't be rolled back to a server version that predates
+Cedar mode. The `migrate down` command refuses to revert the migration that
+records the mode. See [Database migrations](./database.mdx#database-migrations).
+
+## What the policy decides
+
+Cedar admits or refuses each request at the route, before the server looks up
+any data. Each route maps to one action:
+
+| Route                                                                             | Action            | Resource                           |
+| --------------------------------------------------------------------------------- | ----------------- | ---------------------------------- |
+| Consumer reads: `/registry/{registryName}/v0.1/...`, including skills and plugins | `catalog.read`    | `Registry::View::"<registryName>"` |
+| `/openapi.json`                                                                   | `metadata.read`   | `Registry::Instance::"catalog"`    |
+| `GET /v1/sources`, `/v1/sources/{name}`, `/v1/sources/{name}/entries`             | `sources.read`    | `Registry::Instance::"catalog"`    |
+| `PUT /v1/sources/{name}`                                                          | `sources.write`   | `Registry::Instance::"catalog"`    |
+| `DELETE /v1/sources/{name}`                                                       | `sources.delete`  | `Registry::Instance::"catalog"`    |
+| `GET /v1/registries`, `/v1/registries/{name}`, `/v1/registries/{name}/entries`    | `views.read`      | `Registry::Instance::"catalog"`    |
+| `PUT /v1/registries/{name}`                                                       | `views.write`     | `Registry::Instance::"catalog"`    |
+| `DELETE /v1/registries/{name}`                                                    | `views.delete`    | `Registry::Instance::"catalog"`    |
+| `POST /v1/entries`                                                                | `entries.publish` | `Registry::Instance::"catalog"`    |
+| `DELETE /v1/entries/{type}/{name}/versions/{version}`                             | `entries.delete`  | `Registry::Instance::"catalog"`    |
+
+Every caller admitted to a registry sees the same entries. An entry that appears
+in two registries is readable through either one the caller can read, so include
+an entry only in registries whose readers should all see it. For stronger
+isolation, run separate Registry Server instances.
+
+Only `/.well-known/oauth-protected-resource` is served without authorization.
+Health, readiness, version, and metrics endpoints stay on the internal port.
+
+## Configure Cedar mode
+
+Add an `authorization` block to your configuration file. Its presence selects
+Cedar mode. This example uses an OAuth provider, maps the token's `groups` claim
+into the policy, and turns on the admin API:
+
+```yaml title="config-cedar.yaml"
+auth:
+  mode: oauth
+  oauth:
+    resourceUrl: https://registry.example.com
+    providers:
+      - name: company
+        issuerUrl: https://id.example.com
+        audience: registry-api
+
+# highlight-start
+authorization:
+  policyFile: /etc/registry/policies.cedar
+  allowAnonymousCatalog: false
+  identityMappings:
+    - issuer: https://id.example.com
+      groups:
+        claim: groups
+        format: string-array
+
+admin:
+  enabled: true
+# highlight-end
+```
+
+| Setting                               | Description                                                                                                                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `authorization.policyFile`            | Absolute path to a Cedar policy file, at most 1 MiB. When omitted, the server uses a built-in policy that permits every action to every caller it admits (see the warning below).                                                          |
+| `authorization.allowAnonymousCatalog` | Lets requests without a token through as the `anonymous` principal. A request that carries a token is always validated, and an invalid token never falls back to anonymous. Required when `auth.mode` is `anonymous`. Defaults to `false`. |
+| `authorization.identityMappings`      | Per OAuth issuer, the token claims that become the principal's `groups` and `scopes` attributes. See [Map token claims to principal attributes](#map-token-claims-to-principal-attributes).                                                |
+| `admin.enabled`                       | Serves the admin API under `/v1`. Requires `auth.mode: oauth`. Defaults to `false`. Anonymous callers never reach admin routes.                                                                                                            |
+
+Each mode rejects the other mode's settings at startup. Cedar mode rejects
+`auth.authz`, `auth.publicPaths`, and `claims` on sources or registries. Claims
+mode rejects the `admin` block.
+
+In Cedar mode, the server doesn't read the `toolhive.stacklok.dev/authz-claims`
+annotation on Kubernetes resources, so a malformed annotation doesn't keep a
+resource out of the registry.
+
+:::warning
+
+Without `policyFile`, every authenticated caller can use every admin route when
+`admin.enabled` is `true`. The server logs a warning at startup in that case.
+Supply a policy before you enable the admin API in production.
+
+:::
+
+### Environment variables
+
+You can set the Cedar-mode settings with these environment variables:
+
+| Variable                                           | Setting                               |
+| -------------------------------------------------- | ------------------------------------- |
+| `THV_REGISTRY_AUTHORIZATION_POLICYFILE`            | `authorization.policyFile`            |
+| `THV_REGISTRY_AUTHORIZATION_ALLOWANONYMOUSCATALOG` | `authorization.allowAnonymousCatalog` |
+| `THV_REGISTRY_ADMIN_ENABLED`                       | `admin.enabled`                       |
+
+Setting either `THV_REGISTRY_AUTHORIZATION_*` variable selects Cedar mode. A
+variable set to an empty string counts as unset, so a templated `VAR=` entry
+doesn't switch a deployment into Cedar mode.
+
+### Load the policy file
+
+The server loads the policy once at startup and validates it against the
+registry's Cedar schema. A policy file that is missing, empty, unreadable, not
+valid Cedar, or not valid against the schema stops the server at startup; the
+server never falls back to the built-in policy. Restart the server to apply
+policy edits.
+
+In Kubernetes, store the policy in a ConfigMap and mount it at the path you set
+in `policyFile`.
+
+## Principals
+
+An authenticated caller is `Registry::Principal::"authenticated:<SHA256>"`,
+where the ID is derived from the token's issuer and subject. The principal has
+these attributes:
+
+| Attribute       | Value                                                         |
+| --------------- | ------------------------------------------------------------- |
+| `authenticated` | `true` (`false` for the anonymous principal)                  |
+| `issuer`        | The token's `iss` claim                                       |
+| `subject`       | The token's `sub` claim                                       |
+| `groups`        | Optional. A set of strings from the issuer's identity mapping |
+| `scopes`        | Optional. A set of strings from the issuer's identity mapping |
+
+Callers without a token, when `allowAnonymousCatalog` is `true`, are
+`Registry::Principal::"anonymous"` with `authenticated` set to `false`.
+
+### Map token claims to principal attributes
+
+Each `identityMappings` entry names an OAuth issuer from `auth.oauth.providers`
+and the token claims that populate `groups` and `scopes`. Each mapping takes a
+`claim` name and a `format`:
+
+- `string-array`: the claim is a JSON array of strings, such as a `groups`
+  claim.
+- `space-delimited`: the claim is a single string of space-separated values,
+  such as the OAuth `scope` claim.
+
+```yaml
+authorization:
+  identityMappings:
+    - issuer: https://id.example.com
+      groups:
+        claim: groups
+        format: string-array
+      scopes:
+        claim: scope
+        format: space-delimited
+```
+
+A mapped claim can hold at most 256 values, each at most 4,096 bytes. A missing
+claim grants nothing. A malformed claim rejects the request with `401`.
+
+## Write a policy
+
+Permits grant access, and anything not permitted is refused. A `forbid`
+overrides any permit. Check the issuer in each rule so a same-named group from
+another identity provider grants nothing, and use `principal has groups` so
+tokens without the attribute evaluate cleanly.
+
+This policy lets the `engineering` group read the `engineering` registry and the
+API description, lets `registry-publishers` publish and delete entry versions,
+lets `registry-operators` manage sources and registries, and lets anyone read
+the `public` registry:
+
+```cedar title="policies.cedar"
+// Engineering can read the engineering registry.
+permit (
+    principal is Registry::Principal,
+    action == Registry::Action::"catalog.read",
+    resource == Registry::View::"engineering"
+) when {
+    principal.authenticated && principal.issuer == "https://id.example.com" &&
+    principal has groups && principal.groups.contains("engineering")
+};
+
+// The API description (/openapi.json) is a separate grant.
+permit (
+    principal is Registry::Principal,
+    action == Registry::Action::"metadata.read",
+    resource == Registry::Instance::"catalog"
+) when {
+    principal.authenticated && principal.issuer == "https://id.example.com" &&
+    principal has groups && principal.groups.contains("engineering")
+};
+
+// Publishers can publish and delete entry versions.
+permit (
+    principal is Registry::Principal,
+    action in [Registry::Action::"entries.publish", Registry::Action::"entries.delete"],
+    resource == Registry::Instance::"catalog"
+) when {
+    principal.authenticated && principal.issuer == "https://id.example.com" &&
+    principal has groups && principal.groups.contains("registry-publishers")
+};
+
+// Operators manage sources and registries.
+permit (
+    principal is Registry::Principal,
+    action in [
+        Registry::Action::"sources.read", Registry::Action::"sources.write",
+        Registry::Action::"sources.delete", Registry::Action::"views.read",
+        Registry::Action::"views.write", Registry::Action::"views.delete"
+    ],
+    resource == Registry::Instance::"catalog"
+) when {
+    principal.authenticated && principal.issuer == "https://id.example.com" &&
+    principal has groups && principal.groups.contains("registry-operators")
+};
+
+// Anyone can read the public registry (requires allowAnonymousCatalog: true).
+permit (
+    principal,
+    action == Registry::Action::"catalog.read",
+    resource == Registry::View::"public"
+);
+```
+
+Grants are independent. A publisher who should also browse a registry needs a
+`catalog.read` grant for it too.
+
+To check the policy, call a registry with tokens from different groups:
+
+```bash
+curl -i -H "Authorization: Bearer $ENGINEERING_TOKEN" \
+  https://registry.example.com/registry/engineering/v0.1/servers
+```
+
+A caller in the `engineering` group gets `200 OK` with the registry's servers. A
+caller outside it gets `403 Forbidden`.
+
+## Responses
+
+| Situation                                                                             | Status                      | Body                                                                                                                   |
+| ------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Permitted                                                                             | The route's normal response |                                                                                                                        |
+| No token where one is required, an invalid token, or a malformed mapped claim         | `401`                       | `{"error":"unauthorized"}`, with a `WWW-Authenticate` challenge that points at `/.well-known/oauth-protected-resource` |
+| Valid caller without a matching permit                                                | `403`                       | `{"error":"authorization denied or unavailable"}`                                                                      |
+| Policy evaluation failure                                                             | `503`                       | `{"error":"authorization denied or unavailable"}`                                                                      |
+| Admin route with `admin.enabled` off, `/v1/me`, or `/v1/entries/{type}/{name}/claims` | `404`                       |                                                                                                                        |
+
+Because Cedar admits a request before the server looks up the registry, a
+registry name the caller has no `catalog.read` permit for returns `403` whether
+or not the registry exists. Callers can't use the status code to learn which
+registry names exist. A caller permitted to read every registry (for example,
+through `resource is Registry::View`) gets `404` with `{"error":"not found"}`
+for a registry that doesn't exist.
+
+Admin API errors in Cedar mode return short categories, such as
+`invalid request` (`400`), `referenced source not found` (`400`),
+`cannot modify config-created resource` (`403`), `not found` (`404`),
+`resource conflict` (`409`), and `internal server error` (`500`). For example,
+publishing a version that already exists returns `409` with `resource conflict`.
+Admin API request bodies can't include `claims`: a source, registry, or publish
+request with a `claims` field returns `400` with
+`resource claims are not supported by this API`. A successful `POST /v1/entries`
+returns the entry as published.
+
+## Audit authorization decisions
+
+With [audit logging](./audit-logging.mdx) enabled, the server records every
+Cedar decision as an `authorization.admission` event. The event carries the
+principal ID, action, resource, decision (`allow`, `deny`, or `error`), the
+policy revision (`sha256:` followed by a hash of the policy file), and the
+request ID, which joins it to the request's own audit event. The event never
+contains tokens, claims, or policy text.
+
+Each request is also audited with its usual event type, such as `server.list` or
+`source.create`, including refused requests. The `audit.includeRequestData`
+setting captures request bodies even for refused requests, so leave it off
+unless that's acceptable for your audit sink.
+
+## Next steps
+
+- [Configure audit logging](./audit-logging.mdx) to record every authorization
+  decision
+- [Publish MCP servers](./publish-servers.mdx) through the admin API as a caller
+  with `entries.publish`
+
+## Related information
+
+- [Authorization](./authorization.mdx) - claims mode, with roles and per-entry
+  claims
+- [Authentication](./authentication.mdx) - configure the OAuth providers that
+  issue the tokens your policy evaluates
+- [Cedar policies](../concepts/cedar-policies.mdx) - how ToolHive uses Cedar to
+  authorize MCP server requests

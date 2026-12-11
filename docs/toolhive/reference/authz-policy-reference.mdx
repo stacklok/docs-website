@@ -47,6 +47,10 @@ These actions are evaluated against your Cedar policies:
 | `Action::"read_resource"` | `resources/read` | Read a specific data resource |
 | `Action::"get_skill"`     | `skills/get`     | Retrieve a specific skill     |
 
+The `Action::"read_tool"` action controls whether a tool appears in `tools/list`
+responses without allowing it to be called. See
+[List operation filtering](#list-operation-filtering).
+
 Several other MCP methods act on a capability that the actions above already
 govern. They are authorized against that capability rather than through actions
 of their own, so one policy covers the direct method and every method that
@@ -173,15 +177,17 @@ Group and role claims follow the rule in
 
 ### Common principal attributes
 
-| Attribute      | Source       | Cedar type     | Description                                                       |
-| -------------- | ------------ | -------------- | ----------------------------------------------------------------- |
-| `claim_sub`    | JWT `sub`    | String         | Subject identifier (also used as the entity ID)                   |
-| `claim_name`   | JWT `name`   | String         | Display name                                                      |
-| `claim_email`  | JWT `email`  | String         | Email address                                                     |
-| `claim_roles`  | JWT `roles`  | Set of Strings | Role memberships                                                  |
-| `claim_groups` | JWT `groups` | Set of Strings | Group memberships                                                 |
-| `claim_role`   | JWT `role`   | String         | Single role (some identity providers use this instead of `roles`) |
-| `claim_<key>`  | JWT `<key>`  | Varies         | Any other JWT claim                                               |
+| Attribute       | Source                           | Cedar type     | Description                                                                                                              |
+| --------------- | -------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `claim_sub`     | JWT `sub`                        | String         | Subject identifier (also used as the entity ID)                                                                          |
+| `claim_name`    | JWT `name`                       | String         | Display name                                                                                                             |
+| `claim_email`   | JWT `email`                      | String         | Email address                                                                                                            |
+| `claim_roles`   | JWT `roles`                      | Set of Strings | Role memberships                                                                                                         |
+| `claim_groups`  | JWT `groups`                     | Set of Strings | Group memberships                                                                                                        |
+| `claim_role`    | JWT `role`                       | String         | Single role (some identity providers use this instead of `roles`)                                                        |
+| `claim_<key>`   | JWT `<key>`                      | Varies         | Any other JWT claim                                                                                                      |
+| `thv_client_id` | Presented token `client_id`      | String         | The MCP client that presented the token to ToolHive, regardless of which upstream token supplies the `claim_` attributes |
+| `thv_scopes`    | Presented token `scope` or `scp` | Set of Strings | Scopes granted to the presented token                                                                                    |
 
 :::tip
 
@@ -231,10 +237,10 @@ a space-delimited string (`"read write admin"`) or a JSON array
 on scope values have to handle both shapes, or fail closed when the shape
 changes.
 
-Starting in v0.41.0, the Cedar authorizer config accepts a `multi_valued_claims`
-list. Naming a claim in this list changes how the authorizer exposes it: a new
-set-shaped `claimset_<name>` attribute becomes available, and the existing
-`claim_<name>` attribute is normalized to a canonical space-delimited string:
+The Cedar authorizer config accepts a `multi_valued_claims` list. Naming a claim
+in this list changes how the authorizer exposes it: a new set-shaped
+`claimset_<name>` attribute becomes available, and the existing `claim_<name>`
+attribute is normalized to a canonical space-delimited string:
 
 | Attribute         | Cedar type     | How to use                                                            |
 | ----------------- | -------------- | --------------------------------------------------------------------- |
@@ -257,6 +263,11 @@ cedar:
         principal.claimset_scope.contains("mcp:tools")
       };
 ```
+
+On Kubernetes, you can also set the list with the `multiValuedClaims` field of
+`authzConfig` on MCPServer, MCPRemoteProxy, and VirtualMCPServer resources. When
+the field is non-empty, it overrides the `multi_valued_claims` list in the
+referenced ConfigMap.
 
 Only list claims whose element values contain no spaces (for example, OAuth
 scopes per
@@ -285,16 +296,16 @@ type provides a different set of attributes on the resource entity.
 
 When a client calls a tool, the resource entity (`Tool::`) has these attributes:
 
-| Attribute         | Type   | Description                                                                     |
-| ----------------- | ------ | ------------------------------------------------------------------------------- |
-| `name`            | String | The tool name                                                                   |
-| `operation`       | String | Always `"call"`                                                                 |
-| `feature`         | String | Always `"tool"`                                                                 |
-| `readOnlyHint`    | Bool   | From [tool annotations](#tool-annotation-attributes), if the MCP server sets it |
-| `destructiveHint` | Bool   | From tool annotations, if set                                                   |
-| `idempotentHint`  | Bool   | From tool annotations, if set                                                   |
-| `openWorldHint`   | Bool   | From tool annotations, if set                                                   |
-| `arg_<key>`       | Varies | Tool argument values (see [argument preprocessing](#argument-preprocessing))    |
+| Attribute         | Type   | Description                                                                  |
+| ----------------- | ------ | ---------------------------------------------------------------------------- |
+| `name`            | String | The tool name                                                                |
+| `operation`       | String | Always `"call"`                                                              |
+| `feature`         | String | Always `"tool"`                                                              |
+| `readOnlyHint`    | Bool   | From [tool annotations](#tool-annotation-attributes), or the MCP default     |
+| `destructiveHint` | Bool   | From tool annotations, or the MCP default                                    |
+| `idempotentHint`  | Bool   | From tool annotations, or the MCP default                                    |
+| `openWorldHint`   | Bool   | From tool annotations, or the MCP default                                    |
+| `arg_<key>`       | Varies | Tool argument values (see [argument preprocessing](#argument-preprocessing)) |
 
 ### Prompt get attributes (`prompts/get`)
 
@@ -362,7 +373,7 @@ these attributes:
 
 MCP servers can declare behavioral hints on their tools through
 [annotations](https://modelcontextprotocol.io/docs/specification/2025-06-18/server/tools#annotations).
-ToolHive caches these annotations from `tools/list` responses and makes them
+ToolHive records these annotations from `tools/list` responses and makes them
 available as resource attributes during `tools/call` authorization.
 
 | Attribute         | Type | Meaning when `true`                                                              | Meaning when `false`                                           |
@@ -372,17 +383,57 @@ available as resource attributes during `tools/call` authorization.
 | `idempotentHint`  | Bool | Calling the tool multiple times with the same arguments produces the same result | Repeated calls may have different effects                      |
 | `openWorldHint`   | Bool | The tool interacts with external systems outside the MCP server's control        | The tool operates only within a closed, controlled environment |
 
-:::warning[Annotations may be absent]
+### Default values for undeclared hints
 
-Not all MCP servers set all annotation fields. An annotation attribute is only
-present on the resource entity when the MCP server explicitly sets it. If a tool
-omits an annotation, that attribute does not exist on the entity.
+On every `tools/call`, the resource entity carries all four hints. A hint the
+tool declares keeps its value, and each hint it doesn't declare takes the MCP
+default, which describes the riskiest kind of tool:
 
-Always use Cedar's `has` operator to check for the presence of an annotation
-before accessing its value. Without `has`, accessing a missing attribute causes
-a Cedar evaluation error, which ToolHive treats as a deny.
+| Attribute         | Default when undeclared                                        |
+| ----------------- | -------------------------------------------------------------- |
+| `readOnlyHint`    | `false`                                                        |
+| `destructiveHint` | `true`, or `false` when the tool declares `readOnlyHint: true` |
+| `idempotentHint`  | `false`                                                        |
+| `openWorldHint`   | `true`                                                         |
 
-:::
+This means a `forbid` on `destructiveHint == true` also denies every tool that
+declares neither `destructiveHint` nor `readOnlyHint: true`, and a `permit` that
+matches a default value (such as `readOnlyHint == false`) also admits tools that
+declare nothing.
+
+During [list operation filtering](#list-operation-filtering), ToolHive applies
+no defaults: an annotation attribute is present only when the tool declares it.
+Use Cedar's `has` operator in annotation-based policies so they evaluate cleanly
+in both cases. Without `has`, accessing a missing attribute causes a Cedar
+evaluation error, which ToolHive treats as a deny.
+
+### Hints are scoped to the MCP session
+
+These session rules apply to ToolHive's container and remote-server proxies,
+including MCPServer and MCPRemoteProxy resources. vMCP's own authorization uses
+annotations from its aggregated backend tool view and doesn't require the
+calling client to list tools first.
+
+The proxies record hints separately for each MCP session, identified by the
+caller's identity together with the `Mcp-Session-Id` header (or the session
+parameter of the legacy SSE transport). A `tools/call` uses the hints from the
+most recent `tools/list` in its own session. The call gets the default values
+for every hint when:
+
+- The session hasn't called `tools/list`.
+- The request carries no session ID, or conflicting ones.
+- The request uses the stateless `2026-07-28` protocol revision.
+- The session was evicted from ToolHive's record, which keeps the 4,096 most
+  recently used sessions per proxy.
+
+When a proxy applies default hints, permits requiring a non-default value (such
+as `readOnlyHint == true`) don't match. This affects proxy callers that don't
+list tools in the same session, including `thv mcp call`, a Virtual MCP Server
+(vMCP) placed in front of the MCP server, and clients of stateless servers.
+Permits that match default hints can still allow these calls. For callers that
+need non-default hints, permit by tool name or claims, or declare the hints for
+trusted tools in [custom static entities](#custom-static-entities), which take
+precedence over the hints a session reports.
 
 ### The `has` operator
 
@@ -416,7 +467,9 @@ permit(
 Annotations are sourced exclusively from the MCP server's `tools/list` response,
 not from the client's `tools/call` request. This prevents a malicious client
 from setting `readOnlyHint: true` on a destructive tool to bypass
-annotation-based policies.
+annotation-based policies. Hint values you declare in
+[custom static entities](#custom-static-entities) override what the MCP server
+reports.
 
 ## Context attributes
 
@@ -441,6 +494,10 @@ context.claim_roles.contains("admin")
 resource.arg_location == "New York"
 context.arg_location == "New York"
 ```
+
+If you pin an entity attribute in
+[custom static entities](#custom-static-entities), the entity uses your value
+and the context keeps the request value.
 
 ## Group membership
 
@@ -616,6 +673,16 @@ A `Decimal` holds at most four fractional digits and values up to about
 a marker value: `==` against it is always false, and a decimal method on it is
 an evaluation error, which denies the request.
 
+When authorization is enabled on an MCP server, ToolHive refuses a `tools/call`
+or `prompts/get` request whose arguments contain a number that a 64-bit float
+can't represent exactly. This covers integers beyond ±2^53, decimals that need
+more than about 15 to 17 significant digits, and numeric literals longer than 1
+KiB. The client gets HTTP 400 with JSON-RPC error `-32600 Invalid Request`, and
+the proxy logs a warning with `reason=inexact_number`. Values such as `0.1`,
+`1e2`, and `9007199254740992` are accepted. Send large integer IDs, nanosecond
+timestamps, and high-precision decimals as JSON strings, and compare them as
+strings in your policies. This check doesn't apply to vMCP.
+
 Complex argument types (objects, nested arrays) cannot be represented directly
 in Cedar. Instead, ToolHive creates a boolean `arg_<key>_present` attribute set
 to `true`, which lets you check whether the argument was provided without
@@ -657,7 +724,7 @@ corresponding individual-access action:
 
 | List method                | Per-item check uses                                                                              |
 | -------------------------- | ------------------------------------------------------------------------------------------------ |
-| `tools/list`               | `Action::"call_tool"` against each `Tool::"<name>"`                                              |
+| `tools/list`               | `Action::"call_tool"` (or `Action::"read_tool"`) against each `Tool::"<name>"`                   |
 | `prompts/list`             | `Action::"get_prompt"` against each `Prompt::"<name>"`                                           |
 | `resources/list`           | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"`                             |
 | `resources/templates/list` | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"` built from the URI template |
@@ -670,8 +737,9 @@ per-item check uses the [sanitized](#resource-uri-sanitization) entity ID, while
 the original URI (or URI template) remains available via the `resource.uri`
 attribute. Skill URIs are used verbatim as the entity ID.
 
-Filtered resource template responses are served with
-`Cache-Control: private, no-store` so a shared HTTP cache cannot replay one
+Filtered `tools/list`, `prompts/list`, `resources/list`, and
+`resources/templates/list` responses are served with
+`Cache-Control: private, no-store` so a shared HTTP cache can't replay one
 caller's filtered view to a different caller.
 
 :::note
@@ -679,11 +747,39 @@ caller's filtered view to a different caller.
 Because list responses are filtered using `call_tool`, `get_prompt`,
 `read_resource`, and `get_skill` policies, an item only appears in a list
 response when the corresponding individual-access policy permits it. For
-example, if no `call_tool` policy permits a given tool, that tool won't appear
-in `tools/list` responses. A `skills/list` response with no matching `get_skill`
-permit returns an empty list rather than a 403.
+example, if no `call_tool` or `read_tool` policy permits a given tool, that tool
+won't appear in `tools/list` responses. A `skills/list` response with no
+matching `get_skill` permit returns an empty list rather than a 403.
 
 :::
+
+### Control tool visibility with `read_tool`
+
+Use `Action::"read_tool"` to list a tool that a caller can't call
+unconditionally, or to hide a tool the caller could otherwise call. A tool
+appears in `tools/list` when either of these is true:
+
+- The `call_tool` check allows it and no `forbid` scoped to `read_tool` matches.
+- The `read_tool` check allows it and no `forbid` for `call_tool` matches.
+
+A `read_tool` permit never allows a call. For example, a `call_tool` permit that
+checks the tool's arguments can't match during list filtering, because a list
+has no arguments. Add a `read_tool` permit so the tool stays visible:
+
+```text
+permit(
+  principal,
+  action == Action::"read_tool",
+  resource == Tool::"query_database"
+);
+```
+
+A `read_tool` policy must name the action in its scope, with `==`, `in`, or a
+set. Unscoped permits aren't included in the `read_tool` check, but can still
+grant visibility by permitting `call_tool`. A `forbid` that mentions `read_tool`
+only in its conditions hides nothing (ToolHive logs a warning when it loads
+one). A policy set with no `read_tool` policies lists exactly the tools that
+`call_tool` policies permit.
 
 ## Custom static entities
 
@@ -703,35 +799,40 @@ cedar:
         action == Action::"call_tool",
         resource
       ) when {
-        resource.owner == principal.claim_sub
+        resource has owner && resource.owner == principal.claim_sub
       };
   entities_json: |
     [
       {
-        "uid": "Tool::weather",
+        "uid": { "type": "Tool", "id": "weather" },
         "attrs": {
           "owner": "user123",
           "department": "engineering"
-        }
+        },
+        "parents": []
       },
       {
-        "uid": "Tool::billing",
+        "uid": { "type": "Tool", "id": "billing" },
         "attrs": {
           "owner": "finance-bot",
           "department": "finance"
-        }
+        },
+        "parents": []
       }
     ]
 ```
 
-:::warning
+Each entity needs a `uid` object with `type` and `id`, plus `attrs` and
+`parents` (which can be empty). Guard static attributes with `has` in your
+policies, because entities that you don't declare don't have them.
 
-Static entity attributes are merged with dynamic attributes at evaluation time.
-The dynamic attributes (`name`, `operation`, `feature`, and any `arg_` or
-annotation attributes) always take precedence over static ones. Don't define
-static attributes using reserved names.
-
-:::
+When a static entity has the same UID as an entity ToolHive builds for a
+request, ToolHive merges the two. Parents from both apply, and for attributes,
+the static value wins: token claims, tool arguments, and server-reported
+annotations can't override an attribute you declare. Declaring an attribute with
+a name ToolHive also sets, such as a
+[tool annotation](#tool-annotation-attributes) hint, pins its value for every
+request. The context record isn't affected.
 
 ## HTTP PDP PORC mapping
 
@@ -771,6 +872,23 @@ Context fields are optional and controlled by the `context` configuration:
 | ------------- | --------------------------- | ------------------------------------------------------------------ | ------------------------------------------- |
 | MPE           | `claim_mapping: "mpe"`      | `sub`, `mroles`, `mgroups`, `scopes`, `mclearance`, `mannotations` | Manetu PolicyEngine                         |
 | Standard OIDC | `claim_mapping: "standard"` | `sub`, `roles`, `groups`, `scopes`                                 | Generic PDPs expecting standard OIDC claims |
+
+### HTTP PDP tool list visibility
+
+When ToolHive filters a `tools/list` response, it asks the PDP whether the
+caller can see each tool. By default, it sends the `mcp:tool:call` operation for
+each tool, so a tool appears in the list only when the caller can call it.
+
+Set `forward_tool_read: true` alongside `claim_mapping` to send `mcp:tool:read`
+instead. In an authorization config file, the option goes under the `pdp` key;
+in an `MCPAuthzConfig` resource, it goes under `spec.config`. Your PDP then
+decides visibility on its own, and ToolHive doesn't fall back to an
+`mcp:tool:call` check when the PDP denies or fails a read check. Enable this
+option only if your PDP answers `mcp:tool:read`. An `mcp:tool:read` permit never
+allows a `tools/call` request.
+
+One 30-second deadline covers the whole list. ToolHive hides any tool it hasn't
+checked when the deadline passes and logs a warning.
 
 ## Next steps
 
