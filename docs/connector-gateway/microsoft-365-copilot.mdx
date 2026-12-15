@@ -7,8 +7,10 @@ description:
 ---
 
 Connect Microsoft 365 Copilot Chat to the Connector Gateway with a standalone
-plugin that includes a declarative agent and an MCP action. Copilot discovers
-the tools available to your signed-in account, and the gateway applies your
+plugin. The plugin's connector makes the gateway's tools available in any
+Copilot Chat conversation, and its Stacklok Gateway agent gives users a
+dedicated assistant with instructions for using them. Copilot discovers the
+tools available to your signed-in account, and the gateway applies your
 connector policies and tool choices to each call.
 
 This guide uses OAuth dynamic client registration (DCR). The gateway issues
@@ -99,45 +101,60 @@ cd stacklok-gateway
 
 In the console's user experience, open **Connectors** under **Gateways**, select
 the **Clients** tab, and copy the endpoint from **Manual setup**. Use that exact
-URL in both commands below, replacing the example
+URL in the commands below, replacing the example
 `https://gateway.example.com/gw/mcp`.
 
-Add a package-level connector and an embedded agent:
+Add an embedded agent and the authenticated MCP action it calls:
+
+```bash
+wiqd plugin add agent --name "Stacklok Gateway"
+
+wiqd agent add action \
+  --mcp-server-url "https://gateway.example.com/gw/mcp" \
+  --mcp-auth-type oauth-dynamic
+```
+
+The action adds a `dcr/register` provisioning step to `m365agents.yml`. Its
+`configurationId` names the environment variable that holds the auth
+configuration ID. WIQD derives the name from the gateway's hostname, such as
+`MCP_DA_AUTH_ID_GATEWAYEXA` for `gateway.example.com`. Find the name for your
+project:
+
+```bash
+grep configurationId m365agents.yml
+```
+
+Add a package-level connector that uses the same auth configuration, replacing
+`<AUTH_ID_VARIABLE>` with that variable name:
 
 ```bash
 wiqd plugin add connector \
   --name "Stacklok Gateway" \
   --description "Access the MCP tools enabled for your Stacklok account." \
   --url "https://gateway.example.com/gw/mcp" \
-  --auth-type dcr
-
-wiqd plugin add agent --name "Stacklok Gateway"
+  --auth-type oauth \
+  --auth-reference-id '${{<AUTH_ID_VARIABLE>}}'
 ```
 
-Add the authenticated MCP action that the declarative agent will call:
-
-```bash
-wiqd agent add action \
-  --mcp-server-url "https://gateway.example.com/gw/mcp" \
-  --mcp-auth-type oauth-dynamic
-```
-
-The root `agentConnectors` entry describes the package-level connector. The
-embedded agent uses its `actions` entry to call the gateway in Copilot Chat.
+The connector makes the gateway's tools available in any Copilot Chat
+conversation. The agent calls the gateway through its `actions` entry when a
+user selects it. WIQD warns that no `--tool-description` was supplied; that
+warning applies to Copilot Cowork, and Copilot Chat discovers the gateway's
+tools at runtime.
 
 ## Step 3: Check the generated configuration
 
 Review the following files before provisioning:
 
-| File                                                               | What to check                                                                                                                                        |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `appPackage/manifest.json`                                         | Publisher details, icons, the gateway URL in `agentConnectors`, and the embedded agent reference                                                     |
-| `appPackage/declarativeAgent.json`                                 | An `actions` entry pointing to the generated MCP plugin file                                                                                         |
-| The generated MCP plugin file, such as `appPackage/ai-plugin.json` | A `RemoteMCPServer` runtime with the gateway URL and `OAuthPluginVault` authentication                                                               |
-| `m365agents.yml`                                                   | A `dcr/register` provisioning step whose `mcpResourceUrl` is the gateway URL and that writes the auth configuration ID referenced by the MCP runtime |
+| File                                                               | What to check                                                                                                                                                                              |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `appPackage/manifest.json`                                         | Publisher details, icons, the embedded agent reference, and an `agentConnectors` entry with the gateway URL and `OAuthPluginVault` authorization that references the auth configuration ID |
+| `appPackage/declarativeAgent.json`                                 | An `actions` entry pointing to the generated MCP plugin file                                                                                                                               |
+| The generated MCP plugin file, such as `appPackage/ai-plugin.json` | A `RemoteMCPServer` runtime with the gateway URL and `OAuthPluginVault` authentication                                                                                                     |
+| `m365agents.yml`                                                   | A `dcr/register` provisioning step whose `mcpResourceUrl` is the gateway URL and that writes the auth configuration ID referenced by the MCP runtime                                       |
 
 For example, an MCP runtime configured for dynamic discovery looks like this.
-Keep the auth reference generated for your project; variable names can differ.
+The variable name in `reference_id` comes from your gateway's hostname.
 
 ```json title="Example MCP runtime"
 {
@@ -148,7 +165,7 @@ Keep the auth reference generated for your project; variable names can differ.
   "run_for_functions": ["*"],
   "auth": {
     "type": "OAuthPluginVault",
-    "reference_id": "${{MCP_DA_AUTH_ID_CONNECTORG}}"
+    "reference_id": "${{MCP_DA_AUTH_ID_GATEWAYEXA}}"
   }
 }
 ```
@@ -158,17 +175,21 @@ Dynamic discovery uses an empty `functions` array and
 the tools your account has enabled. You don't need to copy a fixed tool
 inventory into the plugin.
 
-Edit `appPackage/instruction.txt` to direct the agent to use the gateway's
-tools. For example:
+Edit `appPackage/instruction.txt` to direct the agent to call the gateway
+instead of answering from general knowledge. These instructions apply when a
+user selects the agent. For example:
 
 ```text title="instruction.txt"
-Use the Stacklok Gateway MCP action to perform requests involving connected
-services. Use only tools available through that action.
-When asked about available tools, report the tools actually discovered.
-If authentication or discovery fails, explain the failure and ask the user to
-sign in or check their connector access. Do not invent tool names or describe
-hypothetical integrations as available.
-Confirm with the user before performing a destructive operation.
+For any request that involves a connected service or the user's available
+tools, call the Stacklok Gateway action first, even if the request seems simple.
+Report what the tools actually return. Don't answer these requests from general
+knowledge, and don't invent tool names.
+Tool names start with the connector's name and an ID, such as
+GitHub_<ID>_list_issues. When the user names a service, use the tools whose
+names start with that service.
+If calling the action requires sign-in, ask the user to complete it, then retry.
+Before calling a tool that creates, changes, sends, or deletes something,
+describe the action and wait for the user to confirm.
 ```
 
 Validate the saved source:
@@ -188,13 +209,14 @@ Provision the plugin to the `dev` environment:
 wiqd plugin provision --env dev
 ```
 
-Provisioning prepares the DCR auth configuration and uploads the app. The MCP
-runtime references that configuration through `OAuthPluginVault`; you don't
-embed a client secret in the manifest.
+Provisioning registers the DCR auth configuration and uploads the app. The
+connector and the MCP runtime both reference that configuration through
+`OAuthPluginVault`, so no client secret appears in the package.
 
-Open the **Chat install/test** URL returned by WIQD and select the Stacklok
-Gateway agent. Ask it to use a known, enabled read-only tool, rather than only
-asking what integrations it supports. For a GitHub connector, try:
+Open the **Chat install/test** URL returned by WIQD to install the plugin, then
+start a new Copilot Chat conversation without selecting an agent. Ask Copilot to
+use a known, enabled read-only tool, rather than only asking what integrations
+it supports. For a GitHub connector, try:
 
 ```text
 Use the Stacklok Gateway GitHub tools to list open issues in <OWNER>/<REPO>.
@@ -205,10 +227,11 @@ read. When Copilot prompts you to sign in, complete the gateway sign-in with
 your corporate identity.
 
 Verify that Copilot invokes a tool and returns its result. A prose description
-of possible tools is not evidence of a connection. In the console's
-administration experience, open the connector from the **Connectors** list and
-select its **Activity** tab. Filter by your user to find the call's tool and
-time. See [Review activity](./connectors.mdx#review-activity).
+of possible tools is not evidence of a connection. Then select the Stacklok
+Gateway agent and repeat the request to test the agent's action. In the
+console's administration experience, open the connector from the **Connectors**
+list and select its **Activity** tab. Filter by your user to find the call's
+tool and time. See [Review activity](./connectors.mdx#review-activity).
 
 Each person using the plugin signs in separately. Their tools depend on their
 own connector grants, connections, and tool choices.
@@ -242,6 +265,7 @@ They exclude the `env/.env.*.user` files that hold credentials.
 
 - [Microsoft's DCR configuration guide](https://learn.microsoft.com/en-us/plugins/plugin-authentication-dynamic-client-registration)
 - [Build an MCP plugin for a declarative agent](https://learn.microsoft.com/en-us/plugins/build-mcp-plugins)
+- [Configure remote MCP servers for Microsoft 365 Copilot plugins](https://learn.microsoft.com/en-us/plugins/configure-plugin-mcp-servers)
 - [WIQD command reference](https://microsoft.github.io/wiqd/cli/reference/)
 
 ## Troubleshooting
@@ -255,8 +279,21 @@ MCP plugin, that the runtime uses `OAuthPluginVault`, and that `dcr/register`
 writes the same auth ID the runtime references. Remove duplicate action
 references to the same plugin file.
 
-After saving configuration changes, validate and re-provision the same
-environment, then start a fresh conversation with the agent.
+After saving configuration changes, increase `version` in
+`appPackage/manifest.json`, then validate and re-provision the same environment.
+Provisioning rejects a package whose version isn't higher than the uploaded one.
+Start a fresh conversation to pick up the changes.
+
+</details>
+
+<details>
+<summary>Tools work in the agent but not in a new Copilot Chat conversation</summary>
+
+Check that the `agentConnectors` entry in `appPackage/manifest.json` has an
+`authorization` object of type `OAuthPluginVault`, with the same auth
+configuration variable the MCP runtime references. A connector without an
+`authorization` object works only in Copilot Cowork. Fix the entry, increase the
+manifest `version`, re-provision, and start a new conversation.
 
 </details>
 
