@@ -537,6 +537,7 @@ const connectorGatewaySidebar: SidebarsConfig[string] = [
     className: 'sidebar-title',
     defaultStyle: false,
   },
+  'connector-gateway/microsoft-365-copilot',
   'connector-gateway/support-connector-access',
   {
     type: 'doc',

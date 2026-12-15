@@ -1,0 +1,294 @@
+---
+title: Connect Microsoft 365 Copilot
+sidebar_label: Microsoft 365 Copilot
+description:
+  Connect Microsoft 365 Copilot to your gateway's MCP tools. Build a plugin,
+  configure OAuth sign-in, test a tool call, and submit it to your organization.
+---
+
+Connect Microsoft 365 Copilot Chat to the Connector Gateway with a standalone
+plugin that includes a declarative agent and an MCP action. Copilot discovers
+the tools available to your signed-in account, and the gateway applies your
+connector policies and tool choices to each call.
+
+This guide uses OAuth dynamic client registration (DCR). The gateway issues
+Copilot a confidential client credential, and you sign in through your corporate
+identity provider. The gateway's authorization server handles DCR; your
+corporate identity provider handles the upstream sign-in.
+
+## Prerequisites
+
+- A deployed Connector Gateway with a publicly reachable HTTPS endpoint and a
+  certificate trusted by Microsoft 365. Copilot connects from Microsoft's
+  service, so a gateway reachable only from your workstation or VPN is
+  insufficient. See
+  [Configure the Connector Gateway](../platform/enterprise-platform/configure-connector-gateway.mdx).
+- A connector that is **Ready**, granted to your account, and connected in the
+  console's user experience. Complete any backend sign-in and enable the tools
+  you want to call. See
+  [Support users' connector access](./support-connector-access.mdx).
+- A Microsoft 365 account with Copilot access and permission to upload custom
+  apps. Your tenant administrator must enable the relevant settings. See
+  [Microsoft's extensibility requirements](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/prerequisites).
+- [Work IQ Dev Tools (WIQD)](https://microsoft.github.io/wiqd/getting-started/installation/)
+  installed on your workstation. This guide uses the `wiqd` CLI.
+- A tenant administrator who can approve the plugin for organization-wide use,
+  and access to the platform's Helm values if confidential-client registration
+  is turned off.
+
+## Step 1: Confirm confidential-client registration
+
+Microsoft 365 Copilot's DCR flow requires the authorization server to issue a
+client secret. For an HTTPS issuer, the Connector Gateway chart enables
+confidential-client registration by default, so a client that registers as a
+confidential client through the gateway's DCR endpoint receives a client secret.
+Callers still need to sign in, and connector policies still apply.
+
+Check the gateway's published authorization-server metadata, replacing
+`<GATEWAY_HOST>` with your gateway's hostname:
+
+```bash
+curl --fail --silent --show-error \
+  https://<GATEWAY_HOST>/.well-known/oauth-authorization-server |
+  jq '{issuer, authorization_endpoint, token_endpoint,
+       registration_endpoint, token_endpoint_auth_methods_supported}'
+```
+
+Confirm that the issuer and endpoints use your gateway's public HTTPS origin,
+that `registration_endpoint` is present, and that
+`token_endpoint_auth_methods_supported` includes `client_secret_basic` or
+`client_secret_post`.
+
+Copilot finds the authorization server through the gateway's OAuth protected
+resource metadata, as described in
+[Microsoft's DCR prerequisites](https://learn.microsoft.com/en-us/plugins/plugin-authentication-dynamic-client-registration#step-1-confirm-prerequisites).
+Fetch that metadata:
+
+```bash
+curl --fail --silent --show-error \
+  https://<GATEWAY_HOST>/.well-known/oauth-protected-resource/gw/mcp |
+  jq '{resource, authorization_servers}'
+```
+
+Confirm that `authorization_servers` contains the gateway's issuer.
+
+If `token_endpoint_auth_methods_supported` lists only `none`,
+confidential-client registration is turned off in your Helm values. Set it to
+`true` and apply the change through your usual platform upgrade process:
+
+```yaml title="values.yaml"
+connector-gateway:
+  enterpriseConfig:
+    authServer:
+      allow_confidential_client_registration: true
+```
+
+See
+[Enable the Connector Gateway](../platform/enterprise-platform/configure-connector-gateway.mdx#enable-the-connector-gateway)
+for the rest of the configuration.
+
+## Step 2: Create the plugin
+
+Sign in to WIQD with the Microsoft 365 account that will own the plugin:
+
+```bash
+wiqd auth login --interactive
+wiqd plugin create --name stacklok-gateway
+cd stacklok-gateway
+```
+
+In the console's user experience, open **Connectors** under **Gateways**, select
+the **Clients** tab, and copy the endpoint from **Manual setup**. Use that exact
+URL in both commands below, replacing the example
+`https://gateway.example.com/gw/mcp`.
+
+Add a package-level connector and an embedded agent:
+
+```bash
+wiqd plugin add connector \
+  --name "Stacklok Gateway" \
+  --description "Access the MCP tools enabled for your Stacklok account." \
+  --url "https://gateway.example.com/gw/mcp" \
+  --auth-type dcr
+
+wiqd plugin add agent --name "Stacklok Gateway"
+```
+
+Add the authenticated MCP action that the declarative agent will call:
+
+```bash
+wiqd agent add action \
+  --mcp-server-url "https://gateway.example.com/gw/mcp" \
+  --mcp-auth-type oauth-dynamic
+```
+
+The root `agentConnectors` entry describes the package-level connector. The
+embedded agent uses its `actions` entry to call the gateway in Copilot Chat.
+
+## Step 3: Check the generated configuration
+
+Review the following files before provisioning:
+
+| File                                                               | What to check                                                                                                                                        |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appPackage/manifest.json`                                         | Publisher details, icons, the gateway URL in `agentConnectors`, and the embedded agent reference                                                     |
+| `appPackage/declarativeAgent.json`                                 | An `actions` entry pointing to the generated MCP plugin file                                                                                         |
+| The generated MCP plugin file, such as `appPackage/ai-plugin.json` | A `RemoteMCPServer` runtime with the gateway URL and `OAuthPluginVault` authentication                                                               |
+| `m365agents.yml`                                                   | A `dcr/register` provisioning step whose `mcpResourceUrl` is the gateway URL and that writes the auth configuration ID referenced by the MCP runtime |
+
+For example, an MCP runtime configured for dynamic discovery looks like this.
+Keep the auth reference generated for your project; variable names can differ.
+
+```json title="Example MCP runtime"
+{
+  "type": "RemoteMCPServer",
+  "spec": {
+    "url": "https://gateway.example.com/gw/mcp"
+  },
+  "run_for_functions": ["*"],
+  "auth": {
+    "type": "OAuthPluginVault",
+    "reference_id": "${{MCP_DA_AUTH_ID_CONNECTORG}}"
+  }
+}
+```
+
+Dynamic discovery uses an empty `functions` array and
+`run_for_functions: ["*"]`. Keep this configuration so the agent can discover
+the tools your account has enabled. You don't need to copy a fixed tool
+inventory into the plugin.
+
+Edit `appPackage/instruction.txt` to direct the agent to use the gateway's
+tools. For example:
+
+```text title="instruction.txt"
+Use the Stacklok Gateway MCP action to perform requests involving connected
+services. Use only tools available through that action.
+When asked about available tools, report the tools actually discovered.
+If authentication or discovery fails, explain the failure and ask the user to
+sign in or check their connector access. Do not invent tool names or describe
+hypothetical integrations as available.
+Confirm with the user before performing a destructive operation.
+```
+
+Validate the saved source:
+
+```bash
+wiqd plugin validate --mode source --env dev
+```
+
+Source validation checks the package configuration. It does not prove that
+sign-in, tool discovery, or tool execution works.
+
+## Step 4: Provision and test in Copilot Chat
+
+Provision the plugin to the `dev` environment:
+
+```bash
+wiqd plugin provision --env dev
+```
+
+Provisioning prepares the DCR auth configuration and uploads the app. The MCP
+runtime references that configuration through `OAuthPluginVault`; you don't
+embed a client secret in the manifest.
+
+Open the **Chat install/test** URL returned by WIQD and select the Stacklok
+Gateway agent. Ask it to use a known, enabled read-only tool, rather than only
+asking what integrations it supports. For a GitHub connector, try:
+
+```text
+Use the Stacklok Gateway GitHub tools to list open issues in <OWNER>/<REPO>.
+```
+
+Replace `<OWNER>/<REPO>` with a repository your connected GitHub account can
+read. When Copilot prompts you to sign in, complete the gateway sign-in with
+your corporate identity.
+
+Verify that Copilot invokes a tool and returns its result. A prose description
+of possible tools is not evidence of a connection. In the console's
+administration experience, check **Tool Usage** under **Connectors** for the
+call. See [Review tool usage](./tool-usage.mdx).
+
+Each person using the plugin signs in separately. Their tools depend on their
+own connector grants, connections, and tool choices.
+
+## Step 5: Submit to your organization
+
+After verifying a tool call, submit the provisioned plugin to your tenant's
+organization app catalog:
+
+```bash
+wiqd plugin publish --env dev
+```
+
+Ask your tenant administrator to review and approve the submission in the
+tenant's app administration portal. Submission is not approval:
+organization-wide availability depends on the administrator's approval and app
+access policies. Use the same environment for provisioning and publishing.
+
+If you commit the plugin source to Git, keep the generated `.gitignore` rules.
+They exclude the `env/.env.*.user` files that hold credentials.
+
+## Next steps
+
+- [Roll out gateway clients](../platform/enterprise-platform/roll-out-gateway-clients.mdx)
+  to prepare connector access for the people who will install the plugin.
+- [Review tool usage](./tool-usage.mdx) to confirm adoption and inspect calls.
+- [Manage connector policies](./connector-policies.mdx) to adjust which
+  connectors each group can use.
+
+## Related information
+
+- [Microsoft's DCR configuration guide](https://learn.microsoft.com/en-us/plugins/plugin-authentication-dynamic-client-registration)
+- [Build an MCP plugin for a declarative agent](https://learn.microsoft.com/en-us/plugins/build-mcp-plugins)
+- [WIQD command reference](https://microsoft.github.io/wiqd/cli/reference/)
+
+## Troubleshooting
+
+<details>
+<summary>Copilot describes hypothetical tools or never prompts for sign-in</summary>
+
+Ask Copilot explicitly to use a known gateway tool. If it still answers without
+calling the action, check that the declarative agent references the generated
+MCP plugin, that the runtime uses `OAuthPluginVault`, and that `dcr/register`
+writes the same auth ID the runtime references. Remove duplicate action
+references to the same plugin file.
+
+After saving configuration changes, validate and re-provision the same
+environment, then start a fresh conversation with the agent.
+
+</details>
+
+<details>
+<summary>DCR fails or the gateway advertises only public-client authentication</summary>
+
+Check `allow_confidential_client_registration` in the deployed gateway
+configuration, then fetch the gateway's metadata again. Confirm that the
+registration and token endpoints are reachable from Microsoft's service.
+
+Check the gateway's configuration and logs before changing the corporate
+identity provider. Copilot registers with the gateway's authorization server.
+
+</details>
+
+<details>
+<summary>Sign-in succeeds, but tools are missing or a call fails</summary>
+
+In the console's user experience, check that the connector is enabled and
+**Connected**, and that the tool hasn't been turned off. Check the connector's
+policy and backend credentials. Start a fresh Copilot conversation to repeat
+discovery after changing your enabled tools.
+
+See [Support users' connector access](./support-connector-access.mdx) for
+connection-state and policy checks.
+
+</details>
+
+<details>
+<summary>Publishing succeeds, but colleagues can't install the plugin</summary>
+
+Confirm that a tenant administrator has approved the catalog submission and
+allowed access for those colleagues. Each colleague also needs connector access
+in Stacklok Enterprise and must sign in to the gateway with their own account.
+
+</details>
