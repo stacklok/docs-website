@@ -281,11 +281,26 @@ export function renderPage(
   publicSources = true
 ) {
   validateDescriptions([{ chart, rows }]);
+  const base = `https://github.com/${repo}/blob/${encodeURIComponent(tag)}/${chart.source}`;
+  // Upstream comments link to sections of the chart README that helm-docs
+  // renders them into; those headings don't exist on this page.
+  const readmeAnchors = (text, key) =>
+    text.replace(/(`+)[\s\S]*?\1|\]\((#[^)\s]+)\)/g, (match, fence, anchor) => {
+      if (!anchor) return match;
+      if (!publicSources)
+        throw new Error(
+          `${chart.source}/values.yaml: ${key} links to ${anchor} in a private README; add a description override`
+        );
+      return `](${base}/README.md${anchor})`;
+    });
   const fields = rows.map((row) => {
-    const description = descriptionFor(row);
-    return `### \`${row.Key}\`\n\n**Type:** \`${row.Type}\`\n\n${renderDefault(row.Default || row.AutoDefault)}\n\n${renderDescription(description)}`;
+    const description = readmeAnchors(
+      renderDescription(descriptionFor(row)),
+      row.Key
+    );
+    return `### \`${row.Key}\`\n\n**Type:** \`${row.Type}\`\n\n${renderDefault(row.Default || row.AutoDefault)}\n\n${description}`;
   });
-  const source = `https://github.com/${repo}/blob/${encodeURIComponent(tag)}/${chart.source}/values.yaml`;
+  const source = `${base}/values.yaml`;
   const provenance = publicSources
     ? `Source: [\`values.yaml\`](${source}) at \`${tag}\`.`
     : `Generated from the platform source at \`${tag}\`.`;
