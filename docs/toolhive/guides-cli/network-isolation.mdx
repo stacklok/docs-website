@@ -457,42 +457,51 @@ thv run --permission-profile ./internal-access-profile.json <SERVER>
 
 ### Inbound access: Other containers to MCP server
 
-By default, the ingress proxy only allows traffic from the container's own
-hostname, `localhost`, and `127.0.0.1`. If you need to allow other containers or
-workloads to communicate with your MCP server, configure the
-`network.inbound.allow_host` setting in your permission profile.
+The ingress proxy of a network-isolated MCP server admits only that server's own
+ToolHive proxy, which authenticates with a token unique to each deployment.
+Every other request to the ingress, whether from a local process, another
+container, or another workload's egress proxy, gets `403 Forbidden`. With the
+Squid backend, the response body is
+`Internal Error: Missing Template ERR_ACCESS_DENIED`; with Envoy, it's
+`RBAC: access denied`.
 
-This is useful when:
+To let other containers or clients call an MCP server, point them at its proxy
+URL, which `thv list` shows. The proxy applies the server's authentication,
+authorization, tool filtering, and audit logging to every request.
 
-- Other containers need to call your MCP server's API
-- You're running multiple services that need to communicate with each other
-- You need to allow traffic from specific internal hostnames or domains
+The `network.inbound.allow_host` setting in a permission profile has no effect.
+Profiles that include it still load.
 
-Create a permission profile that allows specific inbound hostnames:
+Each workload's egress proxy also admits only that workload, so other containers
+on the `toolhive-external` network can't send traffic through it.
 
-```json title="inbound-access-profile.json"
-{
-  "network": {
-    "inbound": {
-      "allow_host": ["host.docker.internal", "localhost"]
-    }
-  }
-}
-```
+An MCP server that runs without network isolation has no ingress proxy. Its
+container port stays reachable from other containers on the `toolhive-external`
+network.
 
-Run the MCP server with this profile:
+:::info[Changed in v0.78.0]
 
-```bash
-thv run --permission-profile ./inbound-access-profile.json <SERVER>
-```
-
-:::info
-
-If no `network.inbound` configuration is specified, the ingress proxy uses the
-default behavior of allowing traffic only from the container's own hostname,
-`localhost`, and `127.0.0.1`.
+MCP servers that were already running when you upgraded keep their previous
+proxies. For each network-isolated server, run `thv stop <SERVER_NAME>` and then
+`thv start <SERVER_NAME>` to apply the new ingress and egress rules.
+`thv restart` has no effect on a server that is still running.
 
 :::
+
+### Networks ToolHive manages
+
+A workload fails to deploy, with or without network isolation, when its network
+mode (`--network`, or `network.mode` in a permission profile) joins a container
+or network that ToolHive manages:
+
+- `container:<NAME>`, where `<NAME>` is a ToolHive container such as another
+  workload's MCP server container or proxy sidecar
+- `toolhive-external`, a network ToolHive created, or any network whose name
+  starts with `toolhive-`
+
+The error starts with `network mode "<MODE>" is not allowed`. A saved run
+configuration with such a mode fails the same way on its next `thv start`. Use
+`bridge` (the default), or a network or container that ToolHive doesn't manage.
 
 ## Next steps
 

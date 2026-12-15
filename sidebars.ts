@@ -294,6 +294,7 @@ const mcpSidebar: SidebarsConfig[string] = [
       'toolhive/guides-registry/plugins',
       'toolhive/guides-registry/authentication',
       'toolhive/guides-registry/authorization',
+      'toolhive/guides-registry/authorization-cedar',
       'toolhive/guides-registry/audit-logging',
       'toolhive/guides-registry/telemetry-metrics',
       {
@@ -491,12 +492,13 @@ const platformSidebar: SidebarsConfig[string] = [
 
   {
     type: 'html',
-    value: 'Operate platform clients',
+    value: 'Operate the platform',
     className: 'sidebar-title',
     defaultStyle: false,
   },
 
   'platform/enterprise-cli/index',
+  'platform/reference/metrics',
 
   {
     type: 'html',
