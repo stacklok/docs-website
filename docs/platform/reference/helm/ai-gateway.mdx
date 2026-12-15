@@ -11,8 +11,8 @@ Configure the AI Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `ai-gateway-v2`. Chart version: `0.33.0`. Generated from the platform
-source at `v0.33.0`.
+Chart: `ai-gateway-v2`. Chart version: `0.34.0`. Generated from the platform
+source at `v0.34.0`.
 
 ## Values
 
@@ -230,7 +230,7 @@ otlp:
   insecure: false
   tracesEndpoint: ''
 prometheus:
-  enabled: false
+  enabled: null
 spanAttributes: []
 tracing:
   enabled: false
@@ -297,10 +297,12 @@ collector. `key` defaults to `headers`.
 
 **Type:** `bool`
 
-**Default:** `false`
+**Default:** `nil`
 
 Expose a pull-scrapeable `/metrics` route on its own listener, on
-`telemetry.metrics.port`.
+`telemetry.metrics.port`. Unset (null) follows
+`global.stacklok.telemetry.prometheus.enabled`; `true` or `false` here wins over
+it.
 
 ### `telemetry.tracing`
 
@@ -545,14 +547,15 @@ served through every dialect its kind serves. Each kind takes one provider block
 (mocks aside): list every model of a kind in that block. The render fails on a
 second non-mock block of a kind.
 
-While AI Gateway reads its models from Enterprise Manager (with
-`global.stacklok.experiments.modelCatalog.enabled` true over a TLS Directory
-connection; see `directory.enabled`), `models` on a provider that is not a mock
-is deprecated. Enterprise Manager imports a newly listed model the next time it
-restarts; a values change alone does not restart it. Later edits or removals of
-listed models change nothing. Every model served today stays served, and the
-lists need no change. Such a provider may omit `models`; a mock provider keeps
-its `models`. Without that connection AI Gateway serves the models listed here.
+While Enterprise Manager runs its Directory
+(`global.stacklok.enterpriseManager.directory.enabled`, which the umbrella also
+sets from `enterprise-manager.directory.enabled`), AI Gateway takes its non-mock
+models from Enterprise Manager's model catalog, and `models` on a provider that
+is not a mock is deprecated: Enterprise Manager imports these lists once, at its
+first start with the Directory, and ignores later edits with a warning. Manage
+models in the console's Model Catalog. Such a provider may omit `models`; a mock
+provider keeps its `models`. Without the Directory AI Gateway serves the models
+listed here.
 
 ### `auth.issuers`
 
@@ -566,7 +569,12 @@ names a Secret (`secretRef`) or ConfigMap (`configMapRef`) holding the CA that
 verifies the JWKS endpoint, with `key` defaulting to `ca.crt`. Write
 `requiredScope` as the token's scope claim holds it (for Entra, `LLM.Invoke`); a
 token without it gets 403. An issuer matching
-`global.stacklok.primaryIdp.issuer` inherits its `caBundleRef`.
+`global.stacklok.primaryIdp.issuer` inherits its `caBundleRef`. `audience` is
+required and the render fails without it. Set it to the value the issuer puts in
+the `aud` claim of the access tokens callers send, such as the audience of an
+Okta custom authorization server. A token with any other audience gets 401.
+Enterprise Manager checks the same claim against its own `idpConfig.audience`,
+so use one value in both when they accept the same tokens.
 
 ### `directory.enabled`
 
@@ -574,26 +582,26 @@ token without it gets 403. An issuer matching
 
 **Default:** `nil`
 
-Turn off the Directory this chart inherits. Unset (null) inherits one:
+Turn the Directory this chart inherits on or off. Unset (null) inherits one:
 global.stacklok.directoryGrpcEndpoint with insecure: true, else, while
+Enterprise Manager runs its Directory
+(`global.stacklok.enterpriseManager.directory.enabled`) and
 global.stacklok.enterpriseManager.grpcTls.enabled is true, Enterprise Manager's
-TLS listener with the token projected and Enterprise Manager's CA mounted. Set
-false to run without a Directory: once one resolves, any JWT caller the
-directory does not resolve gets 403. A set endpoint with false fails the render.
-With `global.stacklok.experiments.modelCatalog.enabled` true, AI Gateway reads
-its models from Enterprise Manager's Directory over this connection when it is
-TLS (an endpoint resolves and `insecure` is false) and
-`global.stacklok.enterpriseManager.directory.enabled` is true; unset counts as
-off, since this chart cannot see Enterprise Manager's own `directory.enabled`.
-Otherwise AI Gateway serves the models listed in `providers`. For an Enterprise
-Manager in the same release, set
-`global.stacklok.enterpriseManager.grpcTls.enabled` so the chart derives the
-connection; that Enterprise Manager also needs its Directory on
-(`global.stacklok.enterpriseManager.directory.enabled`),
-`enterprise-manager.grpc.callerAuth.clusterOidcIssuer` and a certificate source
-such as `global.webhooks.issuerRef.name`. Set `endpoint` only for an Enterprise
-Manager TLS listener outside the release, which needs the experiment on and this
-gateway's ServiceAccount in its `enabledModelsGRPCSAAllowlist`.
+TLS listener with the token projected and Enterprise Manager's CA mounted. That
+derived connection resolves callers (virtual keys, groups, workload trust; any
+JWT caller the directory does not resolve gets 403), except when the umbrella
+turned TLS on from Enterprise Manager's own `grpc.tls.enabled` alone: then it
+carries the model catalog poll alone and JWT callers need no Directory record,
+unless `enabled: true`, a `groupLabels` list or `modelAccess.enabled` turns
+caller resolution on. `groupsResolutionIssuer` and `workloadTrust.pollInterval`
+alone do not, and a connection-only gateway ignores them. A set `endpoint`
+always resolves callers. Set false to run without a Directory while Enterprise
+Manager's Directory is off. With it on, AI Gateway reads its models from
+Enterprise Manager's model catalog over the Directory connection, so false fails
+the render; turn TLS on through Enterprise Manager's own `grpc.tls.enabled`
+instead to keep a connection that resolves no caller. False with a set endpoint
+fails the render. Enterprise Manager serves the model list only over TLS, so
+with its Directory on the render also fails on `insecure: true`.
 
 ### `directory.endpoint`
 
@@ -604,8 +612,8 @@ gateway's ServiceAccount in its `enabledModelsGRPCSAAllowlist`.
 Directory gRPC endpoint (host:port), e.g.
 "enterprise-server.toolhive-system:9091". Empty inherits one, as enabled
 describes; with nothing to inherit it disables virtual-key resolution and group
-labels. Once one resolves, any JWT caller the directory does not resolve
-gets 403.
+labels. A set endpoint resolves callers: any JWT caller the directory does not
+resolve gets 403.
 
 ### `directory.insecure`
 
@@ -714,9 +722,10 @@ server rejects a Pod spec below that floor rather than clamping to it.
 
 How often AI Gateway polls the directory in Enterprise Manager for the workload
 trust snapshot, the set of workload identity issuers it accepts. Applies only
-when a directory endpoint is configured. A Go duration of at least `10s`, for
-example `15s`; a shorter or unparseable value stops AI Gateway at startup. Empty
-keeps the `30s` default.
+while AI Gateway resolves callers through a directory; on a connection-only
+derived connection it is ignored. A Go duration of at least `10s`, for example
+`15s`; a shorter or unparseable value stops AI Gateway at startup. Empty keeps
+the `30s` default.
 
 ### `budgets.endpoint`
 
@@ -878,14 +887,23 @@ deny cause instead of 1 KiB. The chart refuses to render it with
 scanner detected (PII, secrets). Off by default; enable it to tune a screen, on
 an install whose log retention and access can hold that text.
 
-### `audit.enabled`
+### `audit`
 
-**Type:** `bool`
+**Type:** `object`
 
-**Default:** `false`
+**Default:** `{}`
 
-Enable audit logging. On if this or `global.stacklok.audit.enabled` is `true`;
-it cannot force audit off while the global is on.
+(object) Audit logging for this gateway. Audit is on unless a block turns it
+off. A local `audit` block replaces `global.stacklok.audit` in full. Without a
+local block, `global.stacklok.audit.enabled` decides, and audit is on when
+neither is set. The one key read is `enabled`, a boolean: when `true`, the
+gateway writes its audit events to stdout; when `false`, it writes none. The
+other keys of the global block, such as `component`, `excludeEventTypes` and the
+payload capture keys, do not reach this gateway. A value other than `true` or
+`false`, or any other key in this local block, fails the render. Set
+`enabled: false` to turn audit off for this gateway alone, for example when
+`global.stacklok.audit.enabled` is `true` for the other components. The chart
+rolls the pods when the value changes.
 
 ### `journal.enabled`
 
@@ -921,11 +939,11 @@ the client asserts unless your edge proxy overwrites the header. No other
 request header is recorded unless `journal.requestHeaders` lists it. Responses
 are journaled only with `journal.includeResponses`; without it a reply appears
 only when the client resends it as history in a later request's line. The
-interaction's final outcome, duration, guardrail categories and scanning
-annotations are on the audit record with the same `interaction_id`, so the
-journal requires audit: the render fails unless `audit.enabled` or
-`global.stacklok.audit.enabled` is `true`. Delivery is best effort: under load a
-request may go unjournaled rather than slow down. Each line's `record_kind` is
+interaction's final outcome, duration and every hook's audit annotations are on
+the audit record with the same `interaction_id`, so the journal requires audit:
+the render fails when `audit.enabled` (or, with no local `audit` block,
+`global.stacklok.audit.enabled`) is `false`. Delivery is best effort: under load
+a request may go unjournaled rather than slow down. Each line's `record_kind` is
 `request`, or `response` on a line `journal.includeResponses` adds. `sequence`
 orders the lines one pod wrote, starting at 1; it does not count requests. Count
 lost request lines with the metrics labelled `webhook_name="journal"`, and lost
@@ -960,10 +978,11 @@ unreachable or slow) or `scanning.hook.failurePolicy` is `Ignore` (adapter
 unreachable or slow, or a request too large to scan, which any client can send).
 Each request line's `request.unredacted` lists the detected types the scanner
 reported leaving unredacted on that line and why (`log_only`, `shadow`,
-`partial_scan`, `fail_open`, or `raw`); with `scanning.enabled: false` it is
-never set. A standalone install's notes warn when the journal is on under any of
-these; helm shows a subchart's notes only with `--render-subchart-notes`.
-Changing it rolls the pods.
+`partial_scan`, `fail_open`, or `raw`); a type list the gateway may have cut at
+its 256-byte annotation bound drops its last name and sets `truncated: true`.
+With `scanning.enabled: false` it is never set. A standalone install's notes
+warn when the journal is on under any of these; helm shows a subchart's notes
+only with `--render-subchart-notes`. Changing it rolls the pods.
 
 ### `journal.includeRefused`
 
@@ -983,8 +1002,24 @@ failed, did not run or left part of the request unscanned), and every refusal
 while `scanning.enabled` is `false`, is recorded with no content and
 `request.content_withheld: true`. With `journal.content: raw`, every refused
 line holds the content as the client sent it instead. A request refused before
-the hooks run (an unknown model, an unreadable body) is not journaled. Read only
-while `journal.enabled` is `true`. Changing it rolls the pods.
+the hooks run (an unknown model, an unreadable body) is not journaled. With it
+on, a request line also has `detections`, what the scanner and guardrails hooks
+acted on: one entry per hook, action and type list, as
+`{"hook": "scanning", "action": "block", "types": ["US_SSN"]}`. `action` is
+`redact` or `block`, the hook's decision, so on a `journal.content: raw` line
+the text is in the clear while `detections` says `redact`. The scanner reports
+both. Guardrails reports only the categories it blocked, with a `policy`
+(`content`, `word`, `topic`, `sensitive_information`, `grounding`) and, for
+`content`, the prompt-attack `confidence`; it never masks content, and a
+guardrails hook in `Monitor` mode reports nothing here. Entries hold type and
+category names, never matched text. A list the gateway cut at its 256-byte
+annotation bound drops its last name and sets `truncated: true`, and keeps its
+entry with empty `types` when no whole name is left. The line omits `detections`
+when empty. UPGRADE: with this on, the chart writes the gateway config key
+`journal.include_detections`, which an older image refuses to start on. That
+includes a plain chart upgrade of an install already running with this `true`,
+so pin the chart and the image to the same release. Read only while
+`journal.enabled` is `true`. Changing it rolls the pods.
 
 ### `journal.includeResponses`
 
@@ -1194,10 +1229,13 @@ this is `true`. Set it when the namespace holds only the data plane.
 
 **Type:** `list`
 
-**Default:** `["monitoring"]`
+**Default:** `nil`
 
 Namespaces whose pods may scrape `/metrics` when `telemetry.prometheus.enabled`
 is `true`. The listener is unauthenticated, so this list bounds who reads it.
+Unset (null) follows
+`global.stacklok.telemetry.prometheus.monitoringNamespaces`, which defaults to
+`monitoring`. An empty list admits no scraper.
 
 ### `networkPolicy.ingress.allowAllSources`
 
@@ -1468,7 +1506,7 @@ adapter:
   maxReplicas: null
   metrics:
     enabled: null
-    port: 9090
+    port: 9464
   nodeSelector: {}
   podAnnotations: {}
   replicas: 2
@@ -1912,10 +1950,11 @@ Serve the adapter's scan metrics. Unset follows AI Gateway's telemetry settings;
 
 **Type:** `int`
 
-**Default:** `9090`
+**Default:** `9464`
 
 Port for the scanning adapter's Prometheus metrics listener when metrics serving
-is enabled.
+is enabled. The default matches AI Gateway's `telemetry.metrics.port`, so every
+component answers a scrape on one port.
 
 ### `scanning.resultCache.enabled`
 
@@ -2606,10 +2645,11 @@ settings; `false` turns them off; `true` always serves `port`.
 
 **Type:** `int`
 
-**Default:** `9090`
+**Default:** `9464`
 
 Port for the guardrails adapter's Prometheus metrics listener when metrics
-serving is enabled.
+serving is enabled. The default matches AI Gateway's `telemetry.metrics.port`,
+so every component answers a scrape on one port.
 
 ## Related information
 

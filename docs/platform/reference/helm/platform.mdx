@@ -11,8 +11,8 @@ Configure the platform chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `stacklok-enterprise-platform`. Chart version: `0.33.0`. Generated from
-the platform source at `v0.33.0`.
+Chart: `stacklok-enterprise-platform`. Chart version: `0.34.0`. Generated from
+the platform source at `v0.34.0`.
 
 ## Values
 
@@ -295,6 +295,99 @@ CPU limit for the preflight enforcement Job.
 Memory limit for the preflight enforcement Job. Increase it on large clusters;
 usage scales with namespace and resource count.
 
+### `supportBundle.namespaces`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Namespaces, besides the release namespace, whose resources and MCP server logs
+the support bundle collects. List the namespaces where MCP servers run when the
+ToolHive operator is cluster-scoped. A namespace-scoped operator's
+`toolhive-operator.upstream.operator.rbac.allowedNamespaces` are added without
+listing. While `supportBundle.scheduledUpload.enabled` is true, the chart
+creates a Role for the upload Job in each of these namespaces, so each one must
+exist before install or upgrade.
+
+### `supportBundle.redactorPatterns`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Extra redaction regexes, added after the chart's own rules in the redactor that
+manual and scheduled bundles both use. Each pattern must contain a
+`(?P<mask>...)` group: the text that group matches becomes `***HIDDEN***`, and
+matched text outside every group is deleted. A pattern that does not compile, or
+has no mask group, fails the render. Patterns only add masking; the chart's own
+rules always apply.
+
+### `supportBundle.scheduledUpload.enabled`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Send a support bundle to Stacklok every six hours through the Replicated SDK,
+which forwards it to the Replicated Vendor Portal under this install's license.
+Each bundle holds up to the last 24 hours of logs and the resources of the
+namespaces above, after the chart's redactor. When a 24-hour bundle is over
+`maxBytes`, the run collects a shorter window, and the job log names the window
+it sent and any hours it left out. Runs stop once the license has expired.
+Requires `replicated.enabled: true`, and the render fails without it. Also
+requires a route from the SDK to `replicated.app`, so an air-gapped install
+cannot use it. The install notes give the command that starts a run immediately.
+
+### `supportBundle.scheduledUpload.maxBytes`
+
+**Type:** `int`
+
+**Default:** `104857600`
+
+Largest bundle archive, in bytes, that a run uploads. Raise it for a PoC whose
+logs do not fit 24 hours into the default 100 MiB. The job builds the bundle
+uncompressed before archiving it, so the chart gives it a disk budget of 20
+times this value, at least 2 GiB, for its work volume and its ephemeral-storage
+request and limit. A collection that reaches the budget is collected again over
+a shorter window. Each node the job can run on needs that much free disk, and a
+namespace LimitRange maximum below the budget stops the job's pod from being
+created; lower this value to fit it. An ephemeral-storage limit set under
+`resources` replaces the budget's limit, and a limit below the budget evicts the
+pod before the job can collect a shorter window.
+
+### `supportBundle.scheduledUpload.resources.requests.cpu`
+
+**Type:** `string`
+
+**Default:** `"50m"`
+
+CPU requested by the scheduled support bundle upload Job.
+
+### `supportBundle.scheduledUpload.resources.requests.memory`
+
+**Type:** `string`
+
+**Default:** `"128Mi"`
+
+Memory requested by the scheduled support bundle upload Job.
+
+### `supportBundle.scheduledUpload.resources.limits.cpu`
+
+**Type:** `string`
+
+**Default:** `"500m"`
+
+CPU limit for the scheduled support bundle upload Job.
+
+### `supportBundle.scheduledUpload.resources.limits.memory`
+
+**Type:** `string`
+
+**Default:** `"512Mi"`
+
+Memory limit for the scheduled support bundle upload Job. Increase it on large
+clusters; usage grows with the number of resources and pods collected.
+
 ### `toolhive-registry-server.preflightDatabaseUri`
 
 **Type:** `string`
@@ -424,7 +517,8 @@ gateway with no Directory address never calls.
 
 ServiceAccount subjects allowed to read the model list AI Gateway serves
 (GetEnabledModels). AI Gateway v2 is admitted while it is installed and the
-modelCatalog experiment is on.
+Directory runs, under the ServiceAccount it runs as, renamed in ai-gateway-v2's
+own values or not.
 
 ### `enterprise-manager.grpc.tls.enabled`
 
@@ -794,15 +888,6 @@ image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/stacklok-ent
 
 Container image repository for Workspace.
 
-### `workspace.objectStore.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Deploy the development MinIO object store for Workspace. Requires
-`workspace.production` to be false.
-
 ### `workspace.networkPolicy.cloudUI.enabled`
 
 **Type:** `bool`
@@ -957,10 +1042,9 @@ Connector Gateway endpoint, a managed object store, PostgreSQL, inherited AI
 Gateway URLs and OTLP) to any destination; a peer's CIDRs narrow it, and a host
 in the cluster needs a selector peer. These rules can widen an existing
 allowlist. Additional peer rules add access. Enterprise Manager's policy admits
-its HTTP, gRPC and HTTPS callers but not the metrics port (8080), so with it on,
-even with the Directory off, Prometheus needs its own policy to scrape
-Enterprise Manager. ToolHive operator and customer workload policies are
-configured separately.
+its HTTP, gRPC and HTTPS callers, and its metrics port when
+`enterprise-manager.telemetry.prometheus.enabled` is `true`. ToolHive operator
+and customer workload policies are configured separately.
 
 ### `global.stacklok.sessionHeaders`
 
@@ -1137,7 +1221,12 @@ switches on the console's administration pages and its Directory session
 authorization: only an active Directory profile may sign in. Needs a database
 host (`global.postgres.host` or `enterprise-manager.database.host`), a Directory
 issuer for the corporate IdP (derived by default) and matching Service/HTTPS
-ports. Unset changes nothing.
+ports. With AI Gateway v2 installed, the Directory (turned on here or through
+`enterprise-manager.directory.enabled`) also runs the Model Catalog, from which
+AI Gateway takes its models over gRPC TLS, so the render then also needs
+`enterprise-manager.grpc.tls.enabled` (or `grpcTls.enabled` below) and
+`enterprise-manager.grpc.callerAuth.clusterOidcIssuer`, and `false` here or in
+`enterprise-manager.directory.enabled` fails the render. Unset changes nothing.
 
 ### `global.stacklok.enterpriseManager.grpcTls.enabled`
 
@@ -1146,21 +1235,27 @@ ports. Unset changes nothing.
 **Default:** `nil`
 
 Turn on Enterprise Manager's gRPC TLS listener, and connect the other SEP
-components to it with no wiring. Connector Gateway's directory.addr and AI
-Gateway v2's directory.endpoint default to
-&#60;em&#62;.&#60;namespace&#62;.svc:9443 with a projected token, and their CA,
+components to it with no wiring. Connector Gateway's directory.addr defaults to
+&#60;em&#62;.&#60;namespace&#62;.svc:9443 with a projected token, and its CA,
 like Workspace's sep.caSecret, defaults to global.webhooks.caBundleSecret, else
-to Enterprise Manager's &#60;em&#62;-grpc-tls-cert Secret (only ca.crt is
-mounted). With enterprise-manager.grpc.tls.existingSecret, or a
-grpc.tls.issuerRef other than global.webhooks.issuerRef while the bundle is set,
-set each component's CA Secret yourself, or the render fails; Workspace's https
-sep.connections.origin also fails under that other issuer without its own
-sep.caSecret. The derived CA assumes a CA issuer signs both listeners; with a
-SelfSigned issuer, set each component's CA Secret or point grpc.tls.issuerRef at
-a CA issuer. Requires enterprise-manager.grpc.callerAuth.clusterOidcIssuer. AI
-Gateway v2 then resolves every JWT caller in the Directory; set
-ai-gateway-v2.directory.enabled false to keep it off. Unset leaves every
-component as configured.
+to Enterprise Manager's &#60;em&#62;-grpc-tls-cert Secret; AI Gateway v2's
+directory CA follows the same rule. With
+enterprise-manager.grpc.tls.existingSecret, or a grpc.tls.issuerRef other than
+global.webhooks.issuerRef while the bundle is set, set each component's CA
+Secret yourself, or the render fails; Workspace's https sep.connections.origin
+also fails under that other issuer without its own sep.caSecret. The derived CA
+assumes a CA issuer signs both listeners; with a SelfSigned issuer, set each
+component's CA Secret or point grpc.tls.issuerRef at a CA issuer. Requires
+enterprise-manager.grpc.callerAuth.clusterOidcIssuer. While the Directory runs,
+AI Gateway v2's directory.endpoint defaults to the same listener with a
+projected token, mounting only the ca.crt key of its CA Secret. It reads its
+models over that connection and resolves every JWT caller there: a caller the
+Directory does not resolve gets 403. ai-gateway-v2.directory.enabled: false
+fails the render, since the gateway needs the connection for its models. With
+TLS on only through enterprise-manager.grpc.tls.enabled, AI Gateway v2 gets the
+connection for the models alone unless its directory.enabled is true. With the
+Directory off, AI Gateway v2 derives no connection. Unset leaves every component
+as configured.
 
 ### `global.stacklok.enterpriseManager.webhookTls.enabled`
 
@@ -1204,12 +1299,11 @@ disconnect takes effect within one interval. Lower it for faster disconnects, at
 the cost of more requests to Enterprise Manager from every gateway replica. Set
 a whole number of seconds, 1 or more: with connectivity enforcement on, a value
 below 1 stops AI Gateway at startup, and Connector Gateway polls at its 5s
-default instead. With `global.stacklok.experiments.modelCatalog.enabled` on and
-a TLS connection to Enterprise Manager's Directory, AI Gateway also polls
-Enterprise Manager for its models at this interval, whether or not the URL is
-set. That poll truncates a fraction of 1 or more to whole seconds (2.5 polls
-every 2s), takes 0 as the 5s default, and fails the render on a value below 1 or
-one that is not a number.
+default instead. While Enterprise Manager runs its Directory, AI Gateway also
+polls Enterprise Manager's model catalog for its models at this interval,
+whether or not the URL is set. That poll truncates a fraction of 1 or more to
+whole seconds (2.5 polls every 2s), takes 0 as the 5s default, and fails the
+render on a value below 1 or one that is not a number.
 
 ### `global.stacklok.experiments.insightsClassification.enabled`
 
@@ -1356,41 +1450,6 @@ Enterprise Manager's connector API (needs `directory.enabled`) and in Connector
 Gateway, which also needs its auth server, Redis and KEK; both halves are
 needed. Like `workspace`, it has no release-channel guard: the opt-in works on
 every channel, Stable included.
-
-### `global.stacklok.experiments.modelCatalog.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Enable the experimental model catalog: Enterprise Manager keeps the models AI
-Gateway serves, importing the models listed in `ai-gateway-v2.providers` when it
-starts, and AI Gateway takes its models from Enterprise Manager. AI Gateway
-reads them from Enterprise Manager's Directory over TLS, which needs
-`global.stacklok.enterpriseManager.directory.enabled` and
-`global.stacklok.enterpriseManager.grpcTls.enabled` true, plus
-`enterprise-manager.grpc.callerAuth.clusterOidcIssuer` and a certificate source
-such as `global.webhooks.issuerRef.name`. The Directory holds the catalog, and
-with gRPC TLS on AI Gateway resolves every JWT caller in it, so your callers
-must be provisioned there. AI Gateway reads only the global switch: a Directory
-turned on through the local `enterprise-manager.directory.enabled` alone does
-not count, and the render refuses a local `false` under the global switch.
-Without a TLS connection, or with the global Directory switch unset or false, AI
-Gateway serves the models listed in `ai-gateway-v2.providers` and the install
-notes name what to set. Set `ai-gateway-v2.directory.endpoint` instead only for
-an Enterprise Manager TLS listener outside this release. Subject to the
-release-channel guard: it stays off on the Stable channel.
-
-### `global.stacklok.experiments.modelCatalogAdmin.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Internal: turns on the admin routes Enterprise Manager serves for the
-experimental model catalog and the console's model catalog pages, and is removed
-in the next release. Takes effect only with `modelCatalog` on. Subject to the
-release-channel guard: it stays off on the Stable channel.
 
 ### `global.stacklok.connectorGateway.enabled`
 
@@ -1542,12 +1601,12 @@ The console's public, browser-reachable URL, for example
 `https://console.example.com`. The console inherits it as
 `toolhive-cloud-ui.betterAuth.url`, and a local `betterAuth.url` wins. Connector
 Gateway inherits it as `connector-gateway.consoleUrl`, which switches on the
-reconnect link in a connector credential prompt; a local
-`connector-gateway.consoleUrl` wins. The gateway accepts only an absolute
-`https` URL, or `http` on a loopback host, with no userinfo, query or fragment;
-an inherited value outside that stops it from starting. Workspace inherits it as
-`workspace.sep.callbackBaseUrl`, where the Connector Gateway sign-in returns the
-browser; a local value wins.
+reconnect link in a connector credential prompt and the Connectors page link in
+the gateway's server instructions; a local `connector-gateway.consoleUrl` wins.
+The gateway accepts only an absolute `https` URL, or `http` on a loopback host,
+with no userinfo, query or fragment; an inherited value outside that stops it
+from starting. Workspace inherits it as `workspace.sep.callbackBaseUrl`, where
+the Connector Gateway sign-in returns the browser; a local value wins.
 
 ### `global.stacklok.primaryIdp.issuer`
 
@@ -1572,6 +1631,21 @@ set.
 
 OAuth client ID for the console's confidential client and the primary IdP
 integration.
+
+### `global.stacklok.primaryIdp.cliClientId`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Public (PKCE) OAuth client ID the Stacklok CLI signs in with, a separate client
+from `clientId` and registered at `issuer`. Enterprise Manager advertises it to
+CLI clients, and the console's CLI setup command names it, so set it once here.
+`enterprise-manager.clientID` and `toolhive-cloud-ui.thvCliOidcClientId`
+override it. The console uses it only while its CLI issuer is also `issuer`
+(`thvCliOidcIssuerUrl` empty or equal to it), because a client belongs to one
+issuer: set `toolhive-cloud-ui.thvCliOidcClientId` with a different
+`thvCliOidcIssuerUrl`.
 
 ### `global.stacklok.primaryIdp.clientSecretRef.name`
 
@@ -1653,7 +1727,13 @@ users signed in through the primary IdP by it until Enterprise Manager's
 directory publishes the primary IdP's settings to the gateway; from then on, the
 directory's binding claim for that issuer applies instead. Empty uses `oid` on
 Microsoft Entra ID. On any other IdP, Connector Gateway uses `sub` and the
-derived directory issuer requires a value (Okta: `uid`).
+derived directory issuer requires a value (Okta: `uid`). The directory refuses
+to start when that issuer would bind on a claim users can change, such as
+`email` or `preferred_username`. The derived issuer has no opt-in. A test
+install that must bind on one writes an `enterprise-manager.directory.issuers[]`
+entry for the IdP's issuer with `insecure_allow_mutable_binding_claim: true`.
+That entry replaces the derived one whole, so it carries every field itself,
+including `audience`, `binding_claim` and a SCIM credential.
 
 ### `global.stacklok.primaryIdp.allowPrivateIps`
 
@@ -1727,7 +1807,9 @@ component's own fallback label.
 
 **Default:** `[]`
 
-Audit event types excluded from emission by adopting components.
+Audit event types excluded from emission by adopting components. AI Gateway and
+Workspace read only `audit.enabled`, so they emit every event type whatever this
+list holds.
 
 ### `global.stacklok.audit.includeRequestData`
 
@@ -1782,6 +1864,30 @@ Workload custom resources require their own telemetry configuration.
 
 Allow an insecure OTLP transport in adopting components. Global true takes
 effect even when a local flag is false.
+
+### `global.stacklok.telemetry.prometheus.enabled`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Serve a pull-scrapeable `/metrics` listener in AI Gateway, Connector Gateway and
+Enterprise Manager, on each component's `telemetry.metrics.port` (default
+`9464`). A component's own `telemetry.prometheus.enabled` wins when it is set to
+`true` or `false`; the global applies while it is unset. The listener is
+unauthenticated, so the NetworkPolicies limit who can reach it to
+`monitoringNamespaces`.
+
+### `global.stacklok.telemetry.prometheus.monitoringNamespaces`
+
+**Type:** `list`
+
+**Default:** `["monitoring"]`
+
+Namespaces whose pods may scrape `/metrics` in AI Gateway, Connector Gateway and
+Enterprise Manager while a NetworkPolicy selects the pod. A component's own
+`networkPolicy.ingress.monitoringNamespaces` wins when it is set, including to
+an empty list, which admits no scraper.
 
 ### `global.webhooks.issuerRef.name`
 

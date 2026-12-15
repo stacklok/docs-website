@@ -12,8 +12,8 @@ Configure the Connector Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `connector-gateway`. Chart version: `0.33.0`. Generated from the platform
-source at `v0.33.0`.
+Chart: `connector-gateway`. Chart version: `0.34.0`. Generated from the platform
+source at `v0.34.0`.
 
 ## Values
 
@@ -380,7 +380,7 @@ otlp:
   loggingEnabled: false
   tracingEnabled: false
 prometheus:
-  enabled: false
+  enabled: null
 ```
 
 </details>
@@ -433,11 +433,12 @@ Push logs to the OTLP collector in addition to stderr. Requires `endpoint`.
 
 **Type:** `bool`
 
-**Default:** `false`
+**Default:** `nil`
 
 Expose `/metrics` on the dedicated `telemetry.metrics.port` listener, never on
 the control-plane port. The chart also adds Prometheus scrape annotations to the
-pod.
+pod. Unset (null) follows `global.stacklok.telemetry.prometheus.enabled`; `true`
+or `false` here wins over it.
 
 ### `telemetry.metrics.port`
 
@@ -453,14 +454,18 @@ annotations. Bound only when `telemetry.prometheus.enabled` is true.
 **Type:** `object`
 
 **Default:**
-`{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}`
+`{"limits":{"cpu":"500m","memory":"768Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}`
 
 Resource limits and requests for the container. When `limits.memory` is set, the
 chart sets `GOMEMLIMIT` to 90% of it, so the Go garbage collector collects
-harder before the container reaches its memory limit. The chart reads plain
-bytes and the `k`, `M`, `G`, `T`, `Ki`, `Mi`, `Gi` and `Ti` suffixes, and sets
-no `GOMEMLIMIT` for another form, such as `1Pi` or `.5Gi`. To choose another
-value, set `GOMEMLIMIT` in `extraEnv`; the chart then sets none.
+harder before the container reaches its memory limit. With code mode on and
+sandboxed (the default), the chart first takes 128Mi per
+`vmcpConfig.codeMode.maxConcurrentScripts` off the limit, because each script
+runs in its own process. The default 768Mi is 512Mi for the gateway plus 256Mi
+for two scripts. The chart reads plain bytes and the `k`, `M`, `G`, `T`, `Ki`,
+`Mi`, `Gi` and `Ti` suffixes, and sets no `GOMEMLIMIT` for another form, such as
+`1Pi` or `.5Gi`. To choose another value, set `GOMEMLIMIT` in `extraEnv`; the
+chart then sets none.
 
 ### `startupProbe`
 
@@ -545,6 +550,8 @@ aggregation:
   conflictResolution: prefix
   conflictResolutionConfig:
     prefixFormat: '{workload}_'
+codeMode:
+  enabled: true
 groupRef: ''
 incomingAuth: {}
 name: connector-gateway
@@ -555,9 +562,11 @@ outgoingAuth:
 </details>
 
 vMCP configuration the gateway loads at startup. Strict-decoded: unknown fields
-are rejected. Backends always come from Directory Connectors. Leaving `audit`
-unset falls back to `global.stacklok.audit`. Setting it here in any shape
-overrides that in full.
+are rejected. Backends always come from Directory Connectors. `audit` set here
+in any shape wins in full. Leaving it unset uses `global.stacklok.audit` when
+that block is set, with `enabled` defaulting to true when the block omits it,
+and otherwise turns audit on. Audit events are one JSON line each on stdout with
+`logger=audit`, for SIEM collection; payload capture stays off unless set.
 
 ### `vmcpConfig.groupRef`
 
@@ -587,6 +596,29 @@ explicitly for a list of multiple custom audiences.
 
 `outgoingAuth.backends` and `outgoingAuth.default` are ignored, with one startup
 warning when set. Every backend's auth comes from its Directory Connector.
+
+### `vmcpConfig.codeMode`
+
+**Type:** `object`
+
+**Default:** `{"enabled":true}`
+
+Code mode serves an `execute_tool_script` tool beside the Connector tools,
+listed while the caller has at least one Connector tool. An agent sends it a
+Starlark script that calls the caller's tools as functions, with loops and
+`parallel()`, and gets one result back. Each tool call a script makes is
+admitted and metered like a direct call. With audit on, the script is one
+`execute_tool_script` event, and each tool call it makes adds
+`workflow_step_started` and `workflow_step_completed` (or
+`workflow_step_failed`) events naming the tool. Set `enabled: false` to turn it
+off. Unset fields take ToolHive's defaults: `stepLimit: 100000`,
+`parallelMaxConcurrency: 10`, `toolCallTimeout: 30s`, `sandbox: true` (each
+script runs in its own process, limited to 128Mi) and `maxConcurrentScripts: 2`
+(shared by every caller of one pod; a script waits for a free slot). Raising
+`maxConcurrentScripts` needs 128Mi more `resources.limits.memory` per script;
+the render fails when the limit leaves the gateway less than 256Mi beside the
+scripts. A script runs for at most one minute. The setting is read at startup;
+the chart rolls the pod when it changes.
 
 ### `enterpriseConfig`
 
@@ -628,11 +660,13 @@ The console's public URL, for example `https://console.example.com`. Empty
 inherits `global.stacklok.consoleUrl`; a value here wins. It switches on the
 reconnect link in a connector credential prompt: a tool call that needs a
 Connector whose credential is dead gets
-`<consoleUrl>/connectors/<connector id>/connect`. With neither set, the prompt
-tells the user to reconnect from the console's Connectors page. Must be an
-absolute https URL, or http on a loopback host, with no userinfo, query or
-fragment; any other value, inherited or local, stops the gateway from starting.
-Set a conforming value here when the global does not conform.
+`<consoleUrl>/connectors/<connector id>/connect`. It also puts the Connectors
+page link, `<consoleUrl>/connectors`, in the instructions the gateway sends AI
+clients. With neither set, both name the console's Connectors page without a
+link. Must be an absolute https URL, or http on a loopback host, with no
+userinfo, query or fragment; any other value, inherited or local, stops the
+gateway from starting. Set a conforming value here when the global does not
+conform.
 
 ### `appConfig`
 
@@ -1055,6 +1089,19 @@ expire: a listed compromised key keeps forged tokens valid.
 
 Render a NetworkPolicy for the Connector Gateway pod. Unset (null) follows
 global.stacklok.networkPolicy.enabled; true or false here wins over it.
+
+### `networkPolicy.ingress.monitoringNamespaces`
+
+**Type:** `list`
+
+**Default:** `nil`
+
+Namespaces whose pods may scrape `/metrics` while `telemetry.prometheus.enabled`
+is on and the NetworkPolicy is rendered. The listener is unauthenticated, so
+this list bounds who reads it. Unset (null) follows
+`global.stacklok.telemetry.prometheus.monitoringNamespaces`, which defaults to
+`monitoring`. An empty list admits no scraper; add your own NetworkPolicy for a
+Prometheus that this list cannot name.
 
 ### `networkPolicy.allowExternalEgress`
 

@@ -12,8 +12,8 @@ Configure the Enterprise Manager chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `enterprise-manager`. Chart version: `0.33.0`. Generated from the
-platform source at `v0.33.0`.
+Chart: `enterprise-manager`. Chart version: `0.34.0`. Generated from the
+platform source at `v0.34.0`.
 
 ## Values
 
@@ -479,8 +479,8 @@ Empty, with nothing added, leaves those routes on customer-IdP auth only.
 
 ServiceAccount subjects allowed to call GetEnabledModels, the model list AI
 Gateway serves. AI Gateway v2 is added while it is installed. Read only while
-the modelCatalog experiment is on. Empty, with nothing added, leaves AI Gateway
-without its models.
+the Directory runs, which runs the model catalog. Without a subject AI Gateway
+is refused every read and never becomes ready.
 
 ### `grpc.tls`
 
@@ -600,9 +600,8 @@ How long before expiry cert-manager renews the Certificate. Applies only with
 Add an ingress NetworkPolicy restricting the gRPC ports to allowed clients.
 Required with directory.kek.enabled, and strongly recommended with
 grpc.insecure. Unset (null) follows global.stacklok.networkPolicy.enabled; true
-or false here wins over it. It does not admit the metrics port (8080), so
-Prometheus needs its own policy to scrape Enterprise Manager while this one
-selects the pod.
+or false here wins over it. With `telemetry.prometheus.enabled` it also admits
+the metrics port.
 
 ### `grpc.networkPolicy.allowedClientSelector`
 
@@ -804,7 +803,13 @@ IdP settings for Enterprise Manager. The issuer comes from
 
 **Default:** `""`
 
-Expected JWT audience claim. Required.
+Expected JWT audience claim. Required: Helm passes the value through and
+Enterprise Manager refuses to start without it. A token whose `aud` claim does
+not contain it gets 401, including the access token the Stacklok CLI sends. Set
+it to the audience your IdP issues, such as the audience of an Okta custom
+authorization server, and use the same value in
+`ai-gateway-v2.auth.issuers[].audience` and
+`toolhive-cloud-ui.thvCliOidcAudience`.
 
 ### `idpConfig.requiredScope`
 
@@ -914,8 +919,12 @@ Canonical URI of this resource server, such as
 
 **Default:** `""`
 
-Public (PKCE) OIDC client ID for CLI and desktop clients, advertised at
-`/.well-known/toolhive-configuration`. Empty omits it.
+Public (PKCE) OIDC client ID for CLI clients, advertised with the issuer at
+`/.well-known/toolhive-configuration`, so `thv login` needs no client ID of its
+own. Empty uses `global.stacklok.primaryIdp.cliClientId`, and omits it when that
+is empty too. Register the client as a native app with the authorization code
+and refresh token grants. The console's `toolhive-cloud-ui.thvCliOidcClientId`
+normally names the same client.
 
 ### `configFile`
 
@@ -1191,6 +1200,19 @@ whenever a host is configured, unless `dynamicAuth` is set.
 
 Key within `admin.existingSecret` holding the password.
 
+### `networkPolicy.ingress.monitoringNamespaces`
+
+**Type:** `list`
+
+**Default:** `nil`
+
+Namespaces whose pods may scrape `/metrics` while `telemetry.prometheus.enabled`
+is on and a NetworkPolicy selects the pod. The listener is unauthenticated, so
+this list bounds who reads it. Unset (null) follows
+`global.stacklok.telemetry.prometheus.monitoringNamespaces`, which defaults to
+`monitoring`. An empty list here admits no scraper; add your own NetworkPolicy
+for a Prometheus that this list cannot name.
+
 ### `telemetry`
 
 **Type:** `object`
@@ -1199,19 +1221,25 @@ Key within `admin.existingSecret` holding the password.
 <summary>Default value</summary>
 
 ```yaml
+metrics:
+  port: 9464
 otlp:
   enabled: false
   endpoint: ''
   insecure: false
   loggingEnabled: false
   tracingEnabled: false
+prometheus:
+  enabled: null
 ```
 
 </details>
 
-OTLP push, in addition to Prometheus on `:8080/metrics`. Combines with
-`global.stacklok.telemetry.otlp`: the local endpoint wins, and each boolean is
-`true` if either side is `true`.
+Metrics export: OTLP push, Prometheus pull, or both. Both are off by default.
+The OTLP block combines with `global.stacklok.telemetry.otlp`: the local
+endpoint wins, and each boolean is `true` if either side is `true`. Prometheus
+pull inherits `global.stacklok.telemetry.prometheus.enabled` while its local key
+is unset.
 
 ### `telemetry.otlp.enabled`
 
@@ -1253,6 +1281,27 @@ Push traces to the OTLP collector.
 **Default:** `false`
 
 Push logs to the OTLP collector, in addition to `stderr`.
+
+### `telemetry.prometheus.enabled`
+
+**Type:** `bool`
+
+**Default:** `nil`
+
+Expose `/metrics` on the dedicated `telemetry.metrics.port` listener. The chart
+also adds Prometheus scrape annotations to the pod and admits the port in its
+NetworkPolicies. Unset (null) follows
+`global.stacklok.telemetry.prometheus.enabled`; `true` or `false` here wins over
+it.
+
+### `telemetry.metrics.port`
+
+**Type:** `int`
+
+**Default:** `9464`
+
+Port of the dedicated `/metrics` listener, used by the container and the scrape
+annotations. Bound only when `telemetry.prometheus.enabled` is `true`.
 
 ### `defaultRoles.install`
 
@@ -1434,10 +1483,11 @@ credentials here and no stored setting the feature stays off.
 
 Name of an existing Secret holding read-only GitHub credentials, mounted at
 `/var/run/secrets/insights-github`. A GitHub App (recommended) under the keys
-`appId`, `installationId` and `privateKey`, a fine-grained token under the key
-`token` (Issues and Pull requests: read), or both. The App is used first and the
-token is its fallback when the App cannot authenticate. Empty leaves work item
-enrichment off.
+`appId` and `privateKey`, plus `installationId` when the App is installed on
+more than one account, a fine-grained token under the key `token` (Issues and
+Pull requests: read), or both. The App is used first and the token is its
+fallback when the App cannot authenticate. Empty leaves work item enrichment
+off.
 
 ### `directory`
 
@@ -1447,6 +1497,10 @@ enrichment off.
 <summary>Default value</summary>
 
 ```yaml
+auditFingerprint:
+  existingSecret: ''
+  existingSecretKey: fingerprint-key
+  secretName: ''
 connectorGateway:
   controlPlaneUrl: ''
   gatewayId: ''
@@ -1454,6 +1508,13 @@ connectorGateway:
   tokenAudience: connector-gateway-internal
   tokenExpirationSeconds: 600
   url: ''
+connectorReachability:
+  concurrency: 0
+  enabled: true
+  failureRetryInterval: ''
+  failureThreshold: 0
+  interval: ''
+  maxBackoff: ''
 connectorVerification:
   enabled: true
 enabled: null
@@ -1617,6 +1678,82 @@ Every address in `allowedPrivateRanges` becomes probeable by any Admin, so keep
 ranges narrow. Never add loopback; link-local and metadata ranges refuse
 startup.
 
+### `directory.connectorReachability`
+
+**Type:** `object`
+
+<details>
+<summary>Default value</summary>
+
+```yaml
+concurrency: 0
+enabled: true
+failureRetryInterval: ''
+failureThreshold: 0
+interval: ''
+maxBackoff: ''
+```
+
+</details>
+
+Periodic reachability monitoring for available Connectors, executed from the
+connector-gateway pod and coordinated by the leader enterprise-manager replica.
+Non-destructive: unreachable connectors remain available and continue serving
+traffic while surfacing a warning in the admin console. Enabled by default
+whenever `directory.connectorGateway` and
+`directory.connectorVerification.enabled` are active.
+
+### `directory.connectorReachability.enabled`
+
+**Type:** `bool`
+
+**Default:** `true`
+
+Enable periodic network/TLS reachability checks for available Connectors.
+
+### `directory.connectorReachability.interval`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Base interval between checks for healthy Connectors (Go duration, default `5m`).
+
+### `directory.connectorReachability.failureRetryInterval`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Retry interval after an initial failure before reaching `failureThreshold` (Go
+duration, default `30s`).
+
+### `directory.connectorReachability.maxBackoff`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Maximum exponential backoff interval once a Connector is marked unreachable (Go
+duration, default `30m`).
+
+### `directory.connectorReachability.failureThreshold`
+
+**Type:** `int`
+
+**Default:** `0`
+
+Consecutive failed probes required before marking a Connector unreachable
+(default `3`).
+
+### `directory.connectorReachability.concurrency`
+
+**Type:** `int`
+
+**Default:** `0`
+
+Maximum concurrent reachability probes per leader sweep (default `5`).
+
 ### `directory.issuers`
 
 **Type:** `list`
@@ -1632,16 +1769,30 @@ attribute written at provisioning time, default `externalId`),
 `scim_bearer_token_ref` (the `namespace`, `name` and `key` of a Kubernetes
 Secret holding the SCIM static bearer token), and optionally `group_variables`
 (SCIM user attributes to create UserGroups from, each a bare attribute path or a
-`path` with a `label`). A Microsoft Entra ID v2.0 issuer
-(`login.microsoftonline.com`, `.us` or `login.partner.microsoftonline.cn`) must
-set `binding_claim: oid`. Any other value, `OID` included, fails the render and
-the directory's startup. In Entra, map `objectId` to `externalId` in the app's
-SCIM attribute mappings, or every user provisioned with `binding_claim: oid` is
-refused. `group_variables` creates one UserGroup per distinct (case-insensitive)
-value. There is no cardinality cap, and groups of a removed variable are deleted
-90 days later along with their budgets and grants. The corporate IdP's entry is
-derived from `global.stacklok.primaryIdp` (see `directory.primaryIdpIssuer`).
-List it here only to set fields the derived entry does not carry: an entry with
+`path` with a `label`).
+
+`binding_claim` must be a claim users cannot change, such as `sub`, `oid` or
+`uid`. The directory refuses to start on a known mutable claim (`email`,
+`preferred_username`, `upn`, `name`, `username` and similar, in any letter
+case), because a user who sets it to another user's value takes over that user's
+binding. `insecure_allow_mutable_binding_claim: true` on an entry lets it bind
+on such a claim and logs a warning at startup. It is unsafe in production; use
+it only on a test install.
+
+A Microsoft Entra ID v2.0 issuer (`login.microsoftonline.com`, `.us` or
+`login.partner.microsoftonline.cn`) must set `binding_claim: oid`. Any other
+value, `OID` included, fails the render and the directory's startup, whatever
+`insecure_allow_mutable_binding_claim` says. In Entra, map `objectId` to
+`externalId` in the app's SCIM attribute mappings, or every user provisioned
+with `binding_claim: oid` is refused.
+
+`group_variables` creates one UserGroup per distinct (case-insensitive) value.
+There is no cardinality cap, and groups of a removed variable are deleted 90
+days later along with their budgets and grants.
+
+The corporate IdP's entry is derived from `global.stacklok.primaryIdp` (see
+`directory.primaryIdpIssuer`). List it here only to set fields the derived entry
+does not carry, such as `insecure_allow_mutable_binding_claim`: an entry with
 the same `issuer_url` replaces it whole.
 
 ### `directory.primaryIdpIssuer.enabled`
@@ -1913,6 +2064,40 @@ name and not the new one; set this to the existing Secret to keep the key.
 `helm template` cannot check, so render-only deployers set this to the existing
 Secret before renaming; Enterprise Manager reads or creates it in the cluster,
 so the pin is safe there.
+
+### `directory.auditFingerprint`
+
+**Type:** `object`
+
+**Default:**
+`{"existingSecret":"","existingSecretKey":"fingerprint-key","secretName":""}`
+
+Key that the fingerprints of SCIM bearer tokens in the audit trail are an HMAC
+under, so a reader of the trail cannot test guesses against a weak token. With
+`existingSecret` empty, Enterprise Manager creates the Secret `secretName`
+itself on first start, as it does for the `hmac` key above, because a Secret the
+chart generates is not stable under Argo CD or `helm template | kubectl apply`.
+To bring your own, set `existingSecret` to a Secret whose `existingSecretKey`
+holds a key of at least 32 bytes, printable such as `openssl rand -hex 32`,
+because it reaches the pod as an environment variable, which cannot carry a NUL
+byte. The chart grants the Secret rights and names the Secret only while the
+Directory serves SCIM (at least one issuer), the only time the key is read.
+
+⚠️ A new key gives the same token a new fingerprint, so changing the Secret
+breaks correlation in the audit trail across that point.
+
+### `directory.auditFingerprint.secretName`
+
+**Type:** `string`
+
+**Default:** `""`
+
+The Secret Enterprise Manager creates while `existingSecret` is empty. Empty
+means `<fullname>-audit-fingerprint`, so renaming Enterprise Manager moves it.
+The render fails while the Secret exists under the release-derived name and not
+the new one; set this to the existing Secret to keep the key. `helm template`
+cannot check, so render-only deployers set this to the existing Secret before
+renaming.
 
 ### `directory.kek`
 
