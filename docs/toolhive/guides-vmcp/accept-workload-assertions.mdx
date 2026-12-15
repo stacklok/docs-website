@@ -207,6 +207,13 @@ Subject bindings apply to both forms: a binding you add for an ID-JAG's subject
 also authorizes a plain assertion for that subject whenever `jwt_bearer` is
 accepted.
 
+When at least one issuer accepts ID-JAGs (including by omitting
+`acceptedAssertionTypes`), the authorization server's discovery documents list
+`urn:ietf:params:oauth:grant-profile:id-jag` in
+`authorization_grant_profiles_supported`. Some IdPs, such as Okta for Cross App
+Access, check this value before they treat ToolHive as an ID-JAG resource
+authorization server.
+
 Redeeming an ID-JAG has two requirements that the plain grant doesn't:
 
 - The redeeming client must authenticate as a confidential client (for example,
@@ -342,8 +349,58 @@ binding's `allowedResources` narrow.
 
 The issued token names `<issuer>#<subject>` as its subject and carries none of
 the platform's claims, so Cedar policies can't see a WAG's `roles` or `team`
-claims. To authorize individual agents more narrowly than a claim binding
-allows, write Cedar policies on the issued token's subject.
+claims. To authorize per tool, grant scopes on the binding (see
+[Grant scopes to WAG redemptions](#grant-scopes-to-wag-redemptions)). To
+authorize individual agents more narrowly than a claim binding allows, write
+Cedar policies on the issued token's subject.
+
+### Grant scopes to WAG redemptions
+
+A binding can list `scopes` to grant with each of its `allowedResources`. This
+lets you express per-tool access for platform agents in your own scope
+vocabulary, then check those scopes in Cedar policies:
+
+```yaml title="VirtualMCPServer: claim bindings with scopes"
+inboundGrants:
+  jwtBearer:
+    issuerPolicies:
+      - issuerRef: agent-platform
+        maxAssertionAge: 5m
+        acceptedAssertionTypes: ['wag']
+        tenantClaim:
+          name: tenant
+          value: '<YOUR_TENANT_ID>'
+        subjectBindings:
+          - claim:
+              name: roles
+              value: databases-team
+            allowedResources:
+              - https://tickets.example.com/mcp
+            # highlight-start
+            scopes:
+              - tickets:read
+              - comments:write
+            # highlight-end
+```
+
+- Only bindings in a policy whose `acceptedAssertionTypes` is exactly `['wag']`
+  can list `scopes`. Plain assertions and ID-JAGs are granted no scopes.
+- Every scope must be one the authorization server supports (its
+  `scopesSupported` list, or `openid`, `profile`, `email`, and `offline_access`
+  when that list is empty). A binding can't add scopes beyond that list.
+- A redemption is granted the union of the scopes on every matching binding that
+  lists the requested resource. If the WAG carries its own `scope` claim, the
+  grant is narrowed to the scopes in that claim. A `scope` claim that isn't a
+  string is refused with `invalid_grant`.
+- If the token request includes a `scope` parameter, every requested scope must
+  be in the granted set, or the request fails with `invalid_scope`. Without a
+  `scope` parameter, the whole granted set is issued.
+
+The granted scopes appear in the token response's `scope` member and in the
+access token's `scp` claim, so Cedar policies can check them with `thv_scopes`.
+For example, a policy can permit an `add_comment` tool call only when the token
+carries the `comments:write` scope. See
+[Cedar policies](../concepts/cedar-policies.mdx) for policy syntax.
 
 ## Next steps
 
