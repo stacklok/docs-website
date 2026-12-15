@@ -12,46 +12,64 @@ what in the registry.
 
 ## Enable audit logging
 
-Audit logging is disabled by default. Add an `audit` section to your
-configuration file to enable it:
+In the server's configuration file, audit logging is disabled by default. Add an
+`audit` section to enable it:
 
 ```yaml title="config.yaml"
 audit:
   enabled: true
 ```
 
-With no other options set, audit events are written to stdout alongside
-application logs, in JSON format.
+With no other options set, audit events are written to stdout as JSON lines.
+
+Audit events identify callers from their OAuth tokens, so configure
+[OAuth authentication](./authentication.mdx) before you rely on the audit trail.
+In anonymous mode, the server writes only [refusal events](#refusal-events) and
+logs a warning at startup when audit logging is enabled.
 
 ### Helm
 
-In a Helm deployment, set the same values under `config.audit` in your
+The Helm chart turns audit logging on by default. Unless you set
+`config.audit.enabled: false`, the chart renders `audit.enabled: true` into the
+server configuration and keeps any other `config.audit` settings you provide. To
+customize audit logging, set the options under `config.audit` in your
 `values.yaml`:
 
 ```yaml title="values.yaml"
 config:
   audit:
     enabled: true
+    excludeEventTypes:
+      - server.list
+```
+
+To turn audit logging off in a Helm deployment:
+
+```yaml title="values.yaml"
+config:
+  audit:
+    enabled: false
 ```
 
 ## Configuration options
 
-| Option               | Type     | Default | Description                                                               |
-| -------------------- | -------- | ------- | ------------------------------------------------------------------------- |
-| `enabled`            | bool     | `false` | Enable audit logging                                                      |
-| `logFile`            | string   | `""`    | File path for audit logs. Empty means stdout.                             |
-| `eventTypes`         | []string | `[]`    | Allowlist of event types to log. Empty means all events.                  |
-| `excludeEventTypes`  | []string | `[]`    | Blocklist of event types to suppress. Takes precedence over `eventTypes`. |
-| `includeRequestData` | bool     | `false` | Capture request bodies in audit events (mutating requests only).          |
-| `maxDataSize`        | int      | `1024`  | Maximum request body size in bytes. Hard limit: 1 MB.                     |
+| Option               | Type     | Default | Description                                                                           |
+| -------------------- | -------- | ------- | ------------------------------------------------------------------------------------- |
+| `enabled`            | bool     | `false` | Enable audit logging. When `false`, no audit line is written, whatever the log level. |
+| `logFile`            | string   | `""`    | File path for audit logs. Empty means stdout.                                         |
+| `eventTypes`         | []string | `[]`    | Allowlist of event types to log. Empty means all events.                              |
+| `excludeEventTypes`  | []string | `[]`    | Blocklist of event types to suppress. Takes precedence over `eventTypes`.             |
+| `includeRequestData` | bool     | `false` | Capture request bodies in audit events (mutating requests only).                      |
+| `maxDataSize`        | int      | `1024`  | Maximum request body size in bytes. Hard limit: 1 MB.                                 |
 
 ## Audit event types
 
-The registry server emits events across three API surfaces.
+A request to an audited route writes one event after the response, with the
+route's event type, the outcome of the response, and the caller. A request that
+the server refuses before it runs writes a [refusal event](#refusal-events)
+instead.
 
 ### Admin API (`/v1/`)
-
-Resource lifecycle events:
 
 | Event type              | Trigger                                   |
 | ----------------------- | ----------------------------------------- |
@@ -73,12 +91,9 @@ Resource lifecycle events:
 | `entry.claims.update`   | Entry claims updated                      |
 | `user.info`             | Caller identity info retrieved (`/v1/me`) |
 
-Security events:
-
-| Event type                | Trigger                                                                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auth.unauthenticated`    | Request rejected with HTTP 401                                                                                                                                                  |
-| `authorization.admission` | Cedar policy decision on any route, in [Cedar mode](./authorization-cedar.mdx#audit-authorization-decisions) only. Records the decision, action, resource, and policy revision. |
+A failed PUT is recorded as `*.update` only when the server found the existing
+source or registry before the request failed. Any other failed PUT, including
+one whose body couldn't be decoded, is recorded as `*.create`.
 
 ### MCP Registry discovery API (`/registry/{name}/v0.1/`)
 
@@ -106,12 +121,55 @@ Security events:
 | `plugin.versions.list` | Plugin version list requested     |
 | `plugin.version.read`  | Specific plugin version retrieved |
 
+### Refusal events
+
+When the server refuses a request before it runs, it writes a refusal event
+instead of the request's own event. Refusal events have outcome `denied` and a
+reason in `metadata.extra.reason`:
+
+| Event type                      | When                                                                                                                                                     | Reasons                                             |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `registry.request.authenticate` | Authentication rejected the request with HTTP 401. The caller is anonymous.                                                                              | `missing_token`, `invalid_token`, `unauthenticated` |
+| `registry.request.authenticate` | In [Cedar mode](./authorization-cedar.mdx), the policy denied an anonymous caller, or an anonymous caller called an action that requires authentication. | `policy_denied`, `missing_token`                    |
+| `registry.request.authorize`    | A role check refused an authenticated caller with HTTP 403.                                                                                              | `forbidden`                                         |
+| `registry.request.authorize`    | In Cedar mode, the policy denied an authenticated caller.                                                                                                | `policy_denied`                                     |
+
+`missing_token` means the request had no `Authorization` header. `invalid_token`
+means the header was malformed (for example, a `Basic` header) or the token
+failed validation.
+
+A refusal's `target` is the request's method and path (`target.type` is
+`endpoint`), or in Cedar mode, the Cedar action and resource. Its `source` is
+the server's own host (`source.type` is `local`) rather than the client's
+address, because any caller can trigger a refusal and client-supplied headers
+can't tell callers apart behind a proxy. Use `metadata.extra.request_id` to join
+a refusal to the access log, which records the client details.
+
+Because any caller can cause refusals, each replica bounds how many it writes:
+
+- An authenticated caller's refusals are written once per caller, event type,
+  reason, and target in a one-minute window. When the window closes, a summary
+  event with the same type, caller, and target records how many were suppressed
+  in `metadata.extra.suppressed`.
+- Anonymous refusals share a budget of 100 lines per minute, including the
+  overflow summary. Past the budget, one `audit.anonymous_refusal.overflow`
+  event counts the rest in `metadata.extra.suppressed` and, per event type, in
+  `metadata.extra.suppressed_by_type`.
+- On shutdown, after the server drains, it writes the summaries for any windows
+  still open.
+
+A 403 that a handler returns after the request reaches the data store, such as a
+request for a registry the caller's claims don't grant access to, isn't a
+refusal. It's recorded as the request's own event, with outcome `denied` and
+reason `forbidden`, every time.
+
 ## Filter events
 
 By default, every event type is logged. Use `eventTypes` and `excludeEventTypes`
-to control what gets captured.
+to control what gets captured. Both filters also apply to the refusal event
+types.
 
-**Log only write operations and auth failures:**
+**Log only write operations and refusals:**
 
 ```yaml
 audit:
@@ -126,7 +184,8 @@ audit:
     - entry.publish
     - entry.delete
     - entry.claims.update
-    - auth.unauthenticated
+    - registry.request.authenticate
+    - registry.request.authorize
 ```
 
 **Log everything except high-frequency read events:**
@@ -166,6 +225,11 @@ audit:
 Request body capture applies only to mutating operations (POST, PUT, DELETE).
 Bodies larger than `maxDataSize` are truncated before logging.
 
+Each audit line, including its trailing newline, is at most 16 KiB. When an
+event would exceed that size, the request body is cut first: `data` then holds a
+JSON string with the body's leading bytes, and `metadata.extra.truncated`
+records the cut.
+
 :::warning
 
 Request bodies may contain sensitive data. Review your organization's data
@@ -175,42 +239,51 @@ handling policies before enabling request body capture in production.
 
 ## Audit log format
 
-Each audit event is a single-line JSON object:
+Each audit event is a single-line JSON object. This example shows a server list
+request from an authenticated user, sent with its own `X-Request-ID` header
+through two proxies:
 
 ```json
 {
-  "time": "2025-06-23T10:15:30.123456789Z",
+  "time": "2026-12-11T16:50:47.397626Z",
   "level": "AUDIT",
   "msg": "audit_event",
-  "audit_id": "a3f2b8d1-4c5e-6789-abcd-ef0123456789",
-  "type": "source.delete",
-  "logged_at": "2025-06-23T10:15:30.123456Z",
+  "logger": "audit",
+  "audit_id": "511955f0-0045-4dcb-8ed2-9ed03d4e828e",
+  "type": "server.list",
+  "logged_at": "2026-12-11T16:50:47.397386Z",
   "outcome": "success",
   "component": "toolhive-registry-api",
   "source": {
     "type": "network",
-    "value": "10.0.1.50:54321",
+    "value": "10.0.1.50:52030",
     "extra": {
-      "user_agent": "kubectl/1.30",
-      "x_forwarded_for": "203.0.113.42"
+      "request_id": "client-chosen",
+      "user_agent": "curl/8.7.1",
+      "x_forwarded_for": "10.20.30.141, 10.20.30.142"
     }
   },
   "subjects": {
-    "sub": "alice|12345",
-    "user": "alice@example.com",
-    "role": "super_admin"
+    "issuer": "https://idp.example.com",
+    "principal_kind": "user",
+    "user_id": "00u1a2b3c4d5e6f7g8h9",
+    "user": "Alice Example",
+    "client_id": "registry-cli"
   },
   "target": {
-    "method": "DELETE",
-    "path": "/v1/sources/my-source",
-    "resource_type": "source",
-    "resource_name": "my-source"
+    "type": "server",
+    "id": "main",
+    "method": "GET",
+    "path": "/registry/main/v0.1/servers",
+    "registry_name": "main",
+    "resource_type": "server"
   },
   "metadata": {
     "extra": {
-      "request_id": "req-abc-123",
-      "duration_ms": 12,
-      "response_bytes": 0
+      "duration_ms": 3,
+      "request_id": "3c43004c-8105-47ab-8a07-f6065f3434e2",
+      "response_bytes": 1482,
+      "schema_version": 1
     }
   }
 }
@@ -218,63 +291,124 @@ Each audit event is a single-line JSON object:
 
 ### Field descriptions
 
-| Field            | Description                                                                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `time`           | Timestamp when the log line was written                                                                                                                       |
-| `level`          | Log level (`AUDIT` for audit events)                                                                                                                          |
-| `msg`            | Always `audit_event` for audit log entries                                                                                                                    |
-| `audit_id`       | Unique identifier for this event                                                                                                                              |
-| `type`           | Event type (see [Audit event types](#audit-event-types))                                                                                                      |
-| `logged_at`      | UTC timestamp when the event was recorded                                                                                                                     |
-| `outcome`        | `success`, `failure`, `denied`, or `error`                                                                                                                    |
-| `component`      | Always `toolhive-registry-api`                                                                                                                                |
-| `source.value`   | Direct peer address (the connecting IP, not the `X-Forwarded-For` header value)                                                                               |
-| `source.extra`   | `user_agent` and `x_forwarded_for` when present                                                                                                               |
-| `subjects`       | Caller identity from the JWT (`sub`, `user`, optionally `role`)                                                                                               |
-| `target`         | Always includes `method` and `path`; `resource_type`, `resource_name`, `registry_name`, `entry_type`, `version`, and `namespace` are present when applicable. |
-| `metadata.extra` | `request_id`, `duration_ms`, `response_bytes`                                                                                                                 |
-| `data`           | Request body, present only when `includeRequestData: true`                                                                                                    |
+| Field            | Description                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------- |
+| `time`           | Timestamp when the log line was written                                                              |
+| `level`          | Always `AUDIT` for audit events                                                                      |
+| `msg`            | Always `audit_event` for audit log entries                                                           |
+| `logger`         | Always `audit` for audit log entries                                                                 |
+| `audit_id`       | Unique identifier for this event                                                                     |
+| `type`           | Event type (see [Audit event types](#audit-event-types))                                             |
+| `logged_at`      | UTC timestamp when the event was recorded                                                            |
+| `outcome`        | `success`, `failure`, `denied`, or `error` (see [Outcome and reason](#outcome-and-reason))           |
+| `component`      | Always `toolhive-registry-api`                                                                       |
+| `source`         | Where the request came from (see [Source](#source))                                                  |
+| `subjects`       | The authenticated caller (see [Subjects](#subjects))                                                 |
+| `target`         | The resource the request acted on (see [Target](#target))                                            |
+| `metadata.extra` | `request_id`, `duration_ms`, `response_bytes`, and, where they apply, `reason` and `policy_revision` |
+| `data`           | Request body, present only when `includeRequestData: true`                                           |
 
-`resource_name` values are percent-encoded when the name contains slashes (for
-example, `"com.example%2Fmy-server"`).
+### Outcome and reason
 
-#### Unauthenticated requests
+`outcome` is `success` for a 2xx response, `denied` for a 403, `failure` for any
+other 4xx, and `error` for a 5xx. Client errors also carry a reason in
+`metadata.extra.reason`: `invalid_request` (400, 422), `unauthenticated` (401),
+`forbidden` (403), `not_found` (404), `conflict` (409), or `rate_limited` (429).
 
-When a request fails authentication, `subjects` contains
-`{"identity": "unknown"}` and `target` contains only the HTTP method and path.
-The `metadata.extra` block contains only `request_id` — `duration_ms` and
-`response_bytes` are absent because the event fires before the response is
-written:
+### Subjects
 
-```json
-{
-  "subjects": { "identity": "unknown" },
-  "target": { "method": "GET", "path": "/registry/default/v0.1/servers" },
-  "metadata": { "extra": { "request_id": "pod-name/abc-000001" } }
-}
-```
+`subjects` describes the caller the request authenticated as:
+
+| Key               | Value                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user_id`         | The caller's stable ID, read from the claim that the token's provider names in [`subjectClaim`](./authentication.mdx#subject-claim) (default `sub`) |
+| `principal_kind`  | `user` for a verified token, `service_account` for a token without its provider's subject claim, or `anonymous` on refusals                         |
+| `issuer`          | The token's `iss` claim                                                                                                                             |
+| `user`            | A display name from the token's `name`, `preferred_username`, or `email` claim, whichever is set first. Informational only; don't match on it.      |
+| `client_id`       | The OAuth client the token was issued to, from its `azp`, `cid`, or `client_id` claim, whichever is set first                                       |
+| `cedar_principal` | [Cedar mode](./authorization-cedar.mdx#audit-authorization-decisions) only: the opaque principal ID the policy evaluated                            |
+| `actor_fallback`  | Present when the token lacked its provider's subject claim: the claim `user_id` came from instead (`sub`, `azp`, `cid`, or `client_id`)             |
+
+Anonymous refusals never carry `cedar_principal` or `actor_fallback`.
+
+A request with no authenticated caller, which includes every request in
+`auth.mode: anonymous` and anonymous catalog reads, writes no request event.
+Such requests still produce refusal events, and in Cedar mode, a request the
+policy allowed that then failed on the server writes an event with outcome
+`error`. These anonymous events count against the anonymous refusal budget.
+
+### Target
+
+`target.type` is the resource type (`source`, `registry`, `entry`, `server`,
+`skill`, `plugin`, or `user`). `target.name` is the resource name when the route
+has one. `target.id` joins the names that locate the resource with `/`
+(registry, namespace, entry type, name, version), or holds the request path when
+there are none.
+
+The route's `method`, `path`, `resource_type`, `resource_name`, `registry_name`,
+`namespace`, `entry_type`, and `version` keys appear alongside them when they
+apply. `resource_name` values are percent-encoded when the name contains slashes
+(for example, `"com.example%2Fmy-server"`).
+
+### Source
+
+`source.value` is the address of the connection the request arrived on. Behind
+an ingress or load balancer, this is the proxy's address. The server never reads
+the source address from `X-Forwarded-For` or `X-Real-IP`, because clients can
+set those headers. Instead, it records them as the client's claims in
+`source.extra`:
+
+| Key               | Value                                                                                                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request_id`      | The client's `X-Request-ID` header, up to 64 bytes                                                                                                                                     |
+| `x_forwarded_for` | The client's `X-Forwarded-For` header lines, joined with `, `. Values over 240 bytes keep the last entries, starting at the first whole entry, since the nearest proxies append there. |
+| `user_agent`      | The client's `User-Agent` header, up to 160 bytes                                                                                                                                      |
+
+Lengths are measured as JSON-encoded bytes.
+
+### Request IDs
+
+The server generates a UUID for every request and returns it in the
+`X-Request-ID` response header, including on requests that authentication
+rejects. The request's audit events carry the same ID in
+`metadata.extra.request_id`, and its access log line (`"msg":"HTTP request"`)
+carries it in `request_id`. Use it to join an audit event to the access log and
+to the response a client received.
+
+The server never uses a client-supplied `X-Request-ID` as the request ID. It
+records that value in `source.extra.request_id` on audit events, and in
+`client_request_id` (up to 512 bytes) on the access log line whether or not
+audit logging is enabled. Behind a proxy that sets its own `X-Request-ID`, such
+as ingress-nginx, that value joins the event and the access log line to the
+proxy's logs.
 
 :::note[Audit log level]
 
 Audit events use a custom `AUDIT` log level that sits between `INFO` and `WARN`.
 Because `AUDIT` is not a standard level name, some log aggregators may display
-it as `unknown`. To filter for audit events, match on `level = "AUDIT"` or
-`msg = "audit_event"` directly rather than relying on level detection.
-
-Registry Server v1.4.9 and earlier serialize the `level` field as `"INFO+2"`
-instead of `"AUDIT"`. When filtering logs from those versions, match on
-`level = "INFO+2"` or `msg = "audit_event"`.
+it as `unknown`. To filter for audit events, match on `logger = "audit"`,
+`level = "AUDIT"`, or `msg = "audit_event"` directly rather than relying on
+level detection.
 
 :::
 
 ## Configure output destination
 
+Audit lines and the server's application logs go to separate streams. Audit
+lines are written to stdout, or to `logFile` when set, and application logs are
+written to stderr. Audit lines carry only the event's own fields. Attributes
+attached to application log lines, including the `trace_id` and `span_id`
+attributes used for trace correlation, appear only on application log lines.
+
+A failed or partial write of an audit line never fails the request. Each one
+increments the `stacklok_audit_write_failures_total` counter (see
+[Telemetry and metrics](./telemetry-metrics.mdx#available-metrics)); alert on it
+to detect lost audit events.
+
 ### Stdout (default)
 
-Without `logFile` set, audit events go to stdout alongside application logs. Use
-the `level` and `msg` fields to distinguish them from regular application logs.
-This works well with any Kubernetes log collection stack (Fluent Bit, Grafana
-Alloy, the OTel Collector):
+Without `logFile` set, audit events go to stdout. This works well with any
+Kubernetes log collection stack (Fluent Bit, Grafana Alloy, the OTel Collector):
 
 ```yaml
 audit:
@@ -310,31 +444,35 @@ Audit log files are created with mode `0600`.
 
 For most deployments, stdout is simpler and integrates better with Kubernetes
 log collection. Use file-based logging only if your compliance requirements
-mandate a separate audit trail or your log collector cannot distinguish audit
-from application traffic at the log-level field.
+mandate a separate audit trail.
 
 :::
 
 ## Querying audit logs
 
-With stdout logging, filter audit events from application logs using `jq`:
+With stdout logging, filter audit events from the container logs using `jq`.
+`kubectl logs` reads both stdout and stderr, so select on the `logger` field:
 
 ```bash
 # All audit events
 kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
-  | jq 'select(.msg == "audit_event")'
+  | jq 'select(.logger == "audit")'
 
 # Write operations only
 kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
-  | jq 'select(.msg == "audit_event" and (.type | test("create|update|delete|publish")))'
+  | jq 'select(.logger == "audit" and (.type | test("create|update|delete|publish")))'
 
-# Auth failures
+# Authentication and authorization refusals
 kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
-  | jq 'select(.type == "auth.unauthenticated")'
+  | jq 'select(.logger == "audit" and (.type | startswith("registry.request.")))'
 
 # Activity from a specific user
 kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
-  | jq 'select(.msg == "audit_event" and .subjects.user == "alice@example.com")'
+  | jq 'select(.logger == "audit" and .subjects.user_id == "<USER_ID>")'
+
+# All lines for one request, using the X-Request-ID response header
+kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
+  | jq 'select(.request_id == "<REQUEST_ID>" or .metadata.extra.request_id == "<REQUEST_ID>")'
 ```
 
 ## Next steps
@@ -345,6 +483,8 @@ kubectl logs -n <NAMESPACE> deployment/toolhive-registry-api \
 ## Related information
 
 - [Authentication](./authentication.mdx) - audit `subjects` come from the
-  authenticated caller identity
+  authenticated caller identity, and `subjectClaim` sets which token claim
+  becomes `user_id`
 - [Authorization](./authorization.mdx) - controls which roles can perform the
   operations you audit
+- [How Cedar decisions appear in audit events](./authorization-cedar.mdx#audit-authorization-decisions)
