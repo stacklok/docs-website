@@ -23,7 +23,11 @@ For the legacy AI Gateway, see
   [Configure identity](./configure-identity.mdx).
 - **The Enterprise Manager with the directory enabled**. Budgets, pricing,
   recorded spend, virtual API keys, model access, and the
-  [Model Catalog](../../ai-gateway/manage-models.mdx) live there.
+  [Model Catalog](../../ai-gateway/manage-models.mdx) live there. Without the
+  directory, the gateway serves the models listed in each provider's `models`
+  field, as described in
+  [Without the directory](../../ai-gateway/providers-and-models.mdx#without-the-directory),
+  and resolves callers only through a `directory.endpoint` you set.
 - **cert-manager, a `ClusterIssuer`, and a Secret holding its CA bundle**. The
   Enterprise Manager's budget receiver and the optional screening adapters are
   served with certificates from that issuer, and the gateway verifies them with
@@ -104,7 +108,7 @@ Complete the following sequence before sending production traffic:
 
 2. **Connect the gateway to the Enterprise Manager.** Serve the Enterprise
    Manager's webhook and gRPC TLS listeners, point the gateway's budget receiver
-   at the webhook listener, and upgrade the release:
+   at the webhook listener, and upgrade the Helm release:
 
    ```yaml title="values.yaml"
    global:
@@ -133,7 +137,6 @@ Complete the following sequence before sending production traffic:
        tokenProjection:
          enabled: true
      directory:
-       enabled: true
        groupsResolutionIssuer: '<IDP_ISSUER_URL>'
    ```
 
@@ -149,17 +152,25 @@ Complete the following sequence before sending production traffic:
    with a projected ServiceAccount token. The gateway reads the models enabled
    in the Model Catalog over this connection. It trusts the CA in
    `global.webhooks.caBundleSecret`, else the CA in the listener's certificate
-   Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. When that CA can't
-   verify the listener, set `directory.caBundle.secretName` to a Secret that
-   holds the listener's CA under `ca.crt`. The chart refuses to render until you
-   do when you supply the certificate with
-   `enterprise-manager.grpc.tls.existingSecret`, or sign it with an
-   `enterprise-manager.grpc.tls.issuerRef` other than the bundle's issuer. A
-   SelfSigned issuer signs each certificate with its own key, so the bundle
-   doesn't verify the listener and the chart can't tell. Copy the `ca.crt` of
-   `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` into that Secret. The chart
-   refuses to render a cleartext directory connection, such as one with
-   `directory.insecure: true`.
+   Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. Set
+   `directory.caBundle.secretName` to a Secret that holds the listener's CA
+   under `ca.crt` when that CA can't verify the listener:
+
+   - You supply the certificate with
+     `enterprise-manager.grpc.tls.existingSecret`. Create the Secret from your
+     own CA file. The chart refuses to render without it.
+   - You sign the certificate with an `enterprise-manager.grpc.tls.issuerRef`
+     other than the bundle's issuer. Copy the `ca.crt` of
+     `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` into the Secret. The
+     chart refuses to render without it.
+   - You sign the certificate with a SelfSigned issuer, which signs each
+     certificate with its own key, so the bundle doesn't verify the listener and
+     the chart can't tell. Copy the `ca.crt` of
+     `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` into the Secret, and
+     refresh the copy at every certificate renewal.
+
+   The chart refuses to render a cleartext directory connection, such as one
+   with `directory.insecure: true`.
 
    The global switch also makes the gateway resolve callers through this
    connection, which virtual API keys, group labels, model access, and service
@@ -401,19 +412,19 @@ Complete these steps before the first workload calls the gateway:
    If you supply the Enterprise Manager's gRPC certificate with
    `enterprise-manager.grpc.tls.existingSecret`, `directory.caBundle.secretName`
    names a Secret in the gateway's namespace that holds only the CA certificate,
-   under the key `ca.crt`. Copy `ca.crt` out of the certificate's Secret rather
-   than referencing that Secret, which also holds the private key:
+   under the key `ca.crt`. Create it from the file of the CA that signed your
+   certificate:
 
    ```bash
    kubectl create secret generic enterprise-manager-grpc-ca \
      --namespace <NAMESPACE> \
-     --from-file=ca.crt=./ca.crt
+     --from-file=ca.crt=<CA_FILE>
    ```
 
-   A copied Secret goes stale when cert-manager rotates the CA, so update it
-   then, or keep it in sync automatically, for example with a trust-manager
-   `Bundle` that targets a Secret. The gateway reads the Secret again at every
-   reconnect, so an updated CA needs no restart.
+   A Secret created this way goes stale when the CA rotates, so update it then,
+   or keep it in sync automatically, for example with a trust-manager `Bundle`
+   that targets a Secret. The gateway reads the Secret again at every reconnect,
+   so an updated CA needs no restart.
 
 2. **Keep the gateway on the issuer allowlist.** The platform chart adds the
    gateway's ServiceAccount to
