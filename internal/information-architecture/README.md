@@ -60,9 +60,14 @@ walkthrough evidence are in [the decision record](./decision.md).
 | `/toolhive/tutorials` generated index          | `/toolhive`                                    |
 | `/toolhive/concepts` generated index           | None; kept as the Understand ToolHive category |
 
-The CLI section's "Advanced workflows" category was split into Authentication
-and authorization, Telemetry, and Build and automate, matching the journey
-phases used by the other sections.
+Inside each section, how-to guides are grouped by journey phase: the Kubernetes
+Operator into Run MCP servers, Expose MCP servers, Authentication and
+authorization, and Operate; vMCP into Authentication and authorization, Optimize
+and compose tools, and Operate; the Registry Server into Deploy, Publish
+entries, Authentication and authorization, and Operate. The CLI keeps
+authentication, telemetry, and build workflows in a collapsed Advanced workflows
+category, because the CLI is a single-user tool and multi-user setups belong on
+Kubernetes.
 
 ### Content ownership
 

@@ -135,7 +135,7 @@ Each product section follows this pattern:
 └── [Reference]          (inline where relevant)
 ```
 
-Not every section needs every phase. Sections don't have a separate Introduction page: the index routes to tasks, and the component's explanation lives in `concepts/` (see `guides-vmcp/index.mdx` and `concepts/vmcp.mdx` for the pattern).
+Not every section needs every phase. Once a section has more than a handful of how-to guides, group them into phase categories in the sidebar (for example Run MCP servers, Authentication and authorization, Operate) so the section reads as a journey. Features most readers of a surface won't need go in a collapsed Advanced category: for example, authentication and telemetry for the single-user CLI, where multi-user setups belong on Kubernetes. Sections don't have a separate Introduction page: the index routes to tasks, and the component's explanation lives in `concepts/` (see `guides-vmcp/index.mdx` and `concepts/vmcp.mdx` for the pattern).
 
 ### Where to place new content
 

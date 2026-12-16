@@ -127,25 +127,15 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       {
         type: 'category',
-        label: 'Authentication and authorization',
+        label: 'Advanced workflows',
         description:
-          'How to secure local MCP servers with OIDC, Cedar policies, token exchange, and webhooks',
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-cli/auth',
-        },
-        items: [
-          'toolhive/guides-cli/token-exchange',
-          'toolhive/guides-cli/webhooks',
-        ],
-      },
-      'toolhive/guides-cli/telemetry-and-metrics',
-      {
-        type: 'category',
-        label: 'Build and automate',
-        description: 'Build, test, and automate MCP servers with the CLI',
+          'Secure, observe, build, test, and automate local MCP servers',
         collapsed: true,
         items: [
+          'toolhive/guides-cli/auth',
+          'toolhive/guides-cli/token-exchange',
+          'toolhive/guides-cli/webhooks',
+          'toolhive/guides-cli/telemetry-and-metrics',
           'toolhive/guides-cli/test-mcp-servers',
           'toolhive/guides-cli/build-containers',
           'toolhive/guides-cli/advanced-cicd',
@@ -182,10 +172,19 @@ const mcpSidebar: SidebarsConfig[string] = [
     items: [
       'toolhive/guides-k8s/quickstart',
       'toolhive/guides-k8s/deploy-operator',
-      'toolhive/guides-k8s/run-mcp-k8s',
-      'toolhive/integrations/vault',
-      'toolhive/guides-k8s/remote-mcp-proxy',
-      'toolhive/guides-k8s/mcp-server-entry',
+      {
+        type: 'category',
+        label: 'Run MCP servers',
+        description: 'How to run, proxy, and declare MCP servers in Kubernetes',
+        collapsed: false,
+        items: [
+          'toolhive/guides-k8s/run-mcp-k8s',
+          'toolhive/guides-k8s/remote-mcp-proxy',
+          'toolhive/guides-k8s/mcp-server-entry',
+          'toolhive/integrations/vault',
+          'toolhive/guides-k8s/customize-tools',
+        ],
+      },
       {
         type: 'category',
         label: 'Expose MCP servers',
@@ -197,7 +196,6 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: ['toolhive/integrations/ingress-ngrok'],
       },
-      'toolhive/guides-k8s/customize-tools',
       {
         type: 'category',
         label: 'Authentication and authorization',
@@ -218,11 +216,19 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/integrations/aws-sts',
         ],
       },
-      'toolhive/guides-k8s/redis-session-storage',
-      'toolhive/guides-k8s/rate-limiting',
-      'toolhive/guides-k8s/telemetry-and-metrics',
-      'toolhive/guides-k8s/logging',
-      'toolhive/guides-k8s/migrate-to-v1beta1',
+      {
+        type: 'category',
+        label: 'Operate',
+        description:
+          'How to observe, scale, and upgrade ToolHive on Kubernetes',
+        items: [
+          'toolhive/guides-k8s/telemetry-and-metrics',
+          'toolhive/guides-k8s/logging',
+          'toolhive/guides-k8s/redis-session-storage',
+          'toolhive/guides-k8s/rate-limiting',
+          'toolhive/guides-k8s/migrate-to-v1beta1',
+        ],
+      },
       {
         type: 'category',
         label: 'Helm values reference',
@@ -287,23 +293,31 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-vmcp/accept-workload-assertions',
         ],
       },
-      'toolhive/guides-vmcp/tool-aggregation',
-      'toolhive/guides-vmcp/composite-tools',
       {
         type: 'category',
-        label: 'Optimizer',
-        description: 'How to reduce tool context with semantic tool discovery',
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-vmcp/optimizer',
-        },
-        items: ['toolhive/tutorials/mcp-optimizer'],
+        label: 'Optimize and compose tools',
+        description:
+          'How to filter, rename, compose, and reduce the tools vMCP exposes',
+        items: [
+          'toolhive/guides-vmcp/tool-aggregation',
+          'toolhive/guides-vmcp/composite-tools',
+          'toolhive/guides-vmcp/optimizer',
+          'toolhive/tutorials/mcp-optimizer',
+          'toolhive/guides-vmcp/code-mode',
+        ],
       },
-      'toolhive/guides-vmcp/code-mode',
-      'toolhive/guides-vmcp/failure-handling',
-      'toolhive/guides-vmcp/telemetry-and-metrics',
-      'toolhive/guides-vmcp/audit-logging',
-      'toolhive/guides-vmcp/scaling-and-performance',
+      {
+        type: 'category',
+        label: 'Operate',
+        description:
+          'How to observe, audit, and scale vMCP and handle backend failures',
+        items: [
+          'toolhive/guides-vmcp/failure-handling',
+          'toolhive/guides-vmcp/telemetry-and-metrics',
+          'toolhive/guides-vmcp/audit-logging',
+          'toolhive/guides-vmcp/scaling-and-performance',
+        ],
+      },
     ],
   },
 
@@ -336,14 +350,37 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       'toolhive/guides-registry/database',
       'toolhive/guides-registry/configuration',
-      'toolhive/guides-registry/publish-servers',
-      'toolhive/guides-registry/skills',
-      'toolhive/guides-registry/plugins',
-      'toolhive/guides-registry/authentication',
-      'toolhive/guides-registry/authorization',
-      'toolhive/guides-registry/authorization-cedar',
-      'toolhive/guides-registry/audit-logging',
-      'toolhive/guides-registry/telemetry-metrics',
+      {
+        type: 'category',
+        label: 'Publish entries',
+        description:
+          'How to publish MCP servers, skills, and plugins to the Registry Server',
+        items: [
+          'toolhive/guides-registry/publish-servers',
+          'toolhive/guides-registry/skills',
+          'toolhive/guides-registry/plugins',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Authentication and authorization',
+        description:
+          'How to control who can read and change Registry Server entries',
+        items: [
+          'toolhive/guides-registry/authentication',
+          'toolhive/guides-registry/authorization',
+          'toolhive/guides-registry/authorization-cedar',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Operate',
+        description: 'How to audit and monitor the Registry Server',
+        items: [
+          'toolhive/guides-registry/audit-logging',
+          'toolhive/guides-registry/telemetry-metrics',
+        ],
+      },
       {
         type: 'category',
         label: 'Reference',

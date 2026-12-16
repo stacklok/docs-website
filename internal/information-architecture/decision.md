@@ -64,20 +64,20 @@ Selections from the ToolHive landing page to the page that completes the task.
 These are editorial estimates from the spikes, made before implementation, not
 observed reader behavior.
 
-| Reader task                                                                 | Task-first                               | Surface-first                 |
-| --------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------- |
-| Run a first local server and connect a client                               | 1                                        | 1                             |
-| Deploy on Kubernetes, expose a server remotely, add OIDC                    | about 9                                  | 5                             |
-| Try vMCP without a cluster                                                  | 3 (1 via router)                         | 2                             |
-| Set up telemetry from the CLI                                               | 3                                        | 2 after the CLI section split |
-| Set up telemetry on Kubernetes                                              | 3                                        | 2                             |
-| Configure Okta for vMCP                                                     | 4                                        | 4                             |
-| Use HashiCorp Vault for secrets                                             | 3                                        | 2                             |
-| Curate a custom catalog for a team                                          | 2                                        | 2                             |
-| Look up a Cedar policy attribute                                            | 2                                        | 2                             |
-| Tell client auth, backend auth, and the embedded authorization server apart | 2 to 4, no comparison                    | 1, with a comparison table    |
-| Find FAQ or support                                                         | 2                                        | 1                             |
-| "I use the CLI; where are the CLI docs?"                                    | 2, with CLI pages spread across 5 groups | 1                             |
+| Reader task                                                                 | Task-first                               | Surface-first              |
+| --------------------------------------------------------------------------- | ---------------------------------------- | -------------------------- |
+| Run a first local server and connect a client                               | 1                                        | 1                          |
+| Deploy on Kubernetes, expose a server remotely, add OIDC                    | about 9                                  | 5                          |
+| Try vMCP without a cluster                                                  | 3 (1 via router)                         | 2                          |
+| Set up telemetry from the CLI                                               | 3                                        | 3                          |
+| Set up telemetry on Kubernetes                                              | 3                                        | 2                          |
+| Configure Okta for vMCP                                                     | 4                                        | 4                          |
+| Use HashiCorp Vault for secrets                                             | 3                                        | 2                          |
+| Curate a custom catalog for a team                                          | 2                                        | 2                          |
+| Look up a Cedar policy attribute                                            | 2                                        | 2                          |
+| Tell client auth, backend auth, and the embedded authorization server apart | 2 to 4, no comparison                    | 1, with a comparison table |
+| Find FAQ or support                                                         | 2                                        | 1                          |
+| "I use the CLI; where are the CLI docs?"                                    | 2, with CLI pages spread across 5 groups | 1                          |
 
 Task-first won clearly for readers who start from a goal and don't yet know
 which component they need: the first local server, Okta for vMCP, Vault, a
@@ -99,9 +99,9 @@ The deciding factors were structural, not the walkthrough counts:
   "(CLI)" or "(Kubernetes)". That rebuilds the component split at the leaf
   level, with longer labels.
 - **Oversized, misleading groups.** "Deploy and operate" would hold 47 entries,
-  with "Secure access" four levels deep, which is cramped on mobile. It would
-  also be the home for workstation tasks (CLI auth, CLI telemetry, local vMCP),
-  which readers filtering by "am I deploying something?" would skip.
+  with "Secure access" four levels deep, which is cramped on mobile. Local
+  vMCP, a primary path for evaluating aggregation, would sit under "Deploy and
+  operate", where a reader who isn't deploying anything wouldn't look.
 - **Harder authoring.** Every new page would need two placement decisions, a
   task and a surface, and the upstream release automation would need new
   placement rules.
