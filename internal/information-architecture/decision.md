@@ -142,10 +142,11 @@ pages. It was rejected:
   then serves two audiences with different steps.
 
 Single-surface pages avoid the problem entirely, so parallel UI and CLI
-procedures stay as separate pages. Tabs remain acceptable for short variants
-within one surface (for example, choosing a secrets backend in Kubernetes),
-where a mix-up is less costly. If tabs are used for longer content, consider a
-build-time change that labels each panel in the generated markdown.
+procedures stay as separate pages. Tabs remain acceptable for short variants:
+options within one surface (for example, choosing a secrets backend in
+Kubernetes), or a few lines per surface, as in the MCP server guides' UI, CLI,
+and Kubernetes snippets. The risk grows with panel length and similarity. A build-time change that labels each panel in the agent-readable
+output would reduce the risk for every tab set.
 
 A related finding: the same web-fetch check flattened code blocks onto one line,
 on every page, not just tabbed ones. The generated `.md` versions keep code

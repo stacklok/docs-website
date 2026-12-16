@@ -306,7 +306,7 @@ This website is built using Docusaurus, which has some specific requirements and
 - Place images in `static/img` using WebP, PNG, or SVG format.
 - Use the `ThemedImage` component to provide both light and dark mode screenshots for apps/UIs that support both. Typically used with the `useBaseUrl` hook to construct the image paths. Both require import statements.
 - Use the `Tabs` and `TabItem` components to create tabbed content sections. These are in the global scope and do not require imports.
-  - Use tabs for short variants within one surface (for example, choosing a secrets backend). Don't merge procedures for different surfaces (UI, CLI, Kubernetes) into one tabbed page: the generated markdown and web-fetched versions that agents read drop the tab labels and run the panels together, so keep each surface's procedure on its own page.
+  - Use tabs for short variants: options within one surface (for example, choosing a secrets backend), or a few lines per surface (for example, the UI, CLI, and Kubernetes snippets in MCP server guides). Keep parallel procedures that run longer than a few steps on separate pages, one per surface. The generated markdown and web-fetched versions that agents read drop the tab labels and run the panels together, so long, similar panels are easy to confuse.
 - Use the `EnterpriseBadge` component to label individual features or capabilities as enterprise-only. This is in the global scope and does not require imports. See "Enterprise content constructs" below.
 
 ### Enterprise content constructs
