@@ -7,6 +7,7 @@ description:
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import RemoteEndpointClients from '../_partials/_remote-endpoint-clients.mdx';
 
 ## Overview
 
@@ -44,7 +45,8 @@ flowchart LR
 
 ## Prerequisites
 
-- An OIDC identity provider (Keycloak, Okta, Microsoft Entra ID, etc.)
+- An OIDC identity provider (Keycloak, Okta, Microsoft Entra ID, etc.), if you
+  validate client tokens
 - Access to a remote MCP server that supports HTTP transport (SSE or Streamable
   HTTP)
 
@@ -898,47 +900,49 @@ single replica.
 
 :::
 
-## Expose the proxy externally
+## Connect clients
 
-To make the proxy accessible from outside the cluster, create an Ingress
-resource:
+The operator creates a Service named `mcp-<NAME>-remote-proxy` on `proxyPort`.
+Applications in the cluster can call it directly. To reach the proxy from
+outside the cluster, publish the Service with an Ingress or HTTPRoute as
+described in [Expose MCP servers in Kubernetes](./expose-mcp-servers.mdx); the
+MCPServer examples there apply with the remote proxy's Service name.
 
-```yaml title="proxy-ingress.yaml"
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: analytics-proxy-ingress
-  namespace: toolhive-system
-  annotations:
-    # Preserve the path when forwarding
-    nginx.ingress.kubernetes.io/rewrite-target: /
-spec:
-  ingressClassName: nginx
-  rules:
-    - host: analytics-mcp.company.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: mcp-analytics-proxy-remote-proxy
-                port:
-                  number: 8080
-  # Optional: TLS configuration
-  tls:
-    - hosts:
-        - analytics-mcp.company.com
-      secretName: analytics-proxy-tls
+**Endpoint:** for the `analytics-proxy` example, inside the cluster:
+
+```text
+http://mcp-analytics-proxy-remote-proxy.toolhive-system.svc.cluster.local:8080/mcp
 ```
 
-Apply the Ingress:
+Outside the cluster, use the URL your Ingress or HTTPRoute serves, for example
+`https://analytics-mcp.example.com/mcp`. Proxies with `transport: sse` use
+`/sse` in place of `/mcp`.
+
+**Credentials:** clients authenticate to the proxy the same way they do to an
+MCPServer, including setting `resourceUrl` to the external URL; see the
+credentials details in
+[Connect clients](./expose-mcp-servers.mdx#connect-clients). Without an
+authentication source, the proxy accepts unauthenticated requests (see
+[Authentication configuration](#authentication-configuration)).
+
+**Client support:** choose how each client connects:
+
+<RemoteEndpointClients />
+
+**Verify:** the `analytics-proxy` example validates tokens, so send an
+authenticated request to the external URL:
 
 ```bash
-kubectl apply -f proxy-ingress.yaml
+curl -X POST https://analytics-mcp.example.com/mcp \
+  -H "Authorization: Bearer <YOUR_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
 ```
 
-Users can now access the proxy at `https://analytics-mcp.company.com`.
+The response lists the tools the remote server exposes, after any
+[tool filtering](#tool-filtering) you configured. For a proxy that accepts
+unauthenticated requests, `thv mcp list tools --server <URL>` gives the same
+check.
 
 ## Check remote proxy status
 
@@ -964,7 +968,6 @@ The status shows:
   set to `False`, and the message names the failing resource (for example,
   `Failed to handle MCPOIDCConfig: ...`).
 - **URL**: Internal cluster URL
-- **External URL**: External URL if exposed via Ingress
 - **Conditions**: Detailed status conditions, including `PodTemplateValid` when
   you use [`podTemplateSpec`](#customize-the-remote-proxy-pod). Check the
   `message` field of any condition reporting `status: "False"` to see why.
@@ -973,39 +976,14 @@ The status shows:
 
 ### Audit logging
 
-When `audit.enabled: true`, the proxy logs all requests with:
+When `audit.enabled: true`, the proxy writes a structured JSON audit event to
+stdout for each request, recording the caller identity from token claims, the
+MCP method and target, the outcome, and the duration. The `component` field is
+the MCPRemoteProxy name.
 
-- User identity (from token claims)
-- Request method and parameters
-- Response status and duration
-- Timestamp
-
-Audit logs are structured JSON written to stdout:
-
-```json
-{
-  "loggedAt": "2025-10-29T10:15:30.123Z",
-  "type": "mcp_tools_call",
-  "outcome": "success",
-  "source": "remote-proxy",
-  "component": "analytics-proxy",
-  "subjects": {
-    "user": "jane.doe@company.com",
-    "user_id": "user-123"
-  },
-  "target": {
-    "method": "tools/call",
-    "name": "query_data"
-  },
-  "metadata": {
-    "auditId": "550e8400-e29b-41d4-a716-446655440000",
-    "extra": {
-      "duration_ms": 234,
-      "transport": "http"
-    }
-  }
-}
-```
+To collect audit logs, see
+[Logging and audit](./logging.mdx#enable-audit-logging). For the event schema
+and event types, see the [Audit event reference](../reference/audit-events.mdx).
 
 ### Shared telemetry configuration
 
@@ -1029,14 +1007,11 @@ reference and examples.
 
 ### Available Prometheus metrics
 
-When Prometheus is enabled, metrics are exposed at `/metrics` and include:
-
-- `toolhive_mcp_requests_total` - Total MCP requests
-- `toolhive_mcp_request_duration_seconds` - Request duration
-- `toolhive_mcp_tool_calls_total` - Tool call operations
-- `toolhive_mcp_active_connections` - Number of active connections
-
-See [Telemetry and metrics](./telemetry-and-metrics.mdx) for more information.
+When Prometheus is enabled, the proxy exposes the standard ToolHive proxy
+metrics at `/metrics`, such as `toolhive_mcp_requests_total` and
+`toolhive_mcp_tool_calls_total`. The
+[Telemetry reference](../reference/telemetry.mdx#proxy-metrics) lists every
+metric and label.
 
 ## Use with Virtual MCP Server
 
@@ -1098,33 +1073,19 @@ spec:
     audience: https://mcp.context7.com/mcp
 ```
 
-### Benefits of vMCP aggregation
-
-Aggregating MCPRemoteProxy backends behind a vMCP provides:
-
-- **Unified endpoint**: Clients connect to one vMCP URL instead of multiple
-  proxy endpoints
-- **Centralized authentication**: vMCP handles client authentication at the
-  entry point
-- **Tool namespacing**: Tools from remote proxies are automatically prefixed to
-  avoid conflicts with local MCP servers
-- **Unified toolset**: Combine tools from container-based servers and external
-  SaaS MCP services
-
-See [Configure vMCP servers](../guides-vmcp/configuration.mdx) for more vMCP
-configuration options.
+Aggregating remote proxies behind a vMCP gives clients one endpoint and one
+authentication boundary for remote and container-based servers. See
+[Understanding Virtual MCP Server](../concepts/vmcp.mdx) for how aggregation
+works and [Configure vMCP servers](../guides-vmcp/configuration.mdx) for more
+vMCP configuration options.
 
 ## Next steps
 
-See the [Client compatibility](../reference/client-compatibility.mdx) reference
-to learn how to connect to remote MCP proxies using different clients.
-
-Learn how to customize MCP tools using
-[filters and overrides](./customize-tools.mdx).
-
-Discover your deployed MCP servers automatically using the
-[Kubernetes source](../guides-registry/configuration.mdx#kubernetes-source)
-feature in the ToolHive Registry Server.
+- [Expose the proxy](./expose-mcp-servers.mdx) with Ingress or Gateway API so
+  clients outside the cluster can connect to it.
+- [Customize MCP tools](./customize-tools.mdx) with filters and overrides.
+- [Discover deployed servers](../guides-registry/configuration.mdx#kubernetes-source)
+  automatically with the Registry Server's Kubernetes source.
 
 ## Related information
 
