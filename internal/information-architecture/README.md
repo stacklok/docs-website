@@ -43,7 +43,9 @@ page and walking the same 12 reader tasks through each tree. Surface-first won
 on structure: task-first left most UI, CLI, and Kubernetes pages parallel
 anyway, needed surface suffixes on about 25 labels, and produced a 47-entry
 "Deploy and operate" group. The full rationale, the options considered, and the
-walkthrough evidence are in [the decision record](./decision.md).
+walkthrough evidence are in [the decision record](./decision.md). A working
+task-first alternative was built and compared live; see the
+[spike write-up](./spike-task-first.md).
 
 ## What changed
 

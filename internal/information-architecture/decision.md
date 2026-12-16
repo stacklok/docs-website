@@ -109,6 +109,48 @@ The deciding factors were structural, not the walkthrough counts:
   deployed service with its own auth, audit, and telemetry configuration, so
   task-first would have kept it as a component section anyway.
 
+### Live A/B test
+
+After the decision, the task-first alternative was built as a working preview
+for the part of the site where it could make a difference: the desktop app and
+CLI pages. Kubernetes, vMCP, and the Registry Server were left alone because
+their task groups would match today's sections. See the
+[spike write-up](./spike-task-first.md).
+
+Comparing the two previews confirmed the decision, for reasons the estimates
+above didn't capture. Readers choose a surface once, so making them choose it
+again inside every task is repetitive. Once they've chosen, the next task on
+their surface is scattered across many task groups, where the surface-first
+sidebar keeps it in one list. For search engines and agents the two versions
+are equivalent, because the pages and URLs are identical.
+
+### Tabbed pages for parallel procedures
+
+A third way to make navigation task-first is to merge each UI/CLI page pair
+into one page with tabs, synced so a reader's choice of surface carries across
+pages. It was rejected:
+
+- **Benefits.** Fewer pages, one URL per task, and synced tabs work well for
+  human readers.
+- **Drawbacks for agents.** In the generated `.md` page versions behind
+  `llms.txt`, the tab names become a bare list and every panel follows with no
+  label or separator. A web-fetch tool sees the same thing in the HTML: the tab
+  names once, then the panels run together, leaving an agent to infer where the
+  UI steps end and the CLI steps begin. Panels with similar content, which
+  parallel procedures always have, are hard to tell apart.
+- **Search.** All panels are in the HTML, so the content is indexed, but one URL
+  then serves two audiences with different steps.
+
+Single-surface pages avoid the problem entirely, so parallel UI and CLI
+procedures stay as separate pages. Tabs remain acceptable for short variants
+within one surface (for example, choosing a secrets backend in Kubernetes),
+where a mix-up is less costly. If tabs are used for longer content, consider a
+build-time change that labels each panel in the generated markdown.
+
+A related finding: the same web-fetch check flattened code blocks onto one line,
+on every page, not just tabbed ones. The generated `.md` versions keep code
+line breaks, so they're the better source for agents.
+
 ## Decision
 
 Keep the five surfaces as the homes for procedures, and change everything
