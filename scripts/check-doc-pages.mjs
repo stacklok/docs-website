@@ -76,19 +76,38 @@ export function urlForPage(file, frontMatter = {}) {
 }
 
 function normalizeUrl(url) {
-  const collapsed = url.replace(/\/+/g, '/');
-  return collapsed.length > 1 ? collapsed.replace(/\/$/, '') : collapsed;
+  // Resolves `.` and `..` segments in relative slugs such as `../moved`.
+  const normalized = path.posix.normalize(url);
+  return normalized.length > 1 ? normalized.replace(/\/$/, '') : normalized;
+}
+
+/** Returns the index just past the group opening at `start`, or -1. */
+function readGroup(source, start) {
+  let depth = 0;
+  for (let i = start; i < source.length; i += 1) {
+    if (source[i] === '\\') i += 1;
+    else if (source[i] === '(') depth += 1;
+    else if (source[i] === ')' && --depth === 0) return i + 1;
+  }
+  return -1;
 }
 
 /** Converts a vercel.json redirect `source` pattern to a RegExp. */
 export function redirectSourceToRegExp(source) {
   let pattern = '';
   for (let i = 0; i < source.length;) {
-    const rest = source.slice(i);
-    const param = rest.match(/^:[A-Za-z0-9_]+(\([^)]*\))?([*+?])?/);
-    if (param) {
-      const [whole, custom, modifier] = param;
-      const body = custom ? custom.slice(1, -1) : '[^/]+';
+    const name = source.slice(i).match(/^:[A-Za-z0-9_]+/);
+    if (name) {
+      let end = i + name[0].length;
+      let body = '[^/]+';
+      if (source[end] === '(') {
+        const groupEnd = readGroup(source, end);
+        if (groupEnd === -1) throw new Error(`Unbalanced group in ${source}`);
+        body = `(?:${source.slice(end + 1, groupEnd - 1)})`;
+        end = groupEnd;
+      }
+      const modifier = /[*+?]/.test(source[end] ?? '') ? source[end] : '';
+      if (modifier) end += 1;
       if (modifier === '*' && pattern.endsWith('/')) {
         // `/prefix/:path*` also matches the bare `/prefix`.
         pattern = `${pattern.slice(0, -1)}(?:/${body}(?:/${body})*)?`;
@@ -96,16 +115,17 @@ export function redirectSourceToRegExp(source) {
       else if (modifier === '+') pattern += `${body}(?:/${body})*`;
       else if (modifier === '?') pattern += `(?:${body})?`;
       else pattern += body;
-      i += whole.length;
+      i = end;
       continue;
     }
-    const group = rest.match(/^\([^)]*\)/);
-    if (group) {
-      pattern += group[0];
-      i += group[0].length;
+    if (source[i] === '(') {
+      const groupEnd = readGroup(source, i);
+      if (groupEnd === -1) throw new Error(`Unbalanced group in ${source}`);
+      pattern += source.slice(i, groupEnd);
+      i = groupEnd;
       continue;
     }
-    pattern += rest[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    pattern += source[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     i += 1;
   }
   return new RegExp(`^${pattern}/?$`);
@@ -219,9 +239,14 @@ function checkRedirects(base, allowRemovals) {
   const before = pageUrls(base);
   const after = pageUrls();
   const vercel = JSON.parse(fs.readFileSync('vercel.json', 'utf8'));
-  const sources = (vercel.redirects ?? []).map((r) =>
-    redirectSourceToRegExp(r.source)
-  );
+  const sources = [];
+  for (const { source } of vercel.redirects ?? []) {
+    try {
+      sources.push(redirectSourceToRegExp(source));
+    } catch (err) {
+      report('warning', `Skipping vercel.json redirect: ${err.message}`);
+    }
+  }
 
   let errors = 0;
   for (const [url, file] of before) {

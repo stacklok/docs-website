@@ -54,6 +54,14 @@ test('urlForPage follows Docusaurus routing conventions', () => {
     urlForPage('docs/a/b/page.mdx', { slug: '/custom/path/' }),
     '/custom/path'
   );
+  assert.equal(
+    urlForPage('docs/a/b/page.mdx', { slug: '../moved' }),
+    '/a/moved'
+  );
+  assert.equal(
+    urlForPage('docs/a/b/page.mdx', { slug: './same' }),
+    '/a/b/same'
+  );
 });
 
 test('redirectSourceToRegExp handles exact and parameterized sources', () => {
@@ -73,6 +81,19 @@ test('redirectSourceToRegExp handles exact and parameterized sources', () => {
   assert.equal(single.test('/guides/a/b'), false);
 
   assert.equal(redirectSourceToRegExp('/a.b').test('/aXb'), false);
+
+  const nested = redirectSourceToRegExp('/:path((?!uk/).*)');
+  assert.equal(nested.test('/docs/page'), true);
+  assert.equal(nested.test('/uk/page'), false);
+
+  const alternation = redirectSourceToRegExp('/:lang(en|fr)/:rest*');
+  assert.equal(alternation.test('/fr/a/b'), true);
+  assert.equal(alternation.test('/de/a'), false);
+
+  const escaped = redirectSourceToRegExp('/:id(\\d+\\))');
+  assert.equal(escaped.test('/12)'), true);
+
+  assert.throws(() => redirectSourceToRegExp('/:path((?!uk/).*'), /Unbalanced/);
 });
 
 test('collectSidebarRefs finds docs, category links, and autogen dirs', () => {
