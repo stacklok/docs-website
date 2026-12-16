@@ -144,12 +144,16 @@ pages. It was rejected:
 - **Search.** All panels are in the HTML, so the content is indexed, but one URL
   then serves two audiences with different steps.
 
-Single-surface pages avoid the problem entirely, so parallel UI and CLI
-procedures stay as separate pages. Tabs remain acceptable for short variants:
-options within one surface (for example, choosing a secrets backend in
-Kubernetes), or a few lines per surface, as in the MCP server guides' UI, CLI,
-and Kubernetes snippets. The risk grows with panel length and similarity. A build-time change that labels each panel in the agent-readable
-output would reduce the risk for every tab set.
+A follow-up change ([#1429](https://github.com/stacklok/docs-website/issues/1429))
+starts each tab panel with its label in the agent-readable output, which removes
+the agent drawback for every tab set. Parallel UI and CLI procedures still stay
+as separate pages, because one URL would serve two audiences and most page pairs
+differ in substance (see
+[Why task-first was rejected](#why-task-first-was-rejected)). Within a page,
+tabs work for any parallel variants, such as choosing a secrets backend in
+Kubernetes or the MCP server guides' UI, CLI, and Kubernetes snippets. Panel
+length and readability for human readers decide when content moves to its own
+page.
 
 A related finding: the same web-fetch check flattened code blocks onto one line,
 on every page, not just tabbed ones. The generated `.md` versions keep code
