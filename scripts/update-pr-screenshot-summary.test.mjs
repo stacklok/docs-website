@@ -94,6 +94,14 @@ test('appends baseline images and replaces the existing summary once', (t) => {
   f.run();
   const body = fs.readFileSync(f.savedBody, 'utf8');
   assert.ok(body.startsWith('Author description\n\n'));
+  assert.match(
+    body,
+    /<details>\n<summary>Show 1 changed snapshot<\/summary>\n\n### /
+  );
+  assert.match(
+    body,
+    /<\/table>\n*<\/details>\n<!-- pr-screenshot-summary:end -->/
+  );
   assert.match(body, /Before/);
   assert.match(body, /After/);
   assert.ok(body.includes(`/raw/${f.head}/tests/visual/`));
