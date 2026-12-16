@@ -45,11 +45,6 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-ui/configure-mcp-servers',
-          {
-            type: 'ref',
-            id: 'toolhive/connect-to-a-remote-server',
-            label: "Connect to a team's server",
-          },
           'toolhive/guides-ui/group-management',
           'toolhive/guides-ui/secrets-management',
           'toolhive/guides-ui/network-isolation',
@@ -104,7 +99,6 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-cli/run-remote-mcp-servers',
-          'toolhive/connect-to-a-remote-server',
           'toolhive/guides-cli/configure-mcp-servers',
           'toolhive/guides-cli/manage-mcp-servers',
           'toolhive/guides-cli/group-management',
@@ -145,16 +139,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-cli/test-mcp-servers',
           'toolhive/guides-cli/build-containers',
           'toolhive/guides-cli/advanced-cicd',
-          {
-            type: 'category',
-            label: 'API server',
-            description: 'How to set up and use the ToolHive API server',
-            link: {
-              type: 'doc',
-              id: 'toolhive/guides-cli/api-server',
-            },
-            items: ['toolhive/reference/api'],
-          },
+          'toolhive/guides-cli/api-server',
         ],
       },
       {
@@ -246,6 +231,8 @@ const mcpSidebar: SidebarsConfig[string] = [
       crdSidebar,
     ],
   },
+
+  'toolhive/connect-to-a-remote-server',
 
   {
     type: 'category',
@@ -364,7 +351,6 @@ const mcpSidebar: SidebarsConfig[string] = [
         items: [
           'toolhive/guides-registry/deploy-helm',
           'toolhive/guides-registry/deploy-manual',
-          'toolhive/guides-registry/deploy-operator',
           'toolhive/guides-registry/migrate-to-helm',
         ],
       },
@@ -480,13 +466,14 @@ const mcpSidebar: SidebarsConfig[string] = [
   {
     type: 'category',
     label: 'Technical reference',
-    link: {
-      type: 'doc',
-      id: 'toolhive/reference/index',
-    },
     collapsible: false,
     collapsed: false,
     items: [
+      {
+        type: 'doc',
+        id: 'toolhive/reference/index',
+        label: 'All references',
+      },
       'toolhive/reference/client-compatibility',
       {
         type: 'doc',
@@ -495,6 +482,11 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       'toolhive/reference/telemetry',
       'toolhive/reference/audit-events',
+      {
+        type: 'doc',
+        id: 'toolhive/reference/api',
+        label: 'ToolHive API',
+      },
     ],
   },
 
@@ -516,7 +508,6 @@ const mcpSidebar: SidebarsConfig[string] = [
     },
     items: ['toolhive/concepts/registry-criteria'],
   },
-  'toolhive/guides-cloud-ui/index',
 ];
 
 const platformSidebar: SidebarsConfig[string] = [
