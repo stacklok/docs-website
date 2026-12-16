@@ -33,7 +33,7 @@ identity provider and those services - for example, GitHub, Google Workspace, or
 Atlassian. If your backend accepts static credentials, or trusts the same (or a
 federated) IdP as your clients, a different backend pattern is a better fit. See
 [Choosing the right backend authentication pattern](./backend-auth.mdx#choosing-the-right-backend-authentication-pattern)
-for the full comparison across all four patterns.
+for the full comparison.
 
 ## How the OAuth flow works
 
@@ -74,6 +74,25 @@ sequenceDiagram
 Behind the scenes, ToolHive stores the upstream tokens in session storage and
 uses them to authenticate MCP server requests to external APIs. The client only
 manages a single ToolHive-issued JWT.
+
+The embedded authorization server serves its OAuth endpoints at the host root,
+so its `issuer` is a bare host with no path; see
+[Keep issuer path-free](../guides-k8s/embedded-auth-server-options.mdx#keep-issuer-path-free).
+
+## Ways to get a ToolHive-issued token
+
+Interactive login is the most common way to get a token from the embedded
+authorization server, but it isn't the only one. Each grant suits a different
+trust relationship:
+
+| Pattern                                                                                                               | Who authenticates                                                                                            | Result                                                                                |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| Interactive login (authorization code)                                                                                | A user signs in through the upstream identity provider, using a client registered through CIMD or DCR        | A token naming the user                                                               |
+| [Confidential DCR](../guides-k8s/embedded-auth-server-options.mdx#allow-confidential-dcr-clients)                     | A client self-registers and gets a `client_secret`                                                           | The client acts as itself; no delegation                                              |
+| [RFC 8693 delegate-client exchange](../guides-vmcp/delegate-agent-identity.mdx)                                       | A pre-provisioned client presents a user's subject token                                                     | A token naming the user, with the agent recorded as the acting party (`act`)          |
+| [SPIFFE client exchange](../guides-vmcp/delegate-agent-identity.mdx#authenticate-workloads-with-spiffe-svids)         | A SPIFFE workload authenticates with its SVID and presents a subject token from ToolHive or a trusted issuer | A token naming the subject, with the workload's SPIFFE ID as the acting party (`act`) |
+| [SPIFFE client credentials](../guides-vmcp/delegate-agent-identity.mdx#get-a-token-with-the-client-credentials-grant) | A SPIFFE workload authenticates with its SVID and asks for a token in its own name                           | A token naming the workload's SPIFFE ID; no delegation                                |
+| [RFC 7523 JWT-bearer grant](../guides-vmcp/accept-workload-assertions.mdx)                                            | No client at all; the assertion itself is the credential                                                     | A token naming the workload; no delegation, no pre-registered client                  |
 
 ## Token storage and forwarding
 
@@ -119,12 +138,9 @@ MCP servers receive the upstream access token in the `Authorization: Bearer`
 header. They don't need to implement custom authentication logic or manage
 secrets.
 
-If the backend MCP server is public and you only want client-side
-authentication, set `disableUpstreamTokenInjection: true` on the embedded auth
-server config. In that mode the JWT is still validated, but the proxy strips the
-client's credential headers (`Authorization`, `Cookie`, and
-`Proxy-Authorization`) instead of swapping them for an upstream token, so the
-backend receives an unauthenticated request.
+On an `MCPServer` or `MCPRemoteProxy` that fronts a public backend, you can keep
+client authentication and forward requests without a credential; see
+[Skip token injection for public backends](../guides-k8s/embedded-auth-server-options.mdx#skip-token-injection-for-public-mcpserver-and-mcpremoteproxy-backends).
 
 ## Delegated identities and the `act` claim
 
@@ -253,20 +269,13 @@ Redis storage, reuse detection depends on the
 
 - **In-process execution:** The authorization server runs within the ToolHive
   proxy with no separate infrastructure or sidecar containers.
-- **Client ID Metadata Document (CIMD):** When enabled, accepts HTTPS URLs as
-  `client_id` values and resolves client metadata on demand. Clients that
-  support CIMD (such as VS Code) use it automatically.
-- **Dynamic Client Registration (DCR):** Supports OAuth 2.0 DCR (RFC 7591) as a
-  fallback for clients that do not support CIMD. MCP clients register
-  automatically with no manual configuration in ToolHive. A client cap and a
-  rate limit on `/oauth/register` bound how many clients can register.
+- **Registration limits:** A client cap and a rate limit on `/oauth/register`
+  bound how many clients can register through DCR.
 - **Authorization request limits:** Each replica accepts at most 10 new
   authorization requests per second, with bursts of up to 20. Requests above the
   limit are redirected back to the client with `error=temporarily_unavailable`,
   and an authorization request whose query string exceeds 8 KiB is rejected with
   `invalid_request`.
-- **Direct upstream redirect:** Redirects clients directly to the upstream
-  provider for authentication (for example, GitHub or Atlassian).
 - **Configurable signing keys:** JWTs are signed with keys you provide,
   supporting key rotation for zero-downtime updates.
 - **Flexible upstream providers:** Supports OIDC providers (with automatic
@@ -286,7 +295,7 @@ backward-compatibility fallback for clients that don't support it.
 
 For the configuration steps, cache settings, and the document validation rules
 the embedded AS enforces, see
-[Enable CIMD for zero-registration clients](../guides-k8s/embedded-auth-server-k8s.mdx#enable-cimd-for-zero-registration-clients).
+[Enable CIMD for zero-registration clients](../guides-k8s/embedded-auth-server-options.mdx#enable-cimd-for-zero-registration-clients).
 
 ### Two-layer architecture
 
@@ -328,61 +337,31 @@ it originally registered with.
 
 For the exact defaults, the `scopesSupported` interaction, and guidance on
 keeping the baseline narrow, see
-[Enable baseline scopes for DCR clients](../guides-k8s/embedded-auth-server-k8s.mdx#enable-baseline-scopes-for-dcr-clients).
+[Enable baseline scopes for DCR clients](../guides-k8s/embedded-auth-server-options.mdx#enable-baseline-scopes-for-dcr-clients).
 
 ## Session storage
 
 By default, session storage is in-memory. Upstream tokens are lost when pods
 restart, requiring users to re-authenticate.
 
-For production deployments, configure Redis Sentinel as the storage backend for
-persistent, highly available session storage. See
-[Configure session storage](../guides-k8s/embedded-auth-server-k8s.mdx#configure-session-storage)
+For production deployments, configure Redis (Sentinel, standalone, or cluster)
+as the storage backend for persistent, highly available session storage. See
+[Configure session storage](../guides-k8s/embedded-auth-server-options.mdx#configure-session-storage)
 for a quick setup, or the full
 [Redis Sentinel session storage](../guides-k8s/redis-session-storage.mdx) guide
 for an end-to-end walkthrough.
-
-## Configuring the embedded auth server with `authServerRef`
-
-On `MCPServer` and `MCPRemoteProxy` resources, use the `authServerRef` field to
-reference an `MCPExternalAuthConfig` resource that defines the embedded auth
-server. `VirtualMCPServer` resources use an inline `authServerConfig` block
-instead.
-
-```yaml
-spec:
-  authServerRef:
-    kind: MCPExternalAuthConfig
-    name: my-embedded-auth-server
-```
-
-The `authServerRef` field uses a `TypedLocalObjectReference`, so you must
-specify both `kind: MCPExternalAuthConfig` and the `name` of the resource.
-
-For setup instructions, see
-[Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx).
-For the combined auth pattern with AWS STS, see
-[Combine embedded auth with AWS STS](../integrations/aws-sts.mdx#combine-embedded-auth-with-aws-sts).
-
-## The issuer must be a bare host
-
-The embedded auth server's OAuth endpoints are always served at the host root,
-regardless of any path in `issuer`. This also affects the default callback URL
-for upstream providers. For the exact endpoints, the failure mode when this is
-misconfigured, and how to set `redirectUri` correctly, see
-[Keep issuer path-free](../guides-k8s/embedded-auth-server-k8s.mdx#step-4-create-the-mcpexternalauthconfig-resource).
 
 ## MCPServer vs. VirtualMCPServer
 
 The embedded auth server is available on both `MCPServer` and `VirtualMCPServer`
 resources, with some differences:
 
-|                        | MCPServer                                                                  | VirtualMCPServer                                                               |
-| ---------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Configuration location | `authServerRef` referencing a separate `MCPExternalAuthConfig` resource    | Inline `authServerConfig` block on the resource                                |
-| Upstream providers     | Single upstream provider                                                   | Multiple upstream providers with sequential authorization chaining             |
-| Token forwarding       | Automatic (single provider, single backend)                                | Explicit `upstreamInject` or `tokenExchange` config maps providers to backends |
-| Combined auth          | `authServerRef` for incoming and `externalAuthConfigRef` for outgoing auth | Separate incoming and outgoing auth configuration                              |
+|                        | MCPServer                                                                                        | VirtualMCPServer                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Configuration location | `authServerRef` (with `kind` and `name`) referencing a separate `MCPExternalAuthConfig` resource | Inline `authServerConfig` block on the resource                                |
+| Upstream providers     | Single upstream provider                                                                         | Multiple upstream providers with sequential authorization chaining             |
+| Token forwarding       | Automatic (single provider, single backend)                                                      | Explicit `upstreamInject` or `tokenExchange` config maps providers to backends |
+| Combined auth          | `authServerRef` for incoming and `externalAuthConfigRef` for outgoing auth                       | Separate incoming and outgoing auth configuration                              |
 
 For single-backend deployments on MCPServer, the embedded auth server
 automatically swaps the token for each request. For vMCP with multiple backends,
@@ -395,10 +374,10 @@ or
 
 - [Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx)
   for step-by-step setup of MCPServer resources in Kubernetes
-- [Configure the vMCP embedded authorization server](../guides-vmcp/embedded-auth-server-vmcp.mdx)
+- [Set up the embedded authorization server for vMCP](../guides-vmcp/embedded-auth-server-vmcp.mdx)
   for multiple upstream providers on a VirtualMCPServer
-- [Deploy Redis Sentinel](../guides-k8s/redis-session-storage.mdx) for
-  production session storage
+- [Customize the embedded authorization server](../guides-k8s/embedded-auth-server-options.mdx)
+  for upstream provider, client registration, and storage options
 
 ## Related information
 

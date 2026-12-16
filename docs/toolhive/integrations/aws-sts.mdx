@@ -443,7 +443,7 @@ To make the proxy accessible to clients outside the cluster, create Gateway and
 HTTPRoute resources. This example uses Kubernetes
 [Gateway API](https://gateway-api.sigs.k8s.io/); if your cluster uses a
 traditional Ingress controller, see
-[Connect clients to MCP servers](../guides-k8s/connect-clients.mdx) for
+[Expose MCP servers in Kubernetes](../guides-k8s/expose-mcp-servers.mdx) for
 alternatives.
 
 ```yaml title="aws-mcp-gateway.yaml"
@@ -494,7 +494,7 @@ kubectl apply -f aws-mcp-gateway.yaml
 ```
 
 For more on exposing MCP servers, see
-[Connect clients to MCP servers](../guides-k8s/connect-clients.mdx). For a
+[Expose MCP servers in Kubernetes](../guides-k8s/expose-mcp-servers.mdx). For a
 worked example using ngrok for development, see
 [Configure secure ingress for MCP servers on Kubernetes](./ingress-ngrok.mdx).
 
@@ -633,34 +633,6 @@ enable Prometheus metrics and OpenTelemetry tracing on the MCPRemoteProxy - see
 [Telemetry and metrics](../guides-k8s/telemetry-and-metrics.mdx) and the
 [OpenTelemetry tutorial](./opentelemetry.mdx) for setup instructions.
 
-## Clean up
-
-Remove the Kubernetes resources:
-
-```bash
-kubectl delete mcpremoteproxy aws-mcp-proxy -n toolhive-system
-kubectl delete mcpexternalauthconfig aws-mcp-sts-auth -n toolhive-system
-kubectl delete gateway aws-mcp-gateway -n toolhive-system
-kubectl delete httproute aws-mcp-route -n toolhive-system
-```
-
-Remove the AWS IAM resources:
-
-```bash
-aws iam delete-role-policy \
-  --role-name DefaultMCPRole --policy-name DefaultMCPPolicy
-aws iam delete-role --role-name DefaultMCPRole
-
-# If you created the optional S3 read-only role
-aws iam delete-role-policy \
-  --role-name S3ReadOnlyMCPRole --policy-name S3ReadOnlyMCPPolicy
-aws iam delete-role --role-name S3ReadOnlyMCPRole
-
-aws iam delete-open-id-connect-provider \
-  --open-id-connect-provider-arn \
-  arn:aws:iam::<YOUR_AWS_ACCOUNT_ID>:oidc-provider/<YOUR_OIDC_ISSUER>
-```
-
 ## Combine embedded auth with AWS STS
 
 If you want ToolHive to handle the full OAuth flow for incoming client
@@ -672,13 +644,17 @@ server and `externalAuthConfigRef` for the AWS STS configuration.
 
 This pattern is useful when your MCP clients don't have their own OIDC tokens.
 The embedded auth server redirects users to an upstream identity provider (such
-as Okta or Google), issues its own JWTs, and ToolHive then exchanges those JWTs
-for temporary AWS credentials via STS.
+as Okta), issues its own JWTs to clients, and stores the upstream tokens. On
+each request, the proxy swaps the client's JWT for the stored upstream access
+token, and ToolHive presents that upstream token to STS. The IAM OIDC identity
+provider from [Step 1](#step-1-register-your-identity-provider-with-aws-iam)
+must therefore trust the upstream identity provider, and the upstream access
+token must be a JWT whose `aud` claim matches the trust policy.
 
-First, create an `MCPExternalAuthConfig` for the embedded auth server following
-the steps in
-[Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx)
-(steps 1 through 4). Then deploy the `MCPRemoteProxy` with both references:
+First, create the Secrets and the `MCPExternalAuthConfig` for the embedded auth
+server following steps 1 and 2 in
+[Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx).
+Then deploy the `MCPRemoteProxy` with both references:
 
 ```yaml title="aws-mcp-remote-proxy-combined.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -716,25 +692,44 @@ In this configuration:
 - `authServerRef` points to the `MCPExternalAuthConfig` with
   `type: embeddedAuthServer`, which handles the OAuth flow for incoming clients.
 - `externalAuthConfigRef` points to the `MCPExternalAuthConfig` with
-  `type: awsSts`, which exchanges OIDC tokens for AWS credentials on outgoing
-  requests.
+  `type: awsSts`, which exchanges the upstream access token for AWS credentials
+  on outgoing requests.
 - `oidcConfigRef` validates JWTs issued by the embedded auth server. Create an
   MCPOIDCConfig whose `issuer` matches the embedded auth server's
   `MCPExternalAuthConfig`.
 
-:::info[authServerRef vs. externalAuthConfigRef]
+## Clean up
 
-The `authServerRef` field separates embedded auth from outgoing auth concerns.
-For more details, see
-[Configuring the embedded auth server with authServerRef](../concepts/embedded-auth-server.mdx#configuring-the-embedded-auth-server-with-authserverref).
+Remove the Kubernetes resources:
 
-:::
+```bash
+kubectl delete mcpremoteproxy aws-mcp-proxy -n toolhive-system
+kubectl delete mcpexternalauthconfig aws-mcp-sts-auth -n toolhive-system
+kubectl delete gateway aws-mcp-gateway -n toolhive-system
+kubectl delete httproute aws-mcp-route -n toolhive-system
+```
+
+Remove the AWS IAM resources:
+
+```bash
+aws iam delete-role-policy \
+  --role-name DefaultMCPRole --policy-name DefaultMCPPolicy
+aws iam delete-role --role-name DefaultMCPRole
+
+# If you created the optional S3 read-only role
+aws iam delete-role-policy \
+  --role-name S3ReadOnlyMCPRole --policy-name S3ReadOnlyMCPPolicy
+aws iam delete-role --role-name S3ReadOnlyMCPRole
+
+aws iam delete-open-id-connect-provider \
+  --open-id-connect-provider-arn \
+  arn:aws:iam::<YOUR_AWS_ACCOUNT_ID>:oidc-provider/<YOUR_OIDC_ISSUER>
+```
 
 ## Next steps
 
 - Learn about the concepts behind
-  [backend authentication](../concepts/backend-auth.mdx) and
-  [token exchange](../guides-cli/token-exchange.mdx).
+  [backend authentication and token exchange](../concepts/backend-auth.mdx).
 - Explore the
   [authentication and authorization framework](../concepts/auth-framework.mdx)
   for securing client-to-MCP-server connections.

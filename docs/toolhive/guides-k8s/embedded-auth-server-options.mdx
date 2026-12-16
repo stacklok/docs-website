@@ -1,0 +1,1180 @@
+---
+title: Customize the embedded authorization server
+sidebar_label: Authorization server options
+description:
+  Configure the embedded authorization server's issuer, upstream providers,
+  client registration, session storage, and TLS on MCPServer or vMCP.
+---
+
+This page collects the optional settings for the
+[embedded authorization server](../concepts/embedded-auth-server.mdx). Start
+with the setup guide for your resource, then use the sections below to adapt the
+issuer, the upstream identity providers, MCP client registration, storage, and
+TLS:
+
+- [Set up the embedded authorization server in Kubernetes](./embedded-auth-server-k8s.mdx)
+  for `MCPServer` and `MCPRemoteProxy`
+- [Set up the embedded authorization server for vMCP](../guides-vmcp/embedded-auth-server-vmcp.mdx)
+  for `VirtualMCPServer`
+
+## Where the configuration goes
+
+Both resources use the same embedded authorization server configuration. Only
+its location differs:
+
+| Resource                        | Embedded authorization server block                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------- |
+| `MCPServer` or `MCPRemoteProxy` | `spec.embeddedAuthServer` in the `MCPExternalAuthConfig` that `authServerRef` references |
+| `VirtualMCPServer`              | `spec.authServerConfig` on the `VirtualMCPServer`                                        |
+
+The YAML fragments on this page start inside that block. For example, this
+fragment enables CIMD:
+
+```yaml title="Embedded authorization server block"
+cimd:
+  enabled: true
+```
+
+On an `MCPExternalAuthConfig`, nest it under `spec.embeddedAuthServer`:
+
+```yaml title="MCPExternalAuthConfig"
+spec:
+  type: embeddedAuthServer
+  embeddedAuthServer:
+    # highlight-start
+    cimd:
+      enabled: true
+    # highlight-end
+```
+
+On a `VirtualMCPServer`, nest it under `spec.authServerConfig`:
+
+```yaml title="VirtualMCPServer"
+spec:
+  authServerConfig:
+    # highlight-start
+    cimd:
+      enabled: true
+    # highlight-end
+```
+
+Fragments for a single upstream provider start at the provider's `oidcConfig` or
+`oauth2Config`, inside an `upstreamProviders` entry. Secrets and ConfigMaps that
+the configuration references must be in the same namespace as the resource. For
+the complete field list, see the
+[MCPExternalAuthConfig reference](../reference/crds/mcpexternalauthconfig.mdx).
+
+## Set the issuer and authorization endpoint
+
+The `issuer` identifies the authorization server in the `iss` claim of the
+tokens it issues and in its OAuth discovery document. The `MCPOIDCConfig` that
+validates those tokens must use the same `issuer` value.
+
+### Keep issuer path-free
+
+Set `issuer` to a bare host, with no path (for example,
+`https://mcp.example.com`, not `https://mcp.example.com/mcp`). The embedded
+authorization server's OAuth endpoints (`/oauth/register`, `/oauth/authorize`,
+`/oauth/token`, `/oauth/callback`) are always served at the host root,
+regardless of any path in `issuer`. Adding a path makes discovery advertise
+endpoints that nothing serves, and every authentication attempt fails with a
+generic "authorization header required" error.
+
+### Use an HTTP issuer inside the cluster
+
+The issuer URL must use the `https://` scheme, except for `localhost`, which can
+use `http://` for local development. When traffic between the embedded
+authorization server and other pods stays on a trusted network, such as an
+in-cluster service mesh, set `insecureAllowHTTP: true` to allow an `http://`
+issuer on another host:
+
+```yaml title="Embedded authorization server block: in-cluster HTTP issuer"
+issuer: http://auth.toolhive-system.svc.cluster.local:8080
+insecureAllowHTTP: true
+```
+
+Never set this for an issuer that's reachable from outside the cluster. A
+VirtualMCPServer with an `http://` issuer and no `insecureAllowHTTP` reports
+`AuthServerConfigValidated=False`. On an `MCPServer` or `MCPRemoteProxy`, the
+same misconfiguration stops the proxy pod at startup instead.
+
+ToolHive rejects `insecureAllowHTTP: true` at admission when the configuration
+also issues client secrets in cleartext: confidential client registration,
+delegate clients, or a SPIFFE association that grants `client_credentials` to
+JWT-SVID clients.
+
+### Serve the authorization endpoint from another host
+
+When the browser-facing authorization endpoint needs a different host than the
+issuer, for example behind an ingress that serves the login flow on a public
+hostname, set `authorizationEndpointBaseUrl`. The discovery document then
+advertises `{authorizationEndpointBaseUrl}/oauth/authorize`, and every other
+endpoint stays derived from `issuer`:
+
+```yaml title="Embedded authorization server block: separate authorize host"
+issuer: https://auth.internal.example.com
+authorizationEndpointBaseUrl: https://auth.example.com
+```
+
+Each upstream provider's callback URL must use this browser-facing host. See
+[Match the callback host to the authorization endpoint](#match-the-callback-host-to-the-authorization-endpoint).
+
+## Configure upstream providers
+
+The setup guides use a pre-registered OIDC client. Use the options in this
+section to adapt the upstream connection:
+
+- Use `oauth2Config` instead of `oidcConfig` when the upstream provider doesn't
+  support OIDC discovery.
+- Within `oidcConfig` or `oauth2Config`, set either pre-provisioned client
+  credentials or `dcrConfig`, not both.
+- Add identity mapping, authorization parameters, and an explicit callback URL
+  as the upstream provider requires.
+
+`MCPServer` and `MCPRemoteProxy` support one upstream provider. A
+`VirtualMCPServer` supports several, chained in order; see
+[Set up the embedded authorization server for vMCP](../guides-vmcp/embedded-auth-server-vmcp.mdx).
+
+### Using an OAuth 2.0 upstream provider
+
+If your upstream identity provider doesn't support OIDC discovery, configure it
+as an OAuth 2.0 provider with explicit endpoints. This is useful for providers
+like GitHub that use OAuth 2.0 but don't implement the full OIDC specification.
+If the provider supports RFC 7591 instead of pre-provisioned client credentials,
+see
+[Use dynamic client registration with an upstream provider](#use-dynamic-client-registration-with-an-upstream-provider).
+
+```yaml title="Embedded authorization server block: GitHub upstream"
+upstreamProviders:
+  - name: github
+    type: oauth2
+    oauth2Config:
+      authorizationEndpoint: 'https://github.com/login/oauth/authorize'
+      tokenEndpoint: 'https://github.com/login/oauth/access_token'
+      userInfo:
+        endpointUrl: 'https://api.github.com/user'
+        httpMethod: GET
+        additionalHeaders:
+          Accept: 'application/vnd.github+json'
+        fieldMapping:
+          subjectFields:
+            - id
+            - login
+          nameFields:
+            - name
+            - login
+          emailFields:
+            - email
+      clientId: '<YOUR_GITHUB_CLIENT_ID>'
+      clientSecretRef:
+        name: github-client-secret
+        key: client-secret
+      redirectUri: 'https://mcp.example.com/oauth/callback'
+      scopes:
+        - user:email
+        - read:user
+```
+
+OAuth 2.0 providers need explicit endpoints, unlike OIDC providers, which
+discover them from the issuer URL. The `userInfo` section is optional. When
+present, the embedded authorization server fetches user identity claims from the
+configured endpoint, and `fieldMapping` maps provider-specific response fields
+to standard identity fields (for example, GitHub returns `login` instead of the
+standard `name` field).
+
+When you omit both `userInfo` and `identityFromToken`, the embedded
+authorization server runs in synthesis mode for this upstream: it derives a
+non-personally-identifying subject (with a `tk-` prefix) from the access token
+and leaves `name` and `email` empty. Use this configuration for OAuth 2.0
+servers that don't expose a userinfo endpoint or return identity in the token
+response, such as MCP authorization servers that comply with the
+[MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
+For OAuth 2.0 servers that return identity in the token response itself, see
+[Extract identity from the token response](#extract-identity-from-the-token-response).
+
+#### Select the token endpoint auth method
+
+Pre-registered OAuth 2.0 upstream clients send credentials to the token endpoint
+in the request POST body (`client_secret_post`) by default, whether or not a
+client secret is configured. Public clients without a secret use the `none`
+method.
+
+Set `tokenEndpointAuthMethod: client_secret_basic` on `oauth2Config` for
+providers that require credentials in the HTTP `Authorization` header instead of
+the request body:
+
+```yaml title="Upstream oauth2Config: token endpoint auth method"
+oauth2Config:
+  authorizationEndpoint: 'https://example.com/oauth/authorize'
+  tokenEndpoint: 'https://example.com/oauth/token'
+  clientId: '<CLIENT_ID>'
+  clientSecretRef:
+    name: example-client-secret
+    key: client-secret
+  # highlight-next-line
+  tokenEndpointAuthMethod: client_secret_basic
+```
+
+Allowed values are `none`, `client_secret_basic`, and `client_secret_post`.
+
+With [`dcrConfig`](#use-dynamic-client-registration-with-an-upstream-provider),
+ToolHive picks a method from the upstream's advertised
+`token_endpoint_auth_methods_supported`, preferring `client_secret_basic`, then
+`client_secret_post`, then `none`, and registers with it. Some upstreams
+advertise `client_secret_basic` but read client credentials only from the
+request body, so every code exchange fails with an error such as
+`invalid_client: Missing client_id`. For these upstreams, set
+`tokenEndpointAuthMethod` alongside `dcrConfig` to choose the method ToolHive
+registers with:
+
+```yaml title="Upstream oauth2Config: DCR with a chosen auth method"
+oauth2Config:
+  authorizationEndpoint: 'https://mcp.example.com/authorize'
+  tokenEndpoint: 'https://mcp.example.com/token'
+  # highlight-next-line
+  tokenEndpointAuthMethod: client_secret_post
+  dcrConfig:
+    discoveryUrl: 'https://mcp.example.com/.well-known/oauth-authorization-server'
+```
+
+ToolHive refuses to start when the upstream's discovery metadata lists supported
+methods that don't include the configured one, when you set `none` and the
+upstream doesn't advertise S256 PKCE, or when the registration response names a
+different method. If ToolHive cached a registration made with a different
+method, it replaces that registration with a new one at the next start, so you
+don't need to change `rotationKey`.
+
+An OIDC upstream (`oidcConfig`) with `dcrConfig` picks its method the same way
+and uses the method it registered with for code exchange and token refresh.
+`tokenEndpointAuthMethod` is available only on `oauth2Config`.
+
+### Trust a private CA for the upstream provider
+
+If the upstream identity provider serves its endpoints with a certificate signed
+by an internal CA (for example, an in-cluster Keycloak or a corporate ADFS
+behind private PKI), the embedded authorization server can't complete discovery,
+token, userinfo, or DCR requests to it until it trusts that CA. Set
+`caBundleRef` on the upstream's `oidcConfig` or `oauth2Config` to point at a
+ConfigMap containing the PEM-encoded CA bundle. The operator mounts it read-only
+into the pod, and the authorization server adds it to the system trust roots for
+connections to this upstream only. The bundle augments the system roots; public
+roots stay trusted.
+
+Create a ConfigMap with the CA certificate in the same namespace as the
+resource:
+
+```bash
+kubectl create configmap upstream-private-ca \
+  --from-file=ca.crt=/path/to/upstream-ca.crt \
+  -n toolhive-system
+```
+
+Then reference it from the upstream provider:
+
+```yaml title="Embedded authorization server block: OIDC upstream with a private CA"
+upstreamProviders:
+  - name: corporate-idp
+    type: oidc
+    oidcConfig:
+      issuerUrl: 'https://idp.internal.example.com'
+      clientId: 'toolhive-client'
+      # highlight-start
+      caBundleRef:
+        configMapRef:
+          name: upstream-private-ca
+          key: ca.crt
+      # highlight-end
+```
+
+Use the same pattern under `oauth2Config` when the upstream is a pure OAuth 2.0
+provider. Set `key` to the ConfigMap key holding the bundle, commonly `ca.crt`.
+The operator watches the ConfigMap and rolls the pod when the bundle changes or
+the reference is removed, so rotating the CA doesn't require a manual restart.
+When the bundle content is invalid PEM, the operator sets a terminal condition
+on the `MCPServer`, `MCPRemoteProxy`, or `VirtualMCPServer` that uses the
+configuration instead of retrying reconciliation.
+
+`caBundleRef` on the upstream provider is independent of `caBundleRef` on the
+`MCPOIDCConfig` that validates incoming JWTs (see
+[Use a custom CA certificate for the OIDC issuer](./auth-k8s.mdx#use-a-custom-ca-certificate-for-the-oidc-issuer)).
+The two references configure trust for different network hops.
+
+### Use dynamic client registration with an upstream provider
+
+Some providers register clients dynamically instead of requiring you to create
+an application in a provider dashboard. Add `dcrConfig` to an `oidcConfig` or
+`oauth2Config` upstream to have the embedded authorization server register
+itself at runtime using RFC 7591.
+
+In this flow, ToolHive registers with the upstream provider as an OAuth client.
+This is separate from MCP clients registering with ToolHive's embedded
+authorization server in
+[Configure MCP client registration](#configure-mcp-client-registration).
+
+#### DCR with an OIDC upstream
+
+For an OIDC upstream, an empty `dcrConfig: {}` is enough: the embedded
+authorization server derives the discovery URL from
+`issuerUrl + /.well-known/openid-configuration` and reads the registration
+endpoint from the document.
+
+```yaml title="Embedded authorization server block: OIDC upstream with DCR"
+issuer: 'https://toolhive.example.com'
+upstreamProviders:
+  - name: keycloak
+    type: oidc
+    oidcConfig:
+      issuerUrl: 'https://keycloak.example.com/realms/main'
+      # highlight-next-line
+      dcrConfig: {}
+```
+
+Set `dcrConfig.discoveryUrl` explicitly when the upstream publishes discovery at
+a non-standard path. Set `dcrConfig.registrationEndpoint` to register at a
+different endpoint than the one the discovery document names. ToolHive still
+reads the authorization and token endpoints from the `issuerUrl` discovery
+document.
+
+Don't set `clientId` or `clientSecretRef` when you set `dcrConfig`. ToolHive
+obtains the client ID and client secret from the DCR response.
+
+ToolHive registers as `ToolHive MCP Client` by default, and the upstream shows
+that name to users on its authorization screen. To show a name your users
+recognize, set `dcrConfig.clientName`:
+
+```yaml title="Upstream dcrConfig: client name"
+dcrConfig:
+  clientName: Acme Engineering MCP Gateway
+```
+
+The name can be up to 256 characters, without leading or trailing whitespace or
+control characters. Changing it doesn't rename a client that's already
+registered. The new name applies the next time ToolHive registers a fresh
+client, for example after you change
+[`rotationKey`](#re-register-a-dropped-upstream-client).
+
+#### DCR with an OAuth 2.0 upstream
+
+For an OAuth 2.0 upstream, use an RFC 8414 discovery document. ToolHive reads
+the `registration_endpoint` and other provider metadata from `discoveryUrl`:
+
+```yaml title="Embedded authorization server block: OAuth 2.0 upstream with DCR"
+issuer: 'https://toolhive.example.com'
+upstreamProviders:
+  - name: remote-mcp
+    type: oauth2
+    oauth2Config:
+      authorizationEndpoint: 'https://mcp.example.com/authorize'
+      tokenEndpoint: 'https://mcp.example.com/token'
+      redirectUri: 'https://toolhive.example.com/oauth/callback'
+      # highlight-start
+      dcrConfig:
+        discoveryUrl: 'https://mcp.example.com/.well-known/oauth-authorization-server'
+      # highlight-end
+```
+
+Set `authorizationEndpoint` and `tokenEndpoint` even when the discovery document
+advertises them. The CRD requires both fields on `oauth2Config`.
+
+For a complete deployment that uses `discoveryUrl` with Notion, see the
+[Notion MCP server guide](../guides-mcp/notion-remote.mdx).
+
+If the provider gives you a registration URL directly, use
+`registrationEndpoint` instead of `discoveryUrl`:
+
+```yaml title="Upstream oauth2Config: direct DCR endpoint"
+oauth2Config:
+  authorizationEndpoint: 'https://mcp.example.com/authorize'
+  tokenEndpoint: 'https://mcp.example.com/token'
+  scopes:
+    - mcp:read
+  # highlight-start
+  dcrConfig:
+    registrationEndpoint: 'https://mcp.example.com/register'
+  # highlight-end
+```
+
+Set at most one of `discoveryUrl` or `registrationEndpoint`. A direct
+registration endpoint bypasses discovery, so specify the authorization and token
+endpoints and the scopes that ToolHive should request.
+
+#### Authorize registration with an initial access token
+
+If the upstream provider requires an initial access token, store it in a Secret:
+
+```bash
+kubectl create secret generic dcr-initial-access-token \
+  --namespace toolhive-system \
+  --from-literal=token='<YOUR_DCR_INITIAL_ACCESS_TOKEN>'
+```
+
+Then add `initialAccessTokenRef` to the upstream provider's `dcrConfig`.
+ToolHive sends the Secret value as a bearer token when it calls the registration
+endpoint:
+
+```yaml title="Upstream dcrConfig: initial access token"
+dcrConfig:
+  registrationEndpoint: 'https://mcp.example.com/register'
+  initialAccessTokenRef:
+    name: dcr-initial-access-token
+    key: token
+```
+
+#### Re-register a dropped upstream client
+
+ToolHive caches the client it registers and reuses it across restarts. Each time
+the pod starts, ToolHive checks the cached client at the upstream. If the
+upstream rejects it, ToolHive registers a new client and replaces the cached one
+automatically. To repeat this check while the pod runs, set
+`registrationProbeInterval` (see
+[Re-check the registration while running](#re-check-the-registration-while-running)).
+
+Choose how ToolHive runs that check with `registrationProbe` in `dcrConfig`:
+
+| Value                     | How ToolHive checks the cached client                                                                                                                                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tokenEndpoint` (default) | Redeems a random authorization code at the token endpoint and treats an `invalid_client` answer as a dropped registration. This works only for upstreams that authenticate the client before they validate the code, and it skips `private_key_jwt` clients.                                                         |
+| `authorizationEndpoint`   | Sends an authorization request for the cached client without following redirects. A direct `400`, `401`, or `403` response with a JSON error of `invalid_client`, `unauthorized_client`, or `invalid_request` counts as a dropped registration. An HTML error page or a bare gateway status keeps the cached client. |
+| `none`                    | Skips the check. Use this for upstreams that shouldn't receive probe traffic. The only way to replace the registration is to change `rotationKey`.                                                                                                                                                                   |
+
+Use `authorizationEndpoint` for upstreams whose token endpoint answers
+`invalid_grant` for any client ID, live or dropped. The probe sends no client
+credentials, so it also covers `private_key_jwt` clients. The upstream sees one
+abandoned authorization request each time the pod starts, and on each periodic
+check if you set `registrationProbeInterval`.
+
+```yaml title="Upstream dcrConfig: probe the authorization endpoint"
+dcrConfig:
+  discoveryUrl: 'https://mcp.example.com/.well-known/oauth-authorization-server'
+  # highlight-next-line
+  registrationProbe: authorizationEndpoint
+```
+
+If the probe wrongly reports a live client as dropped, ToolHive registers a new
+client at every start, and startup fails when that registration also fails. If
+you see repeated registrations, switch back to `tokenEndpoint` or set `none`.
+
+When the configured probe can't tell that a registration was dropped, the stale
+client ID is only rejected when a user signs in through the browser. To force a
+fresh registration, set or change `rotationKey` in `dcrConfig`:
+
+```yaml title="Upstream dcrConfig: rotate the DCR client"
+dcrConfig:
+  discoveryUrl: 'https://mcp.example.com/.well-known/oauth-authorization-server'
+  # highlight-next-line
+  rotationKey: '2026-10-19'
+```
+
+The value is a label of 1 to 64 letters, digits, dots, underscores, or hyphens.
+ToolHive uses it only to identify the cached registration and never sends it to
+the upstream. When the value changes, the pod registers a new client at its next
+start. Upstream refresh tokens issued to the previous client stop working, so
+affected users must sign in again.
+
+#### Re-check the registration while running
+
+By default, a registration that the upstream drops while the pod runs stays in
+use until the pod restarts. To detect and replace it without a restart, set
+`registrationProbeInterval` in `dcrConfig` to a duration of at least `1m`. An
+interval between `5m` and `15m` suits most upstreams:
+
+```yaml title="Upstream dcrConfig: re-check the DCR client every 10 minutes"
+dcrConfig:
+  discoveryUrl: 'https://mcp.example.com/.well-known/oauth-authorization-server'
+  # highlight-next-line
+  registrationProbeInterval: 10m
+```
+
+On each check, ToolHive re-reads the cached registration and checks it with the
+configured `registrationProbe`. It replaces a rejected registration and
+registers a new client if the cached one is missing. When the resulting client
+differs from the one in use, including when another replica already replaced it,
+the pod switches to the new client without restarting.
+
+Every replica runs its own checks. Each check sends at most one probe request to
+the upstream (none when `registrationProbe` is `none`), plus a registration
+request when the probe rejects the client. With the `tokenEndpoint` probe, each
+check appears in the upstream's logs as a failed code redemption.
+
+A re-registration presents the initial access token the pod read at start. If
+your upstream issues single-use initial access tokens, restart the pod to
+recover from a dropped registration.
+
+### Omit scopes on token refresh
+
+By default, the embedded authorization server sends the configured `scopes` when
+it refreshes an upstream token, because some providers narrow the refreshed
+token when the `scope` parameter is missing. Providers such as Salesforce reject
+refresh requests that include `scope`
+(`invalid_request - scope parameter not supported`). For these providers, set
+`omitScopeOnRefresh: true` on the upstream's `oidcConfig` or `oauth2Config`:
+
+```yaml title="Upstream oauth2Config: omit scope on refresh"
+oauth2Config:
+  authorizationEndpoint: 'https://login.salesforce.com/services/oauth2/authorize'
+  tokenEndpoint: 'https://login.salesforce.com/services/oauth2/token'
+  scopes:
+    - api
+    - refresh_token
+  # highlight-next-line
+  omitScopeOnRefresh: true
+```
+
+ToolHive still sends the scopes on the authorization request, so the provider
+grants them at sign-in and the refreshed token keeps the originally granted
+scopes.
+
+### Read tokens from non-standard response paths
+
+Some OAuth 2.0 providers nest tokens instead of returning them at the top level
+of the token response. For example, GovSlack returns the access token at
+`authed_user.access_token`. Add a `tokenResponseMapping` block to the
+`oauth2Config` with dot-notation paths. `accessTokenPath` is required, and
+`scopePath`, `refreshTokenPath`, and `expiresInPath` are optional:
+
+```yaml title="Upstream oauth2Config: nested token response"
+oauth2Config:
+  # highlight-start
+  tokenResponseMapping:
+    accessTokenPath: authed_user.access_token
+    scopePath: authed_user.scope
+  # highlight-end
+```
+
+### Extract identity from the token response
+
+Some providers don't expose a userinfo endpoint but return user identity in the
+OAuth 2.0 token response itself. For these providers, set `identityFromToken` on
+the upstream provider's `oauth2Config` instead of `userInfo`. The embedded
+authorization server then skips the userinfo HTTP call and extracts identity
+from the token response body using
+[gjson dot-notation paths](https://github.com/tidwall/gjson#path-syntax):
+`username` extracts a top-level field, `authed_user.id` extracts a nested field,
+and the pipe operator chains modifiers like `@upstreamjwt`.
+
+For example, Slack's `oauth.v2.access` response includes the authenticated user
+ID at `authed_user.id`:
+
+```yaml title="Upstream oauth2Config: Slack identity mapping"
+oauth2Config:
+  # highlight-start
+  identityFromToken:
+    subjectPath: authed_user.id
+  # highlight-end
+```
+
+Snowflake returns the authenticated login name as a top-level `username` field
+in every authorization-code grant response, and doesn't expose a userinfo
+endpoint:
+
+```yaml title="Upstream oauth2Config: Snowflake identity mapping"
+oauth2Config:
+  # highlight-start
+  identityFromToken:
+    subjectPath: username
+    namePath: username
+  # highlight-end
+```
+
+For providers whose token response embeds identity inside a JWT-shaped access
+token, the `@upstreamjwt` modifier decodes the JWT payload so subsequent path
+segments can drill into it:
+
+```yaml title="Upstream oauth2Config: JWT-embedded identity mapping"
+oauth2Config:
+  # highlight-start
+  identityFromToken:
+    subjectPath: 'access_token|@upstreamjwt|sub'
+  # highlight-end
+```
+
+`subjectPath` is required; `namePath` and `emailPath` are optional. Omit
+`namePath` and `emailPath` rather than setting them to empty strings.
+
+If you set both `identityFromToken` and `userInfo`, `identityFromToken` takes
+precedence and the userinfo HTTP call is skipped. If `identityFromToken` is set
+and extraction fails (path missing or unexpected type), authentication fails for
+that login attempt, with no fallback to `userInfo`.
+
+:::warning[Trust model]
+
+Claims read from the token response are trusted via TLS only and are not
+cryptographically verified. The `@upstreamjwt` modifier decodes the JWT payload
+without verifying its signature. Prefer OIDC ID tokens when you need
+cryptographically verifiable claims.
+
+:::
+
+### Use a stable subject for OIDC upstreams
+
+By default, the embedded authorization server keys users on the upstream ID
+token's `sub` claim. Some identity providers issue a different `sub` per
+application, so the same user appears as a different principal across apps, and
+the stable identifier lives in another claim (Microsoft Entra ID uses `oid`, and
+some Okta custom authorization servers expose a custom `uid` claim). Set
+`subjectClaim` on an upstream's `oidcConfig` to key users on the stable claim:
+
+```yaml title="Embedded authorization server block: stable subject claim"
+upstreamProviders:
+  - name: entra
+    type: oidc
+    oidcConfig:
+      issuerUrl: 'https://login.microsoftonline.com/<TENANT_ID>/v2.0'
+      clientId: '<CLIENT_ID>'
+      # ...
+      # highlight-next-line
+      subjectClaim: oid
+```
+
+The value must be a single top-level claim name (letters, digits, and
+underscores, starting with a letter or underscore). Changing it on a live
+deployment re-keys existing users, so treat it as immutable once users exist.
+The walkthrough in
+[Connect vMCP to Microsoft Entra ID](../integrations/vmcp-entra-id.mdx) includes
+this setting.
+
+### Upstream-specific authorization parameters
+
+Some identity providers require custom query parameters on the authorization URL
+that aren't part of the standard OAuth 2.0 or OIDC specifications. The most
+common case is Google, which issues refresh tokens only when the authorization
+request includes `access_type=offline`, its alternative to the `offline_access`
+scope.
+
+To pass these parameters, set `additionalAuthorizationParams` on the upstream's
+`oidcConfig` or `oauth2Config`:
+
+```yaml title="Embedded authorization server block: Google OIDC provider"
+upstreamProviders:
+  - name: google
+    type: oidc
+    oidcConfig:
+      issuerUrl: 'https://accounts.google.com'
+      clientId: '<YOUR_GOOGLE_CLIENT_ID>'
+      clientSecretRef:
+        name: google-client-secret
+        key: client-secret
+      scopes:
+        - openid
+        - email
+        - profile
+      additionalAuthorizationParams:
+        access_type: 'offline'
+```
+
+**Scope interaction:** When an OIDC upstream doesn't specify `scopes`
+explicitly, ToolHive sends the default `["openid", "offline_access"]`. If you
+use `access_type=offline` with a provider that doesn't understand
+`offline_access` (such as Google), set `scopes` explicitly so the two mechanisms
+don't conflict.
+
+**First consent only:** Google only issues a refresh token on the user's first
+consent. If users previously authorized the app without `access_type=offline`,
+they won't receive a refresh token until their current access token expires and
+they sign in again. To force re-consent immediately (for example, after losing
+refresh-token state), add `prompt: 'consent'` alongside
+`access_type: 'offline'`. Google then shows the consent screen on every login
+and re-issues a refresh token each time.
+
+### Upstream-specific token-request parameters
+
+Some upstream authorization servers enforce
+[RFC 8707 resource indicators](https://datatracker.ietf.org/doc/html/rfc8707) on
+token requests as well as authorization requests: they reject the code exchange
+and refresh with `invalid_target` unless the `resource` parameter is also
+present in the token endpoint's POST form body. `additionalAuthorizationParams`
+only reaches the authorize URL, so against such a provider the embedded
+authorization server passes authorization and then fails at the code exchange.
+
+Set `additionalTokenParams` on the same `oidcConfig` or `oauth2Config` to add
+form-body parameters to every token request (both the authorization code
+exchange and refresh):
+
+```yaml title="Embedded authorization server block: token-request resource indicator"
+upstreamProviders:
+  - name: mcp-authz
+    type: oauth2
+    oauth2Config:
+      authorizationEndpoint: 'https://as.example.com/oauth/authorize'
+      tokenEndpoint: 'https://as.example.com/oauth/token'
+      clientId: '<YOUR_CLIENT_ID>'
+      clientSecretRef:
+        name: mcp-authz-client-secret
+        key: client-secret
+      scopes:
+        - openid
+      additionalAuthorizationParams:
+        resource: 'https://api.example.com'
+      additionalTokenParams:
+        resource: 'https://api.example.com'
+```
+
+The following framework-managed parameters are reserved and rejected at
+admission: `grant_type`, `code`, `redirect_uri`, `client_id`, `client_secret`,
+`code_verifier`, `refresh_token`, `scope`, `client_assertion`, and
+`client_assertion_type`. A `resource` entry is also validated as an absolute URI
+with no fragment component, so a malformed value fails at admission rather than
+at first login. The map is capped at 16 entries.
+
+### Default callback URL for upstream providers
+
+When you omit `redirectUri` from an upstream provider's `oidcConfig` or
+`oauth2Config`, the operator defaults it to `{resourceUrl}/oauth/callback`.
+`resourceUrl` is the `oidcConfigRef.resourceUrl` on the `MCPServer` or
+`MCPRemoteProxy`, or `incomingAuth.oidcConfigRef.resourceUrl` on the
+`VirtualMCPServer`. It's typically the external URL that MCP clients use to
+reach the server.
+
+Register the resulting callback URL with your upstream OAuth 2.0 or OIDC
+provider before the flow can complete. Use the same URL on both sides: the value
+computed here, and the authorized redirect URI in your provider's application
+settings.
+
+For example, given this `oidcConfigRef` on an `MCPServer`:
+
+```yaml title="MCPServer: oidcConfigRef"
+spec:
+  oidcConfigRef:
+    name: embedded-auth-oidc
+    audience: 'https://mcp.example.com'
+    resourceUrl: 'https://mcp.example.com'
+```
+
+Omitting `redirectUri` on the upstream provider resolves the callback to
+`https://mcp.example.com/oauth/callback`.
+
+If you don't set `resourceUrl`, the operator falls back to the workload's
+in-cluster Service URL, so the default callback points at a host that browsers
+can't reach. Set `resourceUrl` to the external URL, or set `redirectUri`
+explicitly.
+
+:::warning[Set `redirectUri` explicitly when `resourceUrl` has a path]
+
+The default only works when `resourceUrl` is a bare host. When `resourceUrl`
+includes a path, such as `https://mcp.example.com/mcp`, the computed default
+(`https://mcp.example.com/mcp/oauth/callback`) lands on a path nothing serves,
+because the callback route is served at the host root, like the rest of the
+[path-free issuer](#keep-issuer-path-free)'s endpoints. Whenever `resourceUrl`
+has a path, set `redirectUri` to `<issuer>/oauth/callback`. This is the most
+common cause of "authorization header required" errors on every authentication
+attempt.
+
+:::
+
+### Give each upstream provider its own callback route
+
+With more than one upstream provider on a `VirtualMCPServer`, the authorization
+server must tell which provider answered each callback. It uses the callback
+route the response arrives on and, when the provider sends one, the RFC 9207
+`iss` parameter. Providers that share a route and send no `iss` can't be told
+apart, and the authorization server logs a startup warning that names each such
+provider and the redirect URI to register instead.
+
+Give each provider whose identity provider doesn't send `iss`, such as GitHub,
+its own route at `/oauth/callback/<PROVIDER_NAME>`. Giving every provider its
+own route is the simplest layout:
+
+```yaml title="Embedded authorization server block: per-provider callback routes"
+issuer: https://mcp.example.com
+upstreamProviders:
+  - name: github
+    type: oauth2
+    oauth2Config:
+      # ...
+      redirectUri: https://mcp.example.com/oauth/callback/github
+  - name: google
+    type: oidc
+    oidcConfig:
+      # ...
+      redirectUri: https://mcp.example.com/oauth/callback/google
+```
+
+Register each URI with its provider. With two or more providers, a per-provider
+route followed by a trailing slash fails validation. For an OAuth 2.0 provider
+that sends `iss` in every authorization response, set `oauth2Config.issuer` to
+the exact value it sends; the provider can then share a route with others.
+
+### Match the callback host to the authorization endpoint
+
+The upstream `redirectUri` hostname must match the browser-facing authorization
+endpoint: `issuer`, or `authorizationEndpointBaseUrl` when it's set.
+`/oauth/callback` completes each login only for the browser that started it at
+`/oauth/authorize` or the device verification page. The binding is a host-only
+cookie set on the authorize hostname, so a callback on a different host never
+receives the cookie and every browser login through that upstream is rejected.
+The scheme matters too: an `https` authorize URL sets a `Secure` cookie that
+browsers don't send to an `http` callback on a non-loopback host. Config
+validation logs a `WARN` at startup for either mismatch instead of refusing to
+start, so token refresh and non-interactive flows keep working.
+
+## Configure MCP client registration
+
+MCP clients must identify themselves to the embedded authorization server. The
+server accepts Dynamic Client Registration (DCR) requests from MCP clients with
+no configuration required, subject to registration limits. Enable CIMD for
+clients that support the MCP specification's preferred registration mechanism,
+and set baseline scopes for clients that request scopes beyond their
+registration metadata.
+
+For the other ways a caller can get a ToolHive-issued token, such as delegated
+token exchange or the JWT-bearer grant, see
+[Ways to get a ToolHive-issued token](../concepts/embedded-auth-server.mdx#ways-to-get-a-toolhive-issued-token).
+
+### Enable CIMD for zero-registration clients
+
+To accept clients that identify themselves with a
+[Client ID Metadata Document (CIMD)](../concepts/embedded-auth-server.mdx#client-id-metadata-document-cimd)
+instead of registering, add a `cimd` block:
+
+```yaml title="Embedded authorization server block: CIMD"
+cimd:
+  enabled: true
+  cacheMaxSize: 256
+  cacheFallbackTtl: '5m'
+```
+
+| Field                   | Default | Description                                                                        |
+| ----------------------- | ------- | ---------------------------------------------------------------------------------- |
+| `cimd.enabled`          | `false` | Accept HTTPS URLs as `client_id` values and resolve their metadata.                |
+| `cimd.cacheMaxSize`     | `256`   | Maximum number of CIMD documents in the LRU cache.                                 |
+| `cimd.cacheFallbackTtl` | `5m`    | Go duration applied to every cached document. The fetcher ignores `Cache-Control`. |
+
+When CIMD is disabled, only DCR-registered `client_id` values are accepted. If
+you also set `baselineClientScopes`, those scopes apply to CIMD-resolved clients
+too. Because CIMD clients can be resolved from arbitrary HTTPS URLs, keep the
+baseline narrow.
+
+The embedded authorization server enforces the following rules on fetched CIMD
+documents:
+
+- The URL must use `https` (loopback `http://localhost` is accepted in
+  development environments only).
+- The `client_id` field inside the document must exactly match the URL it was
+  fetched from.
+- `redirect_uris` must be present and pass strict validation.
+- `token_endpoint_auth_method` must be `none` or omitted. When it names any
+  other value (for example, `private_key_jwt`), the document must also publish a
+  `token_endpoint_auth_methods_supported` list containing `none` (per OpenID
+  Connect RP Metadata Choices 1.0), and the server negotiates down to `none`.
+  Symmetric shared-secret methods (`client_secret_post`, `client_secret_basic`,
+  `client_secret_jwt`) are always rejected, even alongside a supported-methods
+  list.
+- `grant_types` must include `authorization_code`. Unsupported entries in
+  `grant_types` and `response_types` are filtered out rather than rejected; the
+  document is only rejected when the filtered intersection lacks the
+  `authorization_code` grant or the `code` response type.
+- Declared scopes must be a subset of the authorization server's configured
+  `scopes_supported` list (when set).
+
+The fetcher also applies server-side request forgery (SSRF) protection: DNS
+resolution runs before dialing, private IP ranges are blocked, redirects aren't
+followed, and each fetch is subject to a five-second timeout and a 10 KB
+response cap.
+
+When a cached document expires and the re-fetch fails for a transient reason (a
+connection, DNS, or TLS error, a timeout, a truncated body, or an HTTP 5xx, 408,
+or 429 response), the embedded authorization server keeps serving the expired
+document for up to the configured access token lifespan past its expiry, so a
+brief outage at the client's metadata host doesn't break authentication. Each
+lookup during that window retries the fetch first. A definitive failure, such as
+an HTTP 404, a malformed document, or a document that fails the rules above,
+evicts the cached entry, and the client fails with `invalid_client`.
+
+For the two-layer trust model behind CIMD, and why the upstream identity
+provider never sees the client's CIMD URL, see
+[Client ID Metadata Document (CIMD)](../concepts/embedded-auth-server.mdx#client-id-metadata-document-cimd).
+
+### Limit Dynamic Client Registration
+
+Because `/oauth/register` is unauthenticated, the embedded authorization server
+bounds how many clients it registers and how many it keeps:
+
+- **Expiry:** a client that registers but never completes a token exchange
+  expires after 24 hours. Its first successful token exchange extends the
+  registration to 30 days, and a registration idle for more than 30 days
+  expires. An expired client must register again.
+- **Client cap:** `storage.maxDCRClients` caps the number of live DCR-registered
+  clients (default `10000`). At the cap, `/oauth/register` returns HTTP `503`
+  with a `Retry-After` header until a client expires; no existing client is
+  evicted. Operator-configured clients and CIMD clients don't count toward the
+  cap. With Redis storage, every replica shares the count; with in-memory
+  storage, each replica keeps its own.
+- **Rate limit:** `registrationRateLimit` is a token bucket that limits
+  registrations per replica (default 1 per second with a burst of 5). Requests
+  over the limit get HTTP `429` with a `Retry-After` header. Set `maxTokens` to
+  the burst size and `refillPeriod` to the time it takes to refill the bucket
+  from empty. For example, 10 registrations per minute with a burst of 3 is
+  `maxTokens: 3` and `refillPeriod: 18s`.
+
+The defaults suit most deployments. Raise the limits if many legitimate clients
+register in a short window, such as during a large client rollout:
+
+```yaml title="Embedded authorization server block: DCR limits"
+registrationRateLimit:
+  maxTokens: 10
+  refillPeriod: 10s
+storage:
+  type: redis
+  maxDCRClients: 25000
+  redis:
+    # ...
+```
+
+When you size the cap, keep in mind that unused clients live for 24 hours. A
+caller registering at the full rate can keep up to the per-second rate,
+multiplied by the replica count and by 86,400 (the seconds in a day), unused
+clients alive. At the default rate, one replica fills the default cap in about
+2.8 hours, and new registrations then fail with `503` until those clients
+expire.
+
+Setting `maxDCRClients: 0` removes the cap, leaving the rate limit as the only
+bound on stored clients. Use it only temporarily, for example while an existing
+client population above the cap drains. A large finite value, such as two to
+three times your observed live client count, keeps some protection.
+
+### Allow confidential DCR clients
+
+By default, DCR only issues public clients: registrations must use
+`token_endpoint_auth_method: "none"`, and the response carries no
+`client_secret`. Set `allowConfidentialClientRegistration: true` to also accept
+`client_secret_basic` and `client_secret_post` registrations and mint a real
+`client_secret`, returned exactly once in the registration response:
+
+```yaml title="Embedded authorization server block: confidential DCR"
+allowConfidentialClientRegistration: true
+```
+
+`/oauth/register` is unauthenticated, so enabling this lets any caller who can
+reach the endpoint mint a client credential. Confidential registrations are
+restricted to `https` non-loopback redirect URIs, and they expire like any other
+DCR registration (see
+[Limit Dynamic Client Registration](#limit-dynamic-client-registration)).
+
+The following combinations are rejected at admission:
+
+- `allowConfidentialClientRegistration: true` alongside
+  `insecureAllowHTTP: true`, because client secrets would be issued in
+  cleartext.
+- `allowConfidentialClientRegistration: true` with a plain-HTTP loopback issuer
+  (for example, `http://localhost:8080`). Set
+  `insecureAllowConfidentialOverLoopbackHTTP: true` to opt in to this
+  combination for local development, where the traffic never leaves the machine.
+
+Some MCP clients declare themselves public
+(`token_endpoint_auth_method: "none"`) at registration but then refuse to
+proceed because the response carries no `client_secret`. RFC 7591 permits the
+server to substitute client metadata, so `forceConfidentialRedirectUris` issues
+a real `client_secret` to a client whose `redirect_uris` contains an exact match
+for a listed URI:
+
+```yaml title="Embedded authorization server block: force confidential for specific redirects"
+allowConfidentialClientRegistration: true
+forceConfidentialRedirectUris:
+  - https://client.example.com/oauth/callback
+```
+
+Every entry must be an `https` non-loopback URI. Matching is exact. Remove an
+entry once the client handles public (`"none"`) registrations correctly.
+
+To let an agent register a keypair instead of receiving a shared secret, see
+[Secretless delegate clients with `private_key_jwt`](../guides-vmcp/delegate-agent-identity.mdx#secretless-delegate-clients-with-private_key_jwt).
+To declare a confidential client you control in advance, see
+[Declare a delegate client](../guides-vmcp/delegate-agent-identity.mdx#declare-a-delegate-client).
+
+### Enable baseline scopes for DCR clients
+
+Some MCP clients (for example, Claude Code) register via DCR with a narrowed
+`scope` value, then request a wider set of scopes at `/oauth/authorize`. By
+default, the embedded authorization server rejects those requests with
+`invalid_scope` because the registered client's scope set doesn't include the
+scopes being requested. Set `baselineClientScopes`:
+
+```yaml title="Embedded authorization server block: baseline client scopes"
+baselineClientScopes:
+  - openid
+  - offline_access
+```
+
+The server merges these scopes into every DCR-registered client's scope set, so
+clients can request them at `/oauth/authorize` regardless of what they
+originally registered with. If `scopesSupported` is set explicitly on the
+embedded authorization server, all baseline values must appear in it; if
+`scopesSupported` is omitted, the server validates against its default scope set
+(`openid`, `profile`, `email`, `offline_access`).
+
+Keep the baseline narrow (typically `openid` and `offline_access`). Every
+DCR-registered or CIMD-resolved client gains the ability to request these
+scopes, including public clients like Claude Code, Cursor, and VS Code, so
+privileged scopes don't belong in the baseline. For why this setting exists, see
+[Baseline scopes for DCR clients](../concepts/embedded-auth-server.mdx#baseline-scopes-for-dcr-clients).
+
+## Configure session storage
+
+The embedded authorization server caches upstream tokens and the client
+credentials it obtains through upstream DCR in the same store as sessions. By
+default, that store is in memory, so these values are lost when pods restart and
+users must re-authenticate. With upstream DCR, a restart also registers a new
+client with the upstream and leaves the previous registration orphaned. For
+production deployments, configure a Redis backend so ToolHive can reuse the DCR
+credentials and sessions after a restart.
+
+Add one of the following `storage` blocks. The `redis` block supports three
+connection modes, and you must set exactly one:
+
+- **Sentinel** (`sentinelConfig`) - self-managed Redis with Sentinel-based high
+  availability (HA)
+- **Standalone** (`addr` only) - managed Redis services that expose a single
+  endpoint, such as GCP Memorystore Basic/Standard or Azure Cache for Redis
+- **Cluster** (`addr` with `clusterMode: true`) - managed Redis Cluster
+  services, such as GCP Memorystore Cluster or AWS ElastiCache with cluster mode
+  enabled
+
+```yaml title="Embedded authorization server block: Sentinel storage"
+storage:
+  type: redis
+  redis:
+    sentinelConfig:
+      masterName: mymaster
+      sentinelService:
+        name: redis-sentinel
+        namespace: redis
+    aclUserConfig:
+      usernameSecretRef:
+        name: redis-acl-secret
+        key: username
+      passwordSecretRef:
+        name: redis-acl-secret
+        key: password
+```
+
+```yaml title="Embedded authorization server block: standalone storage"
+storage:
+  type: redis
+  redis:
+    addr: redis.example.com:6379
+    aclUserConfig:
+      # usernameSecretRef is optional - omit for managed tiers without ACL
+      # users (GCP Memorystore Basic/Standard, Azure Cache for Redis)
+      passwordSecretRef:
+        name: redis-acl-secret
+        key: password
+```
+
+```yaml title="Embedded authorization server block: cluster storage"
+storage:
+  type: redis
+  redis:
+    addr: redis-cluster.example.com:6379
+    clusterMode: true
+    aclUserConfig:
+      passwordSecretRef:
+        name: redis-acl-secret
+        key: password
+```
+
+Create the Secret containing your Redis credentials. The example below includes
+the username for ACL-enabled deployments; omit `--from-literal=username=...`
+when targeting a managed tier that doesn't support ACL users:
+
+```bash
+kubectl create secret generic redis-acl-secret \
+  --namespace toolhive-system \
+  --from-literal=username=toolhive-auth \
+  --from-literal=password="YOUR_REDIS_PASSWORD"
+```
+
+Redis must use the `noeviction` memory policy for refresh token reuse detection.
+See
+[Set the eviction policy](./redis-session-storage.mdx#set-the-eviction-policy).
+For a complete walkthrough including deploying Redis Sentinel from scratch, see
+[Redis session storage](./redis-session-storage.mdx).
+
+## Serve the authorization server over TLS
+
+By default, the embedded authorization server shares the workload's plain HTTP
+port, and you terminate TLS at an ingress or gateway in front of it. To have the
+pod serve the authorization server's OAuth endpoints over HTTPS itself, add a
+`tlsListener` block. The listener runs on port 8443 alongside the HTTP port. MCP
+traffic, health probes, and metrics stay on the HTTP port.
+
+Create a TLS Secret with the certificate and private key in PEM format:
+
+```bash
+kubectl create secret tls auth-server-tls \
+  --namespace toolhive-system \
+  --cert=tls.crt \
+  --key=tls.key
+```
+
+Then reference both keys. Both `certificateSecretRef` and `privateKeySecretRef`
+are required:
+
+```yaml title="Embedded authorization server block: TLS listener"
+tlsListener:
+  certificateSecretRef:
+    name: auth-server-tls
+    key: tls.crt
+  privateKeySecretRef:
+    name: auth-server-tls
+    key: tls.key
+```
+
+When `tlsListener` is set, the operator adds port 8443 with `appProtocol: https`
+to the workload's Service. The listener accepts TLS 1.2 or later. When the
+certificate in the Secret is renewed, the listener picks up the new certificate
+without a pod restart.
+
+Each resource has one more consideration:
+
+- **`MCPServer` or `MCPRemoteProxy`:** the operator also adds a container port
+  named `https-auth`. Because the TLS listener owns port 8443, set the
+  workload's `proxyPort` to a different port. If both use 8443, the operator
+  marks the workload `Failed` and reports the conflict in its status conditions.
+- **`VirtualMCPServer`:** if the Service uses `serviceType: LoadBalancer` or
+  `NodePort`, port 8443 is reachable from outside the cluster and serves the
+  same authorization server routes as the HTTP port.
+
+The TLS listener is also where SPIFFE workloads authenticate with X.509-SVIDs.
+See
+[Authenticate workloads with SPIFFE SVIDs](../guides-vmcp/delegate-agent-identity.mdx#authenticate-workloads-with-spiffe-svids).
+
+## Skip token injection for public MCPServer and MCPRemoteProxy backends
+
+On an `MCPServer` or `MCPRemoteProxy`, the proxy normally swaps the client's
+ToolHive JWT for the stored upstream token before forwarding each request. When
+the backend is public (for example, a documentation server with no
+authentication of its own) but you still want clients to authenticate, set
+`disableUpstreamTokenInjection: true`:
+
+```yaml title="MCPExternalAuthConfig: public backend"
+spec:
+  type: embeddedAuthServer
+  embeddedAuthServer:
+    # ...
+    # highlight-next-line
+    disableUpstreamTokenInjection: true
+```
+
+The embedded authorization server still authenticates clients, but after it
+validates the JWT, the proxy strips the `Authorization`, `Cookie`, and
+`Proxy-Authorization` headers, so the backend receives an unauthenticated
+request. You can't combine this setting with an outgoing `tokenExchange`,
+`awsSts`, or `obo` configuration on the same workload, because each would add a
+credential back after the strip.
+
+## Next steps
+
+- [Set up the embedded authorization server in Kubernetes](./embedded-auth-server-k8s.mdx)
+  to apply these settings to an `MCPServer` or `MCPRemoteProxy`
+- [Set up the embedded authorization server for vMCP](../guides-vmcp/embedded-auth-server-vmcp.mdx)
+  to apply them to a `VirtualMCPServer`
+- [Deploy Redis session storage](./redis-session-storage.mdx) so sessions and
+  upstream tokens survive pod restarts
+
+## Related information
+
+- [Embedded authorization server](../concepts/embedded-auth-server.mdx) for the
+  OAuth flow, token storage, and refresh behavior
+- [MCPExternalAuthConfig reference](../reference/crds/mcpexternalauthconfig.mdx)
+  for the complete field list
+- [VirtualMCPServer reference](../reference/crds/virtualmcpserver.mdx)
