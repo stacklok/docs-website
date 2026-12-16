@@ -329,8 +329,8 @@ One exception: a breaking change or major behavioral change (a changed default, 
 
    **Page placement**: the docs are organized by product area under `docs/toolhive/`. Place new content in the correct section:
    - **Product-specific guides** go in the relevant product section (`docs/toolhive/guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`).
-   - **Third-party integration guides** go in `docs/toolhive/integrations/`.
-   - **Cross-cutting concepts** go in `docs/toolhive/concepts/`.
+   - **Third-party integration guides** go in `docs/toolhive/integrations/`, with the sidebar entry under the surface they apply to.
+   - **Explanations** go in `docs/toolhive/concepts/`. Extend the page that already owns the topic rather than adding a parallel explanation to a guide.
    - **Per-MCP-server usage guides** go in `docs/toolhive/guides-mcp/`.
    - **Reference material** goes in `docs/toolhive/reference/`.
    - Check the project's CLAUDE.md "Information architecture" section for the full placement rules.
