@@ -5,6 +5,9 @@ description:
   enforce role-based access control (RBAC) with Cedar policies.
 ---
 
+import OktaGroupsClaim from '../_partials/_okta-groups-claim.mdx';
+import AuthTroubleshooting from '../_partials/_auth-troubleshooting.mdx';
+
 Without authorization, every authenticated user has access to every tool an MCP
 server exposes. By the end of this tutorial, you'll have a GitHub MCP server on
 Kubernetes secured with Okta OpenID Connect (OIDC) authentication and Cedar
@@ -15,7 +18,7 @@ see only read-only tools.
 
 This tutorial secures a single MCPServer. To put multiple backends behind one
 endpoint with the Virtual MCP Server (vMCP) embedded auth server, see
-[Connect ToolHive to Okta](./vmcp-okta.mdx) instead.
+[Connect vMCP to Okta](./vmcp-okta.mdx) instead.
 
 :::
 
@@ -64,8 +67,10 @@ from JWTs.
 2. Go to **Applications** > **Applications** > **Create App Integration**.
 3. Select **OIDC - OpenID Connect** and **Web Application**, then click
    **Next**.
-4. Set the sign-in redirect URI to `http://localhost:8080/callback` (for local
-   testing).
+4. Set the sign-in redirect URI to `http://localhost:9876/callback`, the default
+   callback of the [oauth2c](https://github.com/cloudentity/oauth2c) tool that
+   you can use to obtain test tokens in
+   [Step 3](#step-3-add-okta-oidc-authentication).
 5. Under **Assignments**, assign the app to the groups you create in the next
    section.
 6. Click **Save**.
@@ -77,30 +82,24 @@ from JWTs.
 3. Create (or assign) two test users. Add Alice to `mcp-read` only. Add Bob to
    both `mcp-read` and `mcp-write`.
 
-### Add a groups claim to your identity provider
+### Add a groups claim to your authorization server
 
-1. Go to **Security** > **API** > **Authorization Servers**.
-2. Select the `default` authorization server (or your custom one).
-3. Go to **Claims** > **Add Claim**.
-4. Set the following values:
-   - **Name**: `groups`
-   - **Include in**: **ID Token** and **Access Token**
-   - **Value type**: **Groups**
-   - **Filter**: **Matches regex** `.*`
-5. Click **Create**.
-6. Note the **Issuer URI** from the authorization server settings (for example,
-   `https://YOUR_OKTA_DOMAIN/oauth2/default`).
+This tutorial uses Okta's `default` authorization server. Note its **Issuer
+URI** on the authorization server's settings (for example,
+`https://YOUR_OKTA_DOMAIN/oauth2/default`), then add the groups claim:
+
+<OktaGroupsClaim />
 
 ### Collect your configuration values
 
-After setup, you need three values from Okta. Use the table below to locate each
-one:
+After setup, you need two values from Okta:
 
-| Value      | Where to find it                                                                            | Example                                             |
-| ---------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Issuer URL | **Security** > **API** > **Authorization Servers** > Issuer URI                             | `https://dev-12345.okta.com/oauth2/default`         |
-| Audience   | `api://default` for the default authorization server, or the custom audience you configured | `api://default`                                     |
-| JWKS URL   | Issuer URL + `/v1/keys`                                                                     | `https://dev-12345.okta.com/oauth2/default/v1/keys` |
+| Value      | Where to find it                                                                            | Example                                     |
+| ---------- | ------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Issuer URL | **Security** > **API** > **Authorization Servers** > Issuer URI                             | `https://dev-12345.okta.com/oauth2/default` |
+| Audience   | `api://default` for the default authorization server, or the custom audience you configured | `api://default`                             |
+
+ToolHive finds Okta's signing keys from the issuer URL through OIDC discovery.
 
 ## Step 2: Deploy the GitHub MCP server
 
@@ -200,7 +199,6 @@ spec:
   type: inline
   inline:
     issuer: 'YOUR_ISSUER_URL'
-    jwksUrl: 'YOUR_JWKS_URL'
 ---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
@@ -255,14 +253,10 @@ The following table summarizes the two roles and the tools each role can access:
 
 ### Create the authorization ConfigMap
 
-:::note
-
-ToolHive exposes JWT claims to Cedar policies with a `claim_` prefix, so the
-`groups` claim you configured in Okta becomes `principal.claim_groups` in policy
-expressions. For more details, see
-[Working with JWT claims](../concepts/cedar-policies.mdx#working-with-jwt-claims).
-
-:::
+ToolHive reads the `groups` claim you configured in Okta and makes each user a
+member of a `THVGroup` entity for each of their groups, so the policies below
+use `principal in THVGroup::"<GROUP>"`. For more on group policies, see
+[Grant access by group or role](../concepts/cedar-policies.mdx#grant-access-by-group-or-role).
 
 Create a ConfigMap containing the Cedar policies:
 
@@ -279,14 +273,14 @@ data:
       "type": "cedarv1",
       "cedar": {
         "policies": [
-          "permit(principal, action, resource) when { principal.claim_groups.contains(\"mcp-write\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"get_file_contents\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"list_commits\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"list_branches\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"list_issues\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"list_pull_requests\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"search_issues\") when { principal.claim_groups.contains(\"mcp-read\") };",
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"get_me\") when { principal.claim_groups.contains(\"mcp-read\") };"
+          "permit(principal in THVGroup::\"mcp-write\", action, resource);",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"get_file_contents\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"list_commits\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"list_branches\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"list_issues\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"list_pull_requests\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"search_issues\");",
+          "permit(principal in THVGroup::\"mcp-read\", action == Action::\"call_tool\", resource == Tool::\"get_me\");"
         ],
         "entities_json": "[]"
       }
@@ -338,7 +332,7 @@ ToolHive automatically filters the `tools/list` response based on your Cedar
 policies. When a client calls `tools/list`, the proxy evaluates each tool
 against the user's policies and only returns the tools the user is allowed to
 call. For more details, see
-[list operations and filtering](../concepts/cedar-policies.mdx#list-operations-and-filtering).
+[List operation filtering](../reference/authz-policy-reference.mdx#list-operation-filtering).
 
 **Writer** (Bob, in both `mcp-write` and `mcp-read`) sees all available tools:
 
@@ -359,9 +353,8 @@ search_issues
 
 :::note
 
-Tool filtering happens automatically. You don't need separate policies for
-`list_tools`. The proxy evaluates `call_tool` policies for each tool and only
-returns tools the user is allowed to call.
+You don't write separate policies for `tools/list`. The `call_tool` policies you
+already wrote decide which tools each user sees.
 
 :::
 
@@ -381,7 +374,7 @@ kubectl port-forward -n toolhive-system svc/mcp-github-proxy 8080:8080
 
 Port-forwarding works well for testing. In production, expose your MCP servers
 using an Ingress or Gateway API resource instead. See
-[Connect clients to MCP servers](../guides-k8s/connect-clients.mdx) for
+[Expose MCP servers in Kubernetes](../guides-k8s/expose-mcp-servers.mdx) for
 configuration options.
 
 :::
@@ -423,55 +416,18 @@ kubectl delete configmap -n toolhive-system github-authz
 kubectl delete secret -n toolhive-system github-pat
 ```
 
-## What's next?
+## Next steps
 
-- Learn more about Cedar policy syntax in
-  [Cedar policies](../concepts/cedar-policies.mdx)
-- Explore the
-  [authentication and authorization framework](../concepts/auth-framework.mdx)
-  concepts
-- Set up [token exchange](../guides-k8s/token-exchange-k8s.mdx) for downstream
-  service authentication
-- Deploy a [Virtual MCP Server](../guides-vmcp/index.mdx) to aggregate multiple
-  servers behind a single endpoint
+- [Write Cedar policies](../concepts/cedar-policies.mdx) to learn more policy
+  patterns
+- [Configure token exchange](../guides-k8s/token-exchange-k8s.mdx) so the MCP
+  server can authenticate to downstream services
+- [Connect vMCP to Okta](./vmcp-okta.mdx) to apply the same groups across
+  several servers behind one endpoint
 
 ## Troubleshooting
 
-<details>
-<summary>Authentication issues</summary>
-
-If clients can't authenticate:
-
-1. Check that the JWT is valid and not expired.
-2. Verify that the audience and issuer match your MCPOIDCConfig values.
-3. Ensure the JWKS URL is accessible from within the cluster.
-4. Check the operator and proxy logs for specific errors:
-
-   ```bash
-   # Operator logs
-   kubectl logs -n toolhive-system deployment/toolhive-operator
-
-   # Proxy logs for the GitHub MCPServer
-   kubectl logs -n toolhive-system \
-     -l app.kubernetes.io/managed-by=toolhive,app.kubernetes.io/name=github \
-     -c proxy
-   ```
-
-</details>
-
-<details>
-<summary>Authorization issues</summary>
-
-If authenticated clients are denied access:
-
-1. Make sure your Cedar policies explicitly permit the specific action
-   (remember, default deny).
-2. Check that the principal, action, and resource match what's in your policies,
-   including capitalization and formatting.
-3. Examine any conditions in your policies to ensure they're satisfied (for
-   example, required JWT claims).
-
-</details>
+<AuthTroubleshooting />
 
 <details>
 <summary>Token missing groups claim</summary>
@@ -479,7 +435,8 @@ If authenticated clients are denied access:
 Verify that the `groups` claim is configured on the **authorization server**,
 not just on the application. In the Okta admin console, go to **Security** >
 **API** > **Authorization Servers**, select your server, and check the
-**Claims** tab.
+**Claims** tab. Also confirm that your group names start with the claim filter's
+prefix, `mcp-`, and that the users belong to those groups.
 
 </details>
 

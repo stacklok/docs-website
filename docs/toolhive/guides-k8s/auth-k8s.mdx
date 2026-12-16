@@ -1,5 +1,6 @@
 ---
-title: Authentication and authorization
+title: Authentication and authorization in Kubernetes
+sidebar_label: Authentication and authorization
 description:
   How to set up authentication and authorization for MCP servers in Kubernetes
   using the ToolHive Operator.
@@ -42,22 +43,10 @@ flowchart LR
     Server -->|forwards request| Backend[MCP server container]
 ```
 
-## Choose a backend authentication pattern
-
-Everything above covers how clients authenticate to ToolHive. Once a request is
-authenticated, your MCP server or `MCPRemoteProxy` may separately need its own
-way to authenticate to the backend API it calls. Which pattern fits depends on
-that backend's relationship to your identity provider:
-
-| Scenario                                                            | Pattern                       | K8s guide                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backend only accepts API keys or static credentials                 | Static credentials            | [Run a server with secrets](./run-mcp-k8s.mdx#run-a-server-with-secrets) or use the [HashiCorp Vault integration](../integrations/vault.mdx) for `MCPServer`; [inject headers into upstream requests](./remote-mcp-proxy.mdx#inject-headers-into-upstream-requests) for `MCPRemoteProxy` |
-| Backend trusts the same IdP as your clients                         | Token exchange (RFC 8693)     | [Configure token exchange](./token-exchange-k8s.mdx)                                                                                                                                                                                                                                     |
-| Backend trusts a federated IdP (for example, AWS)                   | Federated token exchange      | [AWS STS integration](../integrations/aws-sts.mdx)                                                                                                                                                                                                                                       |
-| Backend is an external API with no federation (for example, GitHub) | Embedded authorization server | [Run an embedded OAuth server](#run-an-embedded-oauth-server)                                                                                                                                                                                                                            |
-
-For the full comparison and why each pattern fits its scenario, see
-[Choosing the right backend authentication pattern](../concepts/backend-auth.mdx#choosing-the-right-backend-authentication-pattern).
+Client authentication controls who reaches ToolHive. How your MCP server or
+`MCPRemoteProxy` authenticates to the backend API it calls is configured
+separately; see [Backend authentication](../concepts/backend-auth.mdx) to choose
+a pattern.
 
 ## Authenticate with OIDC
 
@@ -84,16 +73,16 @@ spec:
   type: inline
   inline:
     issuer: 'https://auth.example.com'
-    clientId: 'your-client-id'
-    clientSecretRef:
-      name: oidc-secret
-      key: client-secret
-    jwksUrl: 'https://auth.example.com/.well-known/jwks.json'
 ```
 
 ```bash
 kubectl apply -f external-oidc-config.yaml
 ```
+
+ToolHive discovers the signing keys from the issuer. Add `clientId` and
+`clientSecretRef` only if your provider issues opaque tokens that ToolHive must
+validate by introspection, and `jwksUrl` only if the provider doesn't support
+OIDC discovery.
 
 Reference it from an `MCPServer` using `oidcConfigRef` instead of inline
 `oidcConfig`. Each server must set a unique `audience` to prevent token replay
@@ -122,6 +111,19 @@ spec:
 kubectl apply -f mcp-server-external-auth.yaml
 ```
 
+The `oidcConfigRef` carries per-server settings on top of the shared
+`MCPOIDCConfig`:
+
+- `audience` (required) is the expected token audience. Use a unique value for
+  each server.
+- `resourceUrl` is the public URL advertised in OAuth protected resource
+  metadata ([RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)), which
+  spec-compliant clients use to discover the authorization server. When you
+  expose the server through an Ingress or gateway, set it to the external URL
+  that clients connect to; it defaults to the internal Kubernetes service URL.
+- `scopes` lists the OAuth scopes advertised in that metadata. It defaults to
+  `openid`.
+
 Clients connecting to this MCP server must include a valid JWT token from your
 configured identity provider in their requests. The ToolHive proxy validates the
 token before allowing access to the MCP server. How you obtain that token varies
@@ -149,27 +151,14 @@ For an inline config, `issuer` must be a well-formed HTTP(S) URL with a scheme
 and host. ToolHive requires HTTPS for both `issuer` and an explicit `jwksUrl`.
 For development or testing on a trusted network, set `insecureAllowHTTP: true`
 to permit HTTP for both fields. An empty `jwksUrl` remains valid and uses OIDC
-discovery.
+discovery. The operator checks these URLs each time it reconciles the config. An
+invalid URL sets `Valid=False`, and referencing workloads stop reconciling while
+their existing pods keep running, so if an update doesn't take effect, check the
+`Valid` condition on the config and `OIDCConfigRefValidated` on the workload.
 
-:::info[Changed in v0.42.1]
-
-The operator validates these URLs whenever it reconciles an inline
-`MCPOIDCConfig`, including existing resources. Malformed URLs and plain HTTP
-URLs without `insecureAllowHTTP: true` set `Valid=False`. Referencing workloads
-stop reconciling, but existing pods continue running, so check `Valid` and
-`OIDCConfigRefValidated` if an update does not take effect.
-
-:::
-
-:::note[Upgrading from before v0.21.0?]
-
-Older releases supported an inline `spec.oidcConfig` field directly on
-`MCPServer`. That field was removed in v0.21.0 in favor of `oidcConfigRef` with
-a shared `MCPOIDCConfig` resource. See
-[Inline oidcConfig removed](./migrate-to-v1beta1.mdx#inline-oidcconfig-removed)
-for the migration steps.
-
-:::
+To move an `MCPServer` from the inline `spec.oidcConfig` field to
+`oidcConfigRef`, see
+[Inline oidcConfig removed](./migrate-to-v1beta1.mdx#inline-oidcconfig-removed).
 
 #### Use a custom CA certificate for the OIDC issuer
 
@@ -201,10 +190,6 @@ spec:
   type: inline
   inline:
     issuer: 'https://keycloak.corp.example.com/realms/myrealm'
-    clientId: 'your-client-id'
-    clientSecretRef:
-      name: oidc-secret
-      key: client-secret
     # highlight-start
     caBundleRef:
       configMapRef:
@@ -307,16 +292,6 @@ A token from any other service account gets HTTP 401 with an `invalid_token`
 error, and the proxy logs a warning naming the rejected subject and the required
 subject.
 
-:::info[Changed in v0.68.0]
-
-ToolHive previously ignored `serviceAccount` and `namespace` and accepted any
-service account token with a matching audience. If clients that worked before
-upgrading now get HTTP 401, check the proxy logs for the rejected subject, then
-run those clients under the configured service account or adjust
-`serviceAccount` and `namespace`.
-
-:::
-
 ```bash
 kubectl apply -f mcp-server-k8s-auth.yaml
 ```
@@ -358,18 +333,10 @@ Kubernetes service account token, which is automatically mounted at
 
 ## Run an embedded OAuth server
 
-Use this when you want ToolHive to handle the full OAuth flow, including
-redirecting users to an upstream identity provider for authentication. This
-approach is ideal for MCP servers that accept `Authorization: Bearer` tokens but
-have no federation relationship with your identity provider, such as GitHub,
-Google Workspace, or Atlassian.
-
-Setup requires an upstream identity provider that supports the OAuth 2.0
-authorization code flow, a registered OAuth application with that provider, and
-Secrets for the client credentials and JWT signing keys. For conceptual
-background, see
-[Embedded authorization server](../concepts/embedded-auth-server.mdx). For the
-full walkthrough, see
+Use the embedded authorization server when you want ToolHive to run the full
+OAuth flow for MCP servers that accept `Authorization: Bearer` tokens but have
+no federation relationship with your identity provider, such as GitHub or
+Atlassian. See
 [Set up the embedded authorization server in Kubernetes](./embedded-auth-server-k8s.mdx).
 
 ## Add Cedar authorization
@@ -378,17 +345,32 @@ All three authentication approaches above can layer the same Cedar-based
 authorization on top. You can provide policies inline on the MCPServer, in a
 ConfigMap, or in a shared `MCPAuthzConfig` resource referenced from multiple
 workloads. For the full walkthrough, see
-[Set up Cedar authorization in Kubernetes](./authorization-k8s.mdx). For the
-Cedar policy language and writing patterns, see
-[Cedar policies](../concepts/cedar-policies.mdx).
+[Set up Cedar authorization in Kubernetes](./authorization-k8s.mdx). For policy
+patterns, see [Write Cedar policies](../concepts/cedar-policies.mdx).
 
 ## Test your setup
 
 ### Test external IdP authentication
 
-1. Deploy the external IdP configuration
-2. Obtain a valid JWT token from your identity provider
-3. Make a request to the MCP server including the token
+To sign in from an MCP client, the server needs an external URL and a
+`resourceUrl` that matches it. See
+[Connect clients](./expose-mcp-servers.mdx#connect-clients).
+
+To check the configuration without a client, send a request with no token. The
+proxy rejects it with HTTP 401, and the `WWW-Authenticate` header carries a
+`resource_metadata` URL when `resourceUrl` is set:
+
+```bash
+curl -i -X POST https://<YOUR_SERVER_URL>/mcp
+```
+
+Fetch that URL to confirm that the protected resource metadata lists your
+identity provider under `authorization_servers`. For a `resourceUrl` of
+`https://<YOUR_SERVER_URL>/mcp`, the URL is:
+
+```bash
+curl https://<YOUR_SERVER_URL>/.well-known/oauth-protected-resource/mcp
+```
 
 ### Test service-to-service authentication
 
@@ -402,16 +384,12 @@ kubectl logs -n toolhive-system -l app.kubernetes.io/name=weather-server-k8s
 
 ## Next steps
 
-- [Set up the embedded authorization server](./embedded-auth-server-k8s.mdx) for
-  OAuth-based access to MCP servers with no IdP federation
 - [Set up Cedar authorization](./authorization-k8s.mdx) to control what
   authenticated clients can do
+- [Set up the embedded authorization server](./embedded-auth-server-k8s.mdx) for
+  OAuth-based access to MCP servers with no IdP federation
 - [Configure token exchange](./token-exchange-k8s.mdx) to let MCP servers
-  authenticate to backend services, or
-  [set up AWS STS](../integrations/aws-sts.mdx) specifically for AWS-hosted
-  backends
-- [Set up audit logging](./logging.mdx) to track authentication decisions and
-  MCP server activity
+  authenticate to backend services
 
 ## Related information
 
@@ -421,7 +399,7 @@ kubectl logs -n toolhive-system -l app.kubernetes.io/name=weather-server-k8s
   control, see [Role-based authorization with Okta](../integrations/okta.mdx)
 - For connecting a Virtual MCP Server to a corporate IdP (Entra ID or Okta) with
   Cedar group-based access control, see
-  [Connect ToolHive to an enterprise identity provider](../integrations/vmcp-idp-overview.mdx)
+  [Connect vMCP to an identity provider](../integrations/vmcp-idp-overview.mdx)
 - For running MCP servers without authentication, see
   [Run MCP servers in Kubernetes](./run-mcp-k8s.mdx)
 - For ToolHive Operator installation, see

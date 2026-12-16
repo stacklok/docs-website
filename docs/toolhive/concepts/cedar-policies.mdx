@@ -1,21 +1,23 @@
 ---
-title: Cedar policies
+title: Write Cedar policies
 description:
-  Writing and configuring Cedar policies for MCP server authorization.
+  Write, test, and debug Cedar policies that control which tools, prompts, and
+  resources each caller can use on your MCP servers.
 ---
 
-Cedar policies control which authenticated clients can access which tools,
-prompts, and resources on your MCP servers. ToolHive evaluates these policies on
-every request, denying anything not explicitly permitted.
+import AuthTroubleshooting from '../_partials/_auth-troubleshooting.mdx';
 
-:::info
+Cedar policies control which authenticated clients can call which tools and read
+which prompts, resources, and skills on your MCP servers. This guide shows the
+common policy patterns, ready-made policy profiles, and how to test and debug a
+policy set. The same policy file works on every surface: pass it to `thv run`
+with `--authz-config`, or attach it to an MCPServer, MCPRemoteProxy, or
+VirtualMCPServer in Kubernetes.
 
-For the conceptual overview of authentication and authorization, see
-[Authentication and authorization framework](./auth-framework.mdx). For the
-complete dictionary of entity types, actions, and attributes, see
+For how authorization fits into the request flow, see
+[Authentication and authorization](./auth-framework.mdx#authorization-framework).
+For every entity type, action, and attribute, see the
 [Authorization policy reference](../reference/authz-policy-reference.mdx).
-
-:::
 
 :::enterprise
 
@@ -26,76 +28,31 @@ hand-writing a policy per server. See
 
 :::
 
-## Cedar policy language
+## Policy structure
 
-Cedar policies express authorization rules in a clear, declarative syntax:
+Each Cedar policy permits or forbids an action by a principal on a resource,
+optionally under conditions:
 
 ```text
 permit|forbid(principal, action, resource) when { conditions };
 ```
 
-- `permit` or `forbid`: Whether to allow or deny the operation
-- `principal`: The entity making the request (the client)
-- `action`: The operation being performed
-- `resource`: The object being accessed
-- `conditions`: Optional conditions that must be satisfied
+In ToolHive, the principal is the caller, identified by the token's `sub` claim
+(`Client::"<sub>"`). The action is the MCP operation, such as
+`Action::"call_tool"`, `Action::"get_prompt"`, `Action::"read_resource"`, or
+`Action::"get_skill"`. The resource is the tool, prompt, resource, or skill
+being accessed, such as `Tool::"weather"`. See
+[Cedar entity types](../reference/authz-policy-reference.mdx#cedar-entity-types)
+and [Cedar actions](../reference/authz-policy-reference.mdx#cedar-actions) for
+the full list.
 
-## MCP-specific entities
+A request is allowed only when at least one `permit` matches and no `forbid`
+matches. Anything not explicitly permitted is denied, and so is any request
+whose policy evaluation hits an error.
 
-In the context of MCP servers, Cedar policies use the following entities:
+Put your policies in a configuration file, one statement per list entry:
 
-### Principal
-
-The client making the request, identified by the `sub` claim in the access
-token:
-
-- Format: `Client::<client_id>`
-- Example: `Client::user123`
-
-### Action
-
-The operation being performed on an MCP feature:
-
-- Format: `Action::<operation>`
-- Examples:
-  - `Action::"call_tool"`: Call a tool
-  - `Action::"get_prompt"`: Get a prompt
-  - `Action::"read_resource"`: Read a resource
-
-### Resource
-
-The object being accessed:
-
-- Format: `<type>::<id>`
-- Examples:
-  - `Tool::"weather"`: The weather tool
-  - `Prompt::"greeting"`: The greeting prompt
-  - `Resource::"data"`: The data resource
-
-## Configuration formats
-
-You can configure Cedar authorization using either JSON or YAML format:
-
-### JSON configuration
-
-```json
-{
-  "version": "1.0",
-  "type": "cedarv1",
-  "cedar": {
-    "policies": [
-      "permit(principal, action == Action::\"call_tool\", resource == Tool::\"weather\");",
-      "permit(principal, action == Action::\"get_prompt\", resource == Prompt::\"greeting\");",
-      "permit(principal, action == Action::\"read_resource\", resource == Resource::\"data\");"
-    ],
-    "entities_json": "[]"
-  }
-}
-```
-
-### YAML configuration
-
-```yaml
+```yaml title="authz-config.yaml"
 version: '1.0'
 type: cedarv1
 cedar:
@@ -109,76 +66,37 @@ cedar:
   entities_json: '[]'
 ```
 
-### Configuration fields
+The same document works as JSON. For every field, including the group and role
+claim settings, see
+[Configuration file](../reference/authz-policy-reference.mdx#configuration-file).
 
-- `version`: The version of the configuration format
-- `type`: The type of authorization configuration (currently only `cedarv1` is
-  supported)
-- `cedar`: The Cedar-specific configuration
-  - `policies`: An array of Cedar policy strings. Each entry must hold exactly
-    one `permit` or `forbid` statement. ToolHive rejects an entry that contains
-    more than one statement, so put each statement in its own list entry.
-  - `entities_json`: A JSON string representing Cedar entities. Defaults to
-    `"[]"` when empty. Required when policies use transitive `in` checks against
-    a static entity store (for example, `ClaimGroup in PlatformRole`).
-  - `group_claim_name`: Optional custom JWT claim name for group membership (for
-    example, `https://example.com/groups`)
-  - `role_claim_name`: Optional custom JWT claim name for role membership,
-    separate from group claims. Use this when your identity provider provides
-    roles in a different claim than groups (for example, Entra ID `roles`
-    claim). If not set, roles are extracted from the same claims as groups.
-  - `multi_valued_claims`: Optional list of JWT claim names (for example,
-    `scope`, `scp`) to normalize into a canonical form so policies match the
-    same way whether the claim arrives as a space-delimited string or a JSON
-    array. See
-    [Multi-valued claim normalization](../reference/authz-policy-reference.mdx#multi-valued-claim-normalization)
-    in the policy reference for the exposed attributes and migration notes.
+## Allow specific tools and users
 
-## Writing effective policies
-
-This section covers common policy patterns, from simple tool-level permits to
-role-based and attribute-based access control.
-
-### Basic policy patterns
-
-Start with simple policies and build complexity as needed:
-
-#### Allow specific tool access
+Permit one tool for every authenticated caller:
 
 ```text
 permit(principal, action == Action::"call_tool", resource == Tool::"weather");
 ```
 
-This policy allows any authenticated client to call the weather tool. It's
-useful when you want to provide broad access to specific functionality.
-
-#### Allow specific user access
+Permit one caller to use every tool:
 
 ```text
 permit(principal == Client::"user123", action == Action::"call_tool", resource);
 ```
 
-This policy allows a specific user to call any tool. Use this pattern when you
-need to grant broad permissions to trusted users.
+You don't write policies for `tools/list`, `prompts/list`, or the other list
+methods. ToolHive filters each list response down to the items the caller's
+policies permit, so the first policy above makes `tools/list` show only the
+`weather` tool. To list a tool without permitting every call to it, such as a
+tool whose `call_tool` permit checks its arguments, add a `read_tool` permit.
+See
+[List operation filtering](../reference/authz-policy-reference.mdx#list-operation-filtering).
 
-### Role-based access control (RBAC)
+## Grant access by group or role
 
-RBAC policies use roles from JWT claims to determine access:
-
-```text
-permit(principal, action == Action::"call_tool", resource) when {
-  principal.claim_roles.contains("admin")
-};
-```
-
-This policy allows clients with the "admin" role to call any tool. RBAC is
-effective when you have well-defined roles in your organization.
-
-### Group-based access control
-
-If your identity provider includes group claims in JWT tokens (for example,
-`groups`, `roles`, or `cognito:groups`), ToolHive automatically creates
-`THVGroup` entities that you can use with Cedar's `in` operator:
+When your identity provider puts group memberships in the token, ToolHive makes
+the caller a member of a `THVGroup` entity for each group, so you can use
+Cedar's `in` operator:
 
 ```text
 permit(
@@ -188,11 +106,7 @@ permit(
 );
 ```
 
-This policy allows any member of the "engineering" group to call any tool.
-Group-based policies are useful when your identity provider manages group
-memberships centrally.
-
-You can combine group membership with other conditions:
+Combine group membership with a specific tool:
 
 ```text
 permit(
@@ -202,15 +116,50 @@ permit(
 );
 ```
 
-For details on how groups are resolved from JWT claims, see
-[Group membership](../reference/authz-policy-reference.mdx#group-membership) in
-the policy reference.
+You can also test a claim directly. This policy lets callers with the `admin`
+role call any tool:
 
-### Server-scoped policies
+```text
+permit(principal, action == Action::"call_tool", resource) when {
+  principal.claim_roles.contains("admin")
+};
+```
 
-The Cedar authorizer automatically sets the server name for each MCP server,
-enabling policies that apply only to specific servers. Use the `MCP` entity type
-with the server name to scope policies:
+Both forms work. The `in` form reads the group and role claims ToolHive
+resolves, including custom claim names, while `claim_roles` reads only the
+`roles` claim.
+
+### Use your identity provider's group or role claim
+
+ToolHive reads groups from the standard claims that most identity providers use.
+Configure the claim names when your provider puts groups under a custom claim,
+such as the URI-style claims that Auth0 and Okta often use, or puts roles in a
+separate claim, such as Microsoft Entra ID app roles in `roles`:
+
+```json title="authz-config.json"
+{
+  "version": "1.0",
+  "type": "cedarv1",
+  "cedar": {
+    "policies": [
+      "permit(principal in THVGroup::\"mcp-developers\", action, resource);"
+    ],
+    "entities_json": "[]",
+    "group_claim_name": "groups",
+    "role_claim_name": "roles"
+  }
+}
+```
+
+In Kubernetes, set the same options as `groupClaimName` and `roleClaimName` on
+the workload's `authzConfig`. For the resolution order, nested claim names, and
+the Kubernetes field mapping, see
+[How groups are resolved](../reference/authz-policy-reference.mdx#how-groups-are-resolved).
+
+## Scope policies to a server
+
+ToolHive makes each tool, prompt, and resource a child of an `MCP` entity named
+after its MCP server, so one policy set can grant different access per server:
 
 ```text
 // Only allow the "data-team" group to call tools on the analytics server
@@ -232,27 +181,11 @@ forbid(
 };
 ```
 
-Server-scoped policies are useful when a single Cedar policy set is shared
-across multiple MCP servers but you need different access levels per server.
+On a VirtualMCPServer, the `MCP` entity is the vMCP's own name. To scope a
+policy to one backend's tools, use `resource in Backend::"<BACKEND_NAME>"`; see
+[Backend-scoped tools on a VirtualMCPServer](../reference/authz-policy-reference.mdx#backend-scoped-tools-on-a-virtualmcpserver).
 
-### Attribute-based access control (ABAC)
-
-ABAC policies use multiple attributes to make fine-grained decisions:
-
-```text
-permit(principal, action == Action::"call_tool", resource == Tool::"sensitive_data") when {
-  principal.claim_roles.contains("data_analyst") &&
-  resource.arg_data_level.lessThanOrEqual(principal.claim_clearance_level)
-};
-```
-
-This policy allows data analysts to access sensitive data, but only if their
-clearance level is sufficient. JSON numbers become Cedar `decimal` values, so
-compare them with decimal methods such as `lessThanOrEqual` rather than `<=`,
-which raises an error on a decimal and denies the request. ABAC provides the
-most flexibility for complex security requirements.
-
-## Tool annotation policies
+## Write policies on tool annotations
 
 MCP servers can declare behavioral hints on their tools using
 [annotations](https://modelcontextprotocol.io/docs/specification/2025-06-18/server/tools#annotations).
@@ -262,17 +195,12 @@ ToolHive makes these annotations available as resource attributes during
 
 On `tools/call`, a hint the tool doesn't declare takes the MCP default, which
 assumes the riskiest behavior. A call also sees only the hints that its own MCP
-session received from `tools/list`. Guard annotation attributes with Cedar's
-`has` operator so your policies evaluate cleanly during list filtering, where
-undeclared hints are absent. For the defaults and session rules, see
+session received from `tools/list`. Guard annotation attributes with `has` (see
+[Design secure policies](#design-secure-policies)). For the defaults and session
+rules, see
 [Tool annotation attributes](../reference/authz-policy-reference.mdx#tool-annotation-attributes).
 
-### Annotation policy examples
-
-#### Allow non-destructive, closed-world tools
-
-This pattern is useful when you want to allow tools that are both safe to run
-and operate within a controlled environment:
+Allow tools that are both non-destructive and limited to a closed environment:
 
 ```text
 permit(
@@ -285,7 +213,7 @@ permit(
 };
 ```
 
-#### Block destructive tools for non-admin users
+Block destructive tools for everyone except admins:
 
 ```text
 forbid(
@@ -301,9 +229,9 @@ forbid(
 Because undeclared hints take the MCP defaults on `tools/call`, this rule also
 blocks tools that declare neither `destructiveHint` nor `readOnlyHint: true`.
 
-## Real-world policy profiles
+## Start from a policy profile
 
-These profiles represent common authorization patterns. They progress from most
+These profiles cover common authorization postures. They progress from most
 restrictive to least restrictive.
 
 ### Observe profile (read-only)
@@ -320,18 +248,9 @@ cedar:
   entities_json: '[]'
 ```
 
-This profile is useful for monitoring or auditing scenarios where clients need
-access to prompts and data resources without executing any tools.
-
-:::note
-
-Because `tools/list` responses are
-[filtered](../reference/authz-policy-reference.mdx#list-operation-filtering)
-based on `call_tool` policies, tools won't appear in list responses under this
-profile. Prompts and resources appear normally because `get_prompt` and
-`read_resource` policies are present.
-
-:::
+This profile suits monitoring or auditing, where clients need prompts and data
+resources without running any tools. Because no `call_tool` policy permits
+anything, `tools/list` responses are empty under this profile.
 
 ### Safe tools profile
 
@@ -359,13 +278,8 @@ cedar:
   entities_json: '[]'
 ```
 
-:::tip
-
-Tools that omit all annotation attributes are denied under this profile,
-preserving a conservative default-deny posture. Only tools that explicitly
-declare safe annotations are allowed.
-
-:::
+Tools that declare no annotations are denied under this profile. Only tools that
+explicitly declare safe annotations are allowed.
 
 ### Tool allowlist profile
 
@@ -391,7 +305,7 @@ cedar:
 ### RBAC with annotation guardrails
 
 Combine role-based access with annotation checks. Admins get full access, while
-regular users are restricted to safe tools:
+regular users are restricted to read-only tools:
 
 ```yaml title="authz-rbac-annotations.yaml"
 version: '1.0'
@@ -414,10 +328,8 @@ cedar:
 
 ## Working with JWT claims
 
-JWT claims from your identity provider become available in policies with a
-`claim_` prefix. You can use these claims in two ways:
-
-**On the principal entity:**
+Every claim in the caller's token is available with a `claim_` prefix, on both
+the principal and the context. These two conditions read the same value:
 
 ```text
 permit(principal, action == Action::"call_tool", resource == Tool::"weather") when {
@@ -425,32 +337,26 @@ permit(principal, action == Action::"call_tool", resource == Tool::"weather") wh
 };
 ```
 
-**In the context:**
-
 ```text
 permit(principal, action == Action::"call_tool", resource == Tool::"weather") when {
   context.claim_name == "John Doe"
 };
 ```
 
-Both approaches work identically. Choose the one that makes your policies more
-readable.
-
-### Nested claims
-
 Nested map and array claims become Cedar records and sets, so you can read them
-with the same dot access shown above (for example `context.claim_act.sub`).
-Guard a nested claim with `has` before reading it, since an absent claim causes
-an evaluation error, which ToolHive treats as a deny. See
-[Claim type mapping](../reference/authz-policy-reference.mdx#claim-type-mapping)
-for the full set of conversions, including the nesting depth limit.
+with dot access (for example `context.claim_act.sub`). Guard a claim that some
+tokens omit with `has` (see [Design secure policies](#design-secure-policies)).
+Claims keep the JSON type the token sends, and numbers become Cedar `decimal`
+values. See
+[Principal attributes](../reference/authz-policy-reference.mdx#principal-attributes)
+and
+[Claim type mapping](../reference/authz-policy-reference.mdx#claim-type-mapping).
 
 ## Working with tool arguments
 
-Tool arguments become available in policies with an `arg_` prefix. This lets you
-create policies based on the specific parameters of requests:
-
-**On the resource entity:**
+Tool and prompt arguments are available with an `arg_` prefix, on both the
+resource and the context. This policy allows weather lookups only for two
+cities:
 
 ```text
 permit(principal, action == Action::"call_tool", resource == Tool::"weather") when {
@@ -458,93 +364,52 @@ permit(principal, action == Action::"call_tool", resource == Tool::"weather") wh
 };
 ```
 
-**In the context:**
+Combine arguments with claims for attribute-based rules. This policy lets data
+analysts call a tool only when the requested data level is within their
+clearance:
 
 ```text
-permit(principal, action == Action::"call_tool", resource == Tool::"weather") when {
-  context.arg_location == "New York" || context.arg_location == "London"
+permit(principal, action == Action::"call_tool", resource == Tool::"sensitive_data") when {
+  principal.claim_roles.contains("data_analyst") &&
+  resource.arg_data_level.lessThanOrEqual(principal.claim_clearance_level)
 };
 ```
 
-This policy allows weather tool calls only for specific locations, demonstrating
-how you can control access based on request parameters.
+JSON numbers become Cedar `decimal` values, so compare them with decimal methods
+such as `lessThanOrEqual` rather than `<=`, which raises an error on a decimal
+and denies the request. Object and array arguments aren't available directly;
+check `arg_<key>_present` instead. See
+[Argument preprocessing](../reference/authz-policy-reference.mdx#argument-preprocessing).
 
-## JSON request requirement
+## Attach your own attributes to tools
 
-When Cedar authorization is enabled, every MCP `POST` request must identify its
-body as JSON. Use `Content-Type: application/json`; media type matching is
-case-insensitive, and parameters such as `charset=utf-8` are accepted. A missing
-header, a non-JSON media type, or a near match such as `application/json-rpc`
-returns `400 Invalid or malformed MCP request` before ToolHive forwards the
-request.
+To key policies on data that neither the token nor the request carries, such as
+a tool's owning tenant, declare the attribute on the tool in `entities_json`:
 
-ToolHive reads MCP request bodies as UTF-8. It returns `400` for a `POST` that
-declares a charset other than UTF-8 or US-ASCII, declares an empty or ambiguous
-charset, or carries a `Content-Encoding` such as `gzip`. It rejects a body that
-isn't valid UTF-8 as malformed.
-
-This requirement applies to the transparent proxy and standard MCP endpoints. If
-a backend also exposes non-MCP form or upload endpoints, route those endpoints
-outside a Cedar-enabled transparent proxy.
-
-## List operations and filtering
-
-List operations (`tools/list`, `prompts/list`, `resources/list`, and
-`resources/templates/list`) bypass request-level authorization entirely.
-ToolHive forwards the list request to the MCP server, then automatically filters
-the response based on what the caller is authorized to access:
-
-- `tools/list` shows only tools the user can call (based on `call_tool`
-  policies), plus tools that a `read_tool` policy makes visible
-- `prompts/list` shows only prompts the user can get (based on `get_prompt`
-  policies)
-- `resources/list` shows only resources the user can read (based on
-  `read_resource` policies)
-- `resources/templates/list` shows only resource templates whose URI template
-  the user can read (based on `read_resource` policies)
-
-You don't need to write explicit policies for list operations. Instead, focus on
-the underlying access policies, and the lists will be filtered automatically.
-
-For example, if you have this policy:
-
-```text
-permit(principal, action == Action::"call_tool", resource == Tool::"weather");
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  policies:
+    - |
+      permit(principal, action == Action::"call_tool", resource) when {
+        resource has tenant_id && resource.tenant_id == principal.claim_tenant_id
+      };
+  entities_json: |
+    [
+      {
+        "uid": { "type": "Tool", "id": "billing_report" },
+        "attrs": { "tenant_id": "acme" },
+        "parents": []
+      }
+    ]
 ```
 
-Then `tools/list` will only show the "weather" tool for that user.
-
-To list a tool without allowing every call, such as a tool whose `call_tool`
-permit checks its arguments, add a permit for `Action::"read_tool"`. A
-`read_tool` permit only controls visibility. See
-[Control tool visibility with `read_tool`](../reference/authz-policy-reference.mdx#control-tool-visibility-with-read_tool).
-
-## Optimizer meta-tool enforcement
-
-When the [optimizer](../guides-vmcp/optimizer.mdx) is enabled alongside Cedar
-authorization, Cedar policies cover the optimizer's `find_tool` and `call_tool`
-meta-tools:
-
-- **`tools/list`**: The meta-tools (`find_tool`, `call_tool`) pass through Cedar
-  filtering. Real backend tools are filtered as before.
-- **`tools/call` with `call_tool`**: Cedar extracts the inner `tool_name`
-  argument and authorizes the actual backend tool before execution. Your
-  existing per-tool policies apply transparently.
-- **`tools/call` with `find_tool`**: The response is filtered through Cedar so
-  clients cannot discover unauthorized tools via search.
-
-You don't need to write separate policies for the meta-tools themselves. Your
-existing `call_tool` policies on backend tools are enforced automatically when
-the optimizer routes calls.
-
-:::warning[Review policies when enabling Cedar with the optimizer]
-
-If you enable Cedar on a deployment that already uses the optimizer, ensure your
-backend tool policies are comprehensive. Previously unchecked operations are now
-subject to default-deny authorization. Tools that were accessible without
-policies before may now be denied.
-
-:::
+Callers can call only the tools that belong to their tenant. This doesn't
+separate tenants' data inside a tool; see
+[What policies decide on](#what-policies-decide-on). Attributes you declare take
+precedence over values from tokens, arguments, or the MCP server; see
+[Custom static entities](../reference/authz-policy-reference.mdx#custom-static-entities).
 
 ## What policies decide on
 
@@ -553,8 +418,8 @@ resource, and its arguments. When a mutating webhook rewrites the request, Cedar
 evaluates the rewritten version; see
 [Ordering with Cedar authorization and audit](../guides-cli/webhooks.mdx#ordering-with-cedar-authorization-and-audit).
 Cedar doesn't see or limit what the MCP server or its backend does while
-carrying out a permitted call, and apart from the list operations and
-`find_tool` described above, it doesn't filter responses.
+carrying out a permitted call, and apart from list operations and the
+optimizer's `find_tool`, it doesn't filter responses.
 
 This matters when an MCP server reaches its backend with one shared credential
 for every user, such as a static API key or service account token. A policy that
@@ -572,102 +437,24 @@ authorization server; see [Backend authentication](./backend-auth.mdx). To
 confine an agent to a subset of its own user's objects, use narrower credentials
 from the backend itself, such as a token scoped to one repository.
 
-## Upstream identity provider claims
+## Policies with the embedded authorization server
 
-When using the
-[embedded authorization server](./auth-framework.mdx#embedded-authorization-server),
-Cedar policies can reference claims from the upstream identity provider token
-(for example, GitHub `login` or Okta `groups`). This enables group-based
-authorization using your organization's existing identity provider groups.
+With the [embedded authorization server](./embedded-auth-server.mdx), the client
+presents a ToolHive-issued token, but Cedar evaluates the claims from the
+primary upstream identity provider, such as GitHub `login` or Okta `groups`.
+Groups and roles are resolved from those claims as described in
+[Use your identity provider's group or role claim](#use-your-identity-providers-group-or-role-claim),
+so policies like `principal in THVGroup::"engineering"` use your organization's
+existing groups.
 
-### Group-based authorization
-
-The Cedar authorizer extracts group membership from upstream tokens using
-configurable claim names. By default, it looks for `groups`, `roles`, and
-`cognito:groups` claims. Groups are mapped to `THVGroup` parent entities, so you
-can write policies like:
-
-```text
-permit(
-  principal in THVGroup::"engineering",
-  action == Action::"call_tool",
-  resource
-);
-```
-
-This permits any user in the "engineering" group to call any tool.
-
-### Custom group claim names
-
-If your identity provider uses a non-standard claim name for groups (for
-example, Auth0 and Okta often use URI-style claims like
-`https://example.com/groups`), set the `group_claim_name` option in your Cedar
-configuration:
-
-```json
-{
-  "version": "1.0",
-  "type": "cedarv1",
-  "cedar": {
-    "policies": [
-      "permit(principal in THVGroup::\"engineering\", action, resource);"
-    ],
-    "entities_json": "[]",
-    "group_claim_name": "https://example.com/groups"
-  }
-}
-```
-
-When `group_claim_name` is set, it takes priority over the well-known defaults.
-When it is empty (the default), ToolHive checks `groups`, `roles`, and
-`cognito:groups` in order.
-
-### Configuring a custom role claim
-
-If your identity provider issues role claims in a separate JWT field from group
-claims, configure the `role_claim_name` field. This is common with providers
-like Microsoft Entra ID, which uses a dedicated `roles` claim for application
-roles:
-
-```json
-{
-  "version": "1.0",
-  "type": "cedarv1",
-  "cedar": {
-    "policies": [
-      "permit(principal in THVGroup::\"tool-users\", action, resource);"
-    ],
-    "entities_json": "[]",
-    "group_claim_name": "groups",
-    "role_claim_name": "roles"
-  }
-}
-```
-
-With both fields configured, ToolHive extracts group membership from the
-`groups` claim and role membership from the `roles` claim. Both are mapped to
-`THVGroup` parent entities, so you can write policies that reference either
-groups or roles using the same `principal in THVGroup::"..."` syntax.
-
-### How it works
-
-1. The embedded authorization server authenticates the user with your upstream
-   identity provider and issues a ToolHive JWT.
-2. The Cedar authorizer reads claims from the primary upstream provider's access
-   token, and fills any claim that token omits from the same provider's ID token
-   (see
-   [Claims from the upstream ID token](#claims-from-the-upstream-id-token)).
-3. Group claims are extracted and used to build `THVGroup` parent entities for
-   the principal.
-4. Policies using `principal in THVGroup::"<group>"` evaluate correctly.
-
-If the upstream access token is opaque rather than a JWT, as Google and GitHub
-access tokens are, the authorizer evaluates the claims in the upstream ID token
-instead. The principal is the ID token's `sub`, and group and role claims come
-from the ID token. If the provider returned no ID token, as with GitHub, the
-authorizer falls back to the claims in the ToolHive-issued token, and the
-principal is ToolHive's internal user ID. An ID token that can't be parsed
-denies the request.
+Cedar reads the claims in the upstream access token and fills the gaps from the
+upstream ID token, as the next section describes. If the upstream access token
+is opaque rather than a JWT, as Google and GitHub access tokens are, Cedar
+evaluates the claims in the upstream ID token instead, and the principal is the
+ID token's `sub`. If the provider returned no ID token, as with GitHub, Cedar
+falls back to the claims in the ToolHive-issued token, and the principal is
+ToolHive's internal user ID. An ID token that can't be parsed denies the
+request.
 
 To match the MCP client that presented the token, use the `thv_client_id`
 (String) and `thv_scopes` (Set of Strings) attributes, available on the
@@ -715,8 +502,7 @@ filled group or claim can start matching, and an `unless` clause or a
 `!(principal has claim_<name>)` condition can stop matching. A newly filled
 claim with an unexpected type makes a policy error, which denies the request
 even when another policy permits it. Review your `permit` and `forbid` rules
-against [Designing secure policies](#designing-secure-policies) before you
-upgrade.
+against [Design secure policies](#design-secure-policies) before you upgrade.
 
 :::
 
@@ -752,41 +538,21 @@ token alone, put groups in the access token only.
 
 :::
 
-## Policy evaluation and secure defaults
+## Design secure policies
 
-Understanding how Cedar evaluates policies helps you write more effective and
-secure authorization rules.
+**Start with least privilege.** Default deny already blocks everything, so add
+`permit` policies for what callers need rather than starting broad and carving
+exceptions out.
 
-### Evaluation order
+**Use `forbid` sparingly.** A `forbid` overrides every `permit`, which makes a
+policy set harder to reason about. In most cases, default deny is enough.
 
-ToolHive's policy evaluation follows a secure-by-default, least-privilege model:
+**Guard annotation access with `has`.** Use `resource has <attr>` before reading
+an annotation attribute. Many MCP servers set only some annotations, and during
+list filtering an unguarded read of a missing attribute is an evaluation error,
+which denies the request.
 
-1. **Deny precedence:** If any `forbid` policy matches, the request is denied
-2. **Permit evaluation:** If any `permit` policy matches, the request is
-   authorized
-3. **Default deny:** If no policy matches, the request is denied
-
-This means that `forbid` policies always override `permit` policies, and any
-request not explicitly permitted is denied. This approach minimizes risk and
-ensures that only authorized actions are allowed.
-
-### Designing secure policies
-
-When writing policies, follow these principles:
-
-**Start with least privilege:** Begin by denying everything, then add specific
-permissions as needed. This approach is more secure than starting with broad
-permissions and then trying to restrict them.
-
-**Use explicit deny sparingly:** While `forbid` policies can be useful, they can
-also make your policy set harder to understand. In most cases, the default deny
-behavior is sufficient.
-
-**Guard annotation access with `has`:** Always use `resource has <attr>` before
-accessing annotation attributes. Many MCP servers only set some annotations, and
-unguarded access causes evaluation errors that result in a deny.
-
-**Guard claim access with `has`:** With the embedded authorization server, a
+**Guard claim access with `has`.** With the embedded authorization server, a
 claim that the access token omits is filled from the upstream ID token when the
 ID token carries it. Guard claim access with `principal has claim_<name>`, and
 confirm that `unless` clauses and `!(principal has claim_<name>)` conditions
@@ -795,152 +561,123 @@ see
 [Claim type mapping](../reference/authz-policy-reference.mdx#claim-type-mapping).
 A type mismatch is an evaluation error, which denies the request.
 
-**Test your policies:** Always test policies with real requests to ensure they
-work as expected. Pay special attention to edge cases and error conditions.
+## Test your policies
 
-## Advanced policy examples
+Test a policy set with real tokens before you rely on it: one for a caller your
+policies should allow, and one for a caller they should deny. Run the MCP server
+with authentication and your policy file first, using the
+[CLI](../guides-cli/auth.mdx) or
+[Kubernetes](../guides-k8s/authorization-k8s.mdx) guide.
 
-### Multi-tenant environments
+1. Set the server's MCP endpoint and a caller's access token, then start an MCP
+   session and save its ID:
 
-In multi-tenant environments, you can use custom entity attributes in
-`entities_json` to isolate tenants:
+   ```bash
+   MCP_URL=<MCP_SERVER_URL>   # for example, http://localhost:8080/mcp
+   TOKEN=<ACCESS_TOKEN>
 
-```text
-permit(principal, action == Action::"call_tool", resource) when {
-  resource.tenant_id == principal.claim_tenant_id
-};
-```
+   SESSION_ID=$(curl -s -o /dev/null -D - "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}' \
+     | awk 'tolower($1) == "mcp-session-id:" {print $2}' | tr -d '\r')
 
-This ensures that clients can only call tools belonging to their tenant. It
-doesn't separate tenants' data inside a tool; see
-[What policies decide on](#what-policies-decide-on). You must define the
-`tenant_id` attribute on each tool entity in `entities_json` for this pattern to
-work.
+   curl -s "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -H "Mcp-Session-Id: $SESSION_ID" \
+     -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+   ```
 
-### Data sensitivity levels
+2. List the tools. The response includes only the tools this caller's policies
+   permit:
 
-For data with different sensitivity levels:
+   ```bash
+   curl -s "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -H "Mcp-Session-Id: $SESSION_ID" \
+     -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+   ```
 
-```text
-permit(principal, action == Action::"call_tool", resource == Tool::"data_access") when {
-  resource.arg_data_sensitivity.lessThanOrEqual(principal.claim_clearance_level)
-};
-```
+3. Call a tool the caller shouldn't be able to use:
 
-This permits a call only when the sensitivity level the client requests is
-within its clearance level. The policy checks the level in the request, not the
-data the backend returns.
+   ```bash
+   curl -s -w '\nHTTP %{http_code}\n' "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -H "Mcp-Session-Id: $SESSION_ID" \
+     -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"<TOOL_NAME>","arguments":{}}}'
+   ```
 
-### Argument-scoped access
+   ToolHive refuses the call before it reaches the MCP server:
 
-Restrict a tool to specific argument values:
+   ```text
+   {"jsonrpc":"2.0","id":3,"error":{"code":403,"message":"Unauthorized"}}
+   HTTP 403
+   ```
 
-```text
-permit(principal, action == Action::"call_tool", resource == Tool::"calculator") when {
-  resource.arg_operation == "add" || resource.arg_operation == "subtract"
-};
-```
+4. Repeat the steps with the other caller's token and confirm that the same call
+   succeeds and the tool list matches what that caller should see.
 
-This permits calling the calculator tool, but only for the "add" and "subtract"
-operations.
-
-## Entity attributes
-
-Cedar entities can have attributes that can be used in policy conditions. The
-authorization middleware automatically adds JWT claims as attributes of the
-principal entity, and tool arguments and annotations as attributes of the
-resource entity. It also adds parents: group memberships on the principal, and
-the MCP server (and vMCP backend) on the resource.
-
-You can also define custom entities with attributes in the `entities_json` field
-of the configuration file:
-
-```yaml title="authz-config.yaml"
-version: '1.0'
-type: cedarv1
-cedar:
-  policies:
-    - |
-      permit(principal, action == Action::"call_tool", resource) when {
-        resource has owner && resource.owner == principal.claim_sub
-      };
-  entities_json: |
-    [
-      {
-        "uid": { "type": "Tool", "id": "weather" },
-        "attrs": { "owner": "user123" },
-        "parents": []
-      }
-    ]
-```
-
-This configuration defines a custom entity for the weather tool with an `owner`
-attribute set to `user123`. The policy allows clients to call tools only if they
-own them. ToolHive merges declared entities with the entities it builds for each
-request, and attributes you declare take precedence over values from tokens,
-arguments, or the MCP server; see
-[Custom static entities](../reference/authz-policy-reference.mdx#custom-static-entities).
-
-For the complete list of built-in attributes available on each entity type, see
-the [Authorization policy reference](../reference/authz-policy-reference.mdx).
+The response doesn't say which policy denied the request. To record every
+decision, enable audit logging for the
+[CLI](../guides-cli/configure-mcp-servers.mdx#enable-audit-logging),
+[Kubernetes](../guides-k8s/logging.mdx#enable-audit-logging), or
+[vMCP](../guides-vmcp/audit-logging.mdx). A policy denial produces an event with
+`outcome` set to `denied` and `denial_reason` set to `policy_denied`; see
+[Outcomes](../reference/audit-events.mdx#outcomes).
 
 ## Next steps
 
 - Look up every available entity type, action, and attribute in the
   [Authorization policy reference](../reference/authz-policy-reference.mdx)
-- Set up authentication and authorization for
-  [CLI-managed MCP servers](../guides-cli/auth.mdx) or
+- Attach your policies to [CLI-managed MCP servers](../guides-cli/auth.mdx) or
   [Kubernetes-deployed MCP servers](../guides-k8s/authorization-k8s.mdx)
 - Follow the end-to-end
   [Role-based authorization with Okta](../integrations/okta.mdx) tutorial
 
 ## Related information
 
-- [Authentication and authorization framework](./auth-framework.mdx) -
-  Conceptual overview of ToolHive's auth architecture
-- [Cedar documentation](https://docs.cedarpolicy.com/) - Official Cedar policy
-  language reference
+- [Authentication and authorization](./auth-framework.mdx) - how authentication
+  and authorization fit together in ToolHive
+- [Cedar documentation](https://docs.cedarpolicy.com/) - the official Cedar
+  policy language reference
 
-## Troubleshooting policies
+## Troubleshooting
 
-When policies don't work as expected, follow this systematic approach:
+<AuthTroubleshooting />
 
-### Request is denied unexpectedly
+<details>
+<summary>JWT claims aren't available in policies</summary>
 
-1. **Check policy syntax:** Ensure your policies are correctly formatted and use
-   valid Cedar syntax.
-2. **Verify entity matching:** Confirm that the principal, action, and resource
-   in your policies match the actual values in the request.
-3. **Check `has` guards:** If your policy references annotation attributes
-   (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`),
-   ensure you're using `resource has <attr>` before accessing them. A missing
-   attribute causes an evaluation error, which ToolHive treats as a deny.
-4. **Test conditions:** Check that any conditions in your policies are satisfied
-   by the request context.
-5. **Remember default deny:** If no policy explicitly permits the request, it
-   will be denied.
+1. Confirm authentication is configured. Authorization reads claims from the
+   token that authentication validated.
+2. Decode the token and check that it carries the claim you reference. With the
+   embedded authorization server, also check the upstream ID token.
+3. Reference the claim with the `claim_` prefix, for example
+   `principal.claim_email`.
 
-### JWT claims are not available
+</details>
 
-1. **Verify JWT middleware:** Ensure that JWT authentication is configured
-   correctly and running before authorization.
-2. **Check token claims:** Verify that the JWT token contains the expected
-   claims.
-3. **Use correct prefix:** Remember that JWT claims are available with a
-   `claim_` prefix.
+<details>
+<summary>Tool arguments aren't available in policies</summary>
 
-### Tool arguments are not available
+1. Reference the argument with the `arg_` prefix, using the exact argument name
+   from the request, for example `resource.arg_location`.
+2. Object and array arguments aren't available directly. Check
+   `arg_<key>_present == true` instead.
+3. Compare numeric arguments as decimals, for example
+   `resource.arg_limit == decimal("10.0")`.
 
-1. **Check request format:** Ensure that tool arguments are correctly specified
-   in the request.
-2. **Use correct prefix:** Remember that tool arguments are available with an
-   `arg_` prefix.
-3. **Verify argument names:** Confirm that the argument names in your policies
-   match those in the actual requests.
-4. **Check argument types:** Complex arguments (objects, arrays) are not
-   available directly. Instead, check for `arg_<key>_present == true`.
+</details>
 
-### Tool annotations don't match what the server declares
+<details>
+<summary>Tool annotations don't match what the server declares</summary>
 
 1. **Check MCP server support:** Not all MCP servers set annotation hints on
    their tools. Check the server's `tools/list` response to see which
@@ -952,20 +689,10 @@ When policies don't work as expected, follow this systematic approach:
    calling. See
    [Hints are scoped to the MCP session](../reference/authz-policy-reference.mdx#hints-are-scoped-to-the-mcp-session)
    for the affected callers and workarounds.
-3. **Use `has` guards:** During list filtering, a missing annotation attribute
-   doesn't exist on the entity, so check `resource has readOnlyHint` before
-   accessing `resource.readOnlyHint`.
+3. **Use `has` guards:** Check `resource has readOnlyHint` before accessing
+   `resource.readOnlyHint`; see
+   [Design secure policies](#design-secure-policies).
 4. **Verify annotation source:** Annotations come from the MCP server's
    `tools/list` response, not from the client's `tools/call` request.
 
-### Groups are not working
-
-1. **Check JWT claims:** Verify that your JWT token contains a group claim
-   (`groups`, `roles`, or `cognito:groups`). With the embedded authorization
-   server, also check the upstream ID token, which supplies the group claims
-   when the access token carries none.
-2. **Configure custom claim name:** If your identity provider uses a
-   non-standard claim name, set `group_claim_name` in the Cedar configuration.
-3. **Use correct syntax:** Use `principal in THVGroup::"group-name"` rather than
-   `principal.claim_groups.contains("group-name")`. Both evaluate correctly, but
-   the `in` syntax is the idiomatic Cedar approach for group membership.
+</details>
