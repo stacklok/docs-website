@@ -28,7 +28,7 @@ each have one home.
   procedure that completes them.
 - **No Resources silo.** All former Resources content is in the ToolHive
   sidebar. Third-party integration pages sit under the surface they apply to and
-  are listed on the landing page. Shared explanations sit under Across ToolHive
+  are listed on the landing page. Shared explanations sit under Concepts
   (Understand ToolHive, Security and identity, Observability). FAQ, support, and
   contribution material sit under Help.
 - **Folders describe content kind; the sidebar describes the journey.** Files

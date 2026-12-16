@@ -158,8 +158,8 @@ Keep the five surfaces as the homes for procedures, and change everything
 around them:
 
 1. Fold Resources into the ToolHive sidebar. Integration pages go under the
-   surface they apply to; shared explanations go in a small Across ToolHive
-   area (Understand ToolHive, Security and identity, Observability); FAQ and
+   surface they apply to; shared explanations go in a small Concepts area
+   (Understand ToolHive, Security and identity, Observability); FAQ and
    support go under Help.
 2. Give every explanation one home in `concepts/`, including one canonical
    explanation per component. Retire the separate section intro pages.

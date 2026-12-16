@@ -83,7 +83,7 @@ The documentation should be accessible to a wide range of technical users, inclu
 
 ## Information architecture
 
-This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. ToolHive procedures are organized by **product surface** (UI, CLI, Kubernetes Operator, vMCP, Registry Server), because the steps genuinely differ per surface. Shared explanations have **one canonical home** under Across ToolHive, and procedures link to them instead of re-explaining. The rationale and the alternatives considered are in `internal/information-architecture/README.md`.
+This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. ToolHive procedures are organized by **product surface** (UI, CLI, Kubernetes Operator, vMCP, Registry Server), because the steps genuinely differ per surface. Shared explanations have **one canonical home** under Concepts, and procedures link to them instead of re-explaining. The rationale and the alternatives considered are in `internal/information-architecture/README.md`.
 
 All documentation lives under `docs/toolhive/`. Folder paths below are relative to that root.
 
@@ -100,10 +100,9 @@ All documentation lives under `docs/toolhive/`. Folder paths below are relative 
 
 | Sidebar group | What belongs here |
 | --- | --- |
-| Run ToolHive: ToolHive UI, ToolHive CLI, Kubernetes Operator | Procedures for each runtime surface, including third-party integrations that only work on that surface (for example HashiCorp Vault, ngrok, Okta, and AWS STS sit under Kubernetes Operator) |
-| Platform capabilities: Virtual MCP Server, Registry Server | Procedures for the gateway and the registry, including their identity provider pages and tutorials |
-| MCP server guides | Per-server usage guides (auto-generated index) |
-| Across ToolHive: Understand ToolHive, Security and identity, Observability | Canonical explanations, plus the few cross-surface guides (writing Cedar policies, the OpenTelemetry tutorial) |
+| Run ToolHive: ToolHive UI, ToolHive CLI, Kubernetes Operator, MCP server guides | Procedures for each runtime surface, including third-party integrations that only work on that surface (for example HashiCorp Vault, ngrok, Okta, and AWS STS sit under Kubernetes Operator), plus per-server usage guides (auto-generated index) |
+| Gateway and registry: Virtual MCP Server, Registry Server | Procedures for the gateway and the registry, including their identity provider pages and tutorials |
+| Concepts: Understand ToolHive, Security and identity, Observability | Canonical explanations, plus the few cross-surface guides (writing Cedar policies, the OpenTelemetry tutorial) |
 | Reference | Client compatibility, authorization policies, telemetry and audit event dictionaries; generated CLI, CRD, and Helm references nest in their sections |
 | Help | FAQ, support, contributing, and contribution criteria |
 
