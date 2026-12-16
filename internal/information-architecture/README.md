@@ -31,9 +31,9 @@ each have one home.
   are listed on the landing page. Shared explanations sit under Concepts
   (Understand ToolHive, Security and identity, Observability). FAQ, support, and
   contribution material sit under Help.
-- **Folders describe content kind; the sidebar describes the journey.** Files
-  kept their paths unless a page was retired or renamed, so most URLs are
-  unchanged.
+- **Folders match sidebar sections.** Pages that moved into another section
+  moved folders too (for example `integrations/vault.mdx` became
+  `guides-k8s/vault.mdx`), with redirects from the old URLs.
 
 ## Why this model
 
@@ -51,17 +51,18 @@ task-first alternative was built and compared live; see the
 
 ### Navigation and URLs
 
-| Change                                         | Redirect                                       |
-| ---------------------------------------------- | ---------------------------------------------- |
-| Resources navbar item and sidebar removed      | None; pages kept their URLs                    |
-| `guides-vmcp/intro` retired (pilot)            | `/toolhive/concepts/vmcp`                      |
-| `guides-k8s/intro` became the operator concept | `/toolhive/concepts/kubernetes-operator`       |
-| `guides-registry/intro` became `registries`    | `/toolhive/concepts/registries`                |
-| `guides-k8s/connect-clients` renamed           | `/toolhive/guides-k8s/expose-mcp-servers`      |
-| `/toolhive/integrations` generated index       | `/toolhive#integrations` (landing page list)   |
-| `/toolhive/tutorials` generated index          | `/toolhive`                                    |
-| `guides-registry/deploy-operator` removed      | `/toolhive/guides-registry/migrate-to-helm`    |
-| `/toolhive/concepts` generated index           | None; kept as the Understand ToolHive category |
+| Change                                                                      | Redirect                                                   |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Resources navbar item and sidebar removed                                   | None; pages kept their URLs                                |
+| `guides-vmcp/intro` retired (pilot)                                         | `/toolhive/concepts/vmcp`                                  |
+| `guides-k8s/intro` became the operator concept                              | `/toolhive/concepts/kubernetes-operator`                   |
+| `guides-registry/intro` became `registries`                                 | `/toolhive/concepts/registries`                            |
+| `guides-k8s/connect-clients` renamed                                        | `/toolhive/guides-k8s/expose-mcp-servers`                  |
+| `/toolhive/integrations` generated index                                    | `/toolhive#integrations` (landing page list)               |
+| `/toolhive/tutorials` generated index                                       | `/toolhive`                                                |
+| `guides-registry/deploy-operator` removed                                   | `/toolhive/guides-registry/migrate-to-helm`                |
+| Pages in `integrations/` and `tutorials/`, and `concepts/registry-criteria` | The folder of their sidebar section, one redirect per page |
+| `/toolhive/concepts` generated index                                        | None; kept as the Understand ToolHive category             |
 
 The retired Cloud UI notice is no longer in the sidebar, and its URL still
 works. The Registry Server Operator deployment guide was removed because the

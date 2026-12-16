@@ -172,7 +172,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-k8s/run-mcp-k8s',
           'toolhive/guides-k8s/remote-mcp-proxy',
           'toolhive/guides-k8s/mcp-server-entry',
-          'toolhive/integrations/vault',
+          'toolhive/guides-k8s/vault',
           'toolhive/guides-k8s/customize-tools',
         ],
       },
@@ -185,7 +185,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           type: 'doc',
           id: 'toolhive/guides-k8s/expose-mcp-servers',
         },
-        items: ['toolhive/integrations/ingress-ngrok'],
+        items: ['toolhive/guides-k8s/ingress-ngrok'],
       },
       {
         type: 'category',
@@ -200,11 +200,11 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-k8s/authorization-k8s',
-          'toolhive/integrations/okta',
+          'toolhive/guides-k8s/okta',
           'toolhive/guides-k8s/embedded-auth-server-k8s',
           'toolhive/guides-k8s/embedded-auth-server-options',
           'toolhive/guides-k8s/token-exchange-k8s',
-          'toolhive/integrations/aws-sts',
+          'toolhive/guides-k8s/aws-sts',
         ],
       },
       {
@@ -289,11 +289,11 @@ const mcpSidebar: SidebarsConfig[string] = [
               'How to connect Microsoft Entra ID or Okta to vMCP through the embedded authorization server',
             link: {
               type: 'doc',
-              id: 'toolhive/integrations/vmcp-idp-overview',
+              id: 'toolhive/guides-vmcp/identity-providers',
             },
             items: [
-              'toolhive/integrations/vmcp-entra-id',
-              'toolhive/integrations/vmcp-okta',
+              'toolhive/guides-vmcp/entra-id',
+              'toolhive/guides-vmcp/okta',
             ],
           },
           'toolhive/guides-vmcp/delegate-agent-identity',
@@ -309,7 +309,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-vmcp/tool-aggregation',
           'toolhive/guides-vmcp/composite-tools',
           'toolhive/guides-vmcp/optimizer',
-          'toolhive/tutorials/mcp-optimizer',
+          'toolhive/guides-vmcp/optimizer-tutorial',
           'toolhive/guides-vmcp/code-mode',
         ],
       },
@@ -339,7 +339,7 @@ const mcpSidebar: SidebarsConfig[string] = [
     },
     items: [
       'toolhive/guides-registry/quickstart',
-      'toolhive/tutorials/custom-registry',
+      'toolhive/guides-registry/custom-registry',
       {
         type: 'category',
         label: 'Deploy the Registry Server',
@@ -453,7 +453,7 @@ const mcpSidebar: SidebarsConfig[string] = [
       type: 'doc',
       id: 'toolhive/concepts/observability',
     },
-    items: ['toolhive/integrations/opentelemetry'],
+    items: ['toolhive/concepts/opentelemetry'],
   },
 
   {
@@ -506,7 +506,7 @@ const mcpSidebar: SidebarsConfig[string] = [
       type: 'doc',
       id: 'toolhive/contributing',
     },
-    items: ['toolhive/concepts/registry-criteria'],
+    items: ['toolhive/registry-criteria'],
   },
 ];
 

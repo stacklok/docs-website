@@ -196,10 +196,10 @@ Accepted trade-offs:
   groups, auth setup, and telemetry keep a page per surface, because the steps
   differ. Shared explanation inside those pages moved to the owning concept or
   reference page, which limits drift.
-- **File paths don't always match the sidebar.** Pages kept their URLs when
-  they moved in navigation. For example, `integrations/vault.mdx` appears under
-  Kubernetes Operator. The rule is that folders describe the kind of content
-  and the sidebar describes the reader's journey.
+- **Some URLs changed.** Folders follow sidebar sections so contributors and
+  agents find files where the navigation shows them. The pages that moved
+  sections (the former `integrations/` and `tutorials/` folders, and
+  `registry-criteria.mdx`) moved folders too, with redirects from the old URLs.
 - **"Readers choose a surface once" fits repeat local use, not every
   journey.** Someone handed a team's endpoint, or operating a gateway across
   the Kubernetes Operator and vMCP pages, crosses surfaces by design. Those

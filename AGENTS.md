@@ -106,16 +106,15 @@ All documentation lives under `docs/toolhive/`. Folder paths below are relative 
 | Reference | Client compatibility, authorization policies, telemetry and audit event dictionaries; generated CLI, CRD, and Helm references nest in their sections |
 | Help | FAQ, support, contributing, and contribution criteria |
 
-**Folders describe the kind of content; the sidebar describes the reader's journey.** A page's file path doesn't have to match its sidebar group. For example, `integrations/vault.mdx` appears under Kubernetes Operator and `tutorials/custom-registry.mdx` under Registry Server. Don't move files just to match navigation; a move changes the URL and needs a redirect (use the `move-page` skill).
+**Folders match sidebar sections.** A page lives in the folder of the sidebar section it appears in, so its file path and URL tell readers and contributors where it belongs. If a page moves to another section, move the file too, with a redirect (use the `move-page` skill).
 
 | Folder | Contents |
 | --- | --- |
-| `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/` | How-to guides and quickstarts for each surface |
-| `concepts/` | Explanations, one per concept, including each component's canonical explanation (`kubernetes-operator.mdx`, `vmcp.mdx`, `registries.mdx`, `architecture.mdx`) |
-| `integrations/` | Guides for a specific third-party product (place them in the sidebar under the surface they apply to) |
-| `tutorials/` | Guided lessons that don't fit inside a section's quickstart |
-| `reference/` | Hand-written reference pages and generated references |
+| `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/` | Everything in that section: quickstarts, how-to guides, tutorials, and third-party integration guides for that surface (for example `guides-k8s/vault.mdx`, `guides-vmcp/okta.mdx`) |
 | `guides-mcp/` | Per-MCP-server usage guides |
+| `concepts/` | The Concepts section: explanations, one per concept, plus the few cross-surface guides that sit with their concept (`cedar-policies.mdx`, `opentelemetry.mdx`) |
+| `reference/` | Hand-written reference pages and generated references |
+| Root of `docs/toolhive/` | The landing page, cross-surface pages that belong to no single section (`connect-to-a-remote-server.mdx`), and Help pages |
 
 ### Section skeleton
 
@@ -140,7 +139,7 @@ Not every section needs every phase. Once a section has more than a handful of h
 
 - **Surface-specific procedures** go in the relevant product section folder and sidebar category.
 - **Quickstarts** live inside their product section, not in a separate top-level section.
-- **Third-party integration guides** go in `integrations/`, and their sidebar entry goes in the section for the surface they apply to. Add them to the landing page's Integrations list.
+- **Third-party integration guides** go in the folder and sidebar section of the surface they apply to. Add them to the landing page's Integrations list.
 - **Explanations** go in `concepts/`. Before writing one, check whether an existing concept page already owns the topic, and extend it instead.
 - **Material shared by several procedures** (for example, embedded authorization server options shared by `MCPServer` and `VirtualMCPServer`) goes on one shared page or in a partial under `_partials/`, and each procedure links to it or imports it.
 - **Per-MCP-server usage guides** go in `guides-mcp/`.

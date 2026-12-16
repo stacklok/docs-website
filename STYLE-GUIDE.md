@@ -304,10 +304,9 @@ Link to related content in other sections where it adds value. Key patterns:
   compares client authentication, authorization, backend authentication, and the
   embedded authorization server.
 - Product section telemetry pages link to the
-  [OpenTelemetry tutorial](docs/toolhive/integrations/opentelemetry.mdx) for
-  backend setup and to the
-  [telemetry reference](docs/toolhive/reference/telemetry.mdx) for metric and
-  attribute names, instead of copying either.
+  [OpenTelemetry tutorial](docs/toolhive/concepts/opentelemetry.mdx) for backend
+  setup and to the [telemetry reference](docs/toolhive/reference/telemetry.mdx)
+  for metric and attribute names, instead of copying either.
 - Pages that mention the built-in registry, a custom registry file, or the
   Registry Server link to
   [the registries explanation](docs/toolhive/concepts/registries.mdx) instead of

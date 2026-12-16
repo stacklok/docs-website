@@ -41,8 +41,8 @@ A quick tiebreaker: ask what the reader is doing when they open the page. Learni
 
 ## The four modes in this site
 
-- **Tutorial** - a guided lesson where you take responsibility for the reader's success. Quickstarts inside product sections and the pages under `tutorials/`. Read `references/tutorials.md`.
-- **How-to guide** - a recipe for a competent user with a real task. The bulk of the site: `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`, `integrations/`, `guides-mcp/`. Before writing, check AGENTS.md "Information architecture" for which page owns each explanation and reference fact, and link to it instead of repeating it. Read `references/how-to-guides.md`.
+- **Tutorial** - a guided lesson where you take responsibility for the reader's success. Quickstarts and the longer guided lessons inside product sections, such as `guides-vmcp/optimizer-tutorial.mdx`. Read `references/tutorials.md`.
+- **How-to guide** - a recipe for a competent user with a real task. The bulk of the site: `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`, `guides-mcp/`, including third-party integration guides. Before writing, check AGENTS.md "Information architecture" for which page owns each explanation and reference fact, and link to it instead of repeating it. Read `references/how-to-guides.md`.
 - **Reference** - neutral, complete description of the machinery. `reference/` and the reference pages inside product sections. Much of it is auto-generated; check CLAUDE.md's auto-generated content rules before touching anything there. Read `references/reference.md`.
 - **Explanation** - understanding-oriented discussion of concepts, background, and design reasoning. `concepts/`, including each component's canonical explanation (for example `concepts/vmcp.mdx`, `concepts/kubernetes-operator.mdx`, `concepts/registries.mdx`). Read `references/explanation.md`.
 

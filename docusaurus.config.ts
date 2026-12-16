@@ -63,8 +63,6 @@ const config: Config = {
         includeOrder: [
           '/toolhive/concepts/**',
           '/toolhive/guides-*',
-          '/toolhive/tutorials/**',
-          '/toolhive/integrations/**',
           '/toolhive/reference/**',
         ],
         optionalLinks: [
