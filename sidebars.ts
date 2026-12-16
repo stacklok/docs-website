@@ -45,6 +45,11 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-ui/configure-mcp-servers',
+          {
+            type: 'ref',
+            id: 'toolhive/connect-to-a-remote-server',
+            label: "Connect to a team's server",
+          },
           'toolhive/guides-ui/group-management',
           'toolhive/guides-ui/secrets-management',
           'toolhive/guides-ui/network-isolation',
@@ -99,6 +104,7 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-cli/run-remote-mcp-servers',
+          'toolhive/connect-to-a-remote-server',
           'toolhive/guides-cli/configure-mcp-servers',
           'toolhive/guides-cli/manage-mcp-servers',
           'toolhive/guides-cli/group-management',
