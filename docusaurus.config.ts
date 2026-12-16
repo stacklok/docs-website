@@ -305,12 +305,6 @@ const config: Config = {
           label: 'Connector Gateway',
           position: 'left',
         },
-        {
-          type: 'docSidebar',
-          sidebarId: 'resourcesSidebar',
-          label: 'Resources',
-          position: 'left',
-        },
         /* {
           to: '/toolhive/updates',
           label: 'Updates',

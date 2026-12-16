@@ -127,14 +127,25 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       {
         type: 'category',
-        label: 'Advanced workflows',
-        description: 'Build, test, secure, and automate',
-        collapsed: true,
+        label: 'Authentication and authorization',
+        description:
+          'How to secure local MCP servers with OIDC, Cedar policies, token exchange, and webhooks',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-cli/auth',
+        },
         items: [
-          'toolhive/guides-cli/auth',
           'toolhive/guides-cli/token-exchange',
           'toolhive/guides-cli/webhooks',
-          'toolhive/guides-cli/telemetry-and-metrics',
+        ],
+      },
+      'toolhive/guides-cli/telemetry-and-metrics',
+      {
+        type: 'category',
+        label: 'Build and automate',
+        description: 'Build, test, and automate MCP servers with the CLI',
+        collapsed: true,
+        items: [
           'toolhive/guides-cli/test-mcp-servers',
           'toolhive/guides-cli/build-containers',
           'toolhive/guides-cli/advanced-cicd',
@@ -169,13 +180,23 @@ const mcpSidebar: SidebarsConfig[string] = [
       id: 'toolhive/guides-k8s/index',
     },
     items: [
-      'toolhive/guides-k8s/intro',
       'toolhive/guides-k8s/quickstart',
       'toolhive/guides-k8s/deploy-operator',
       'toolhive/guides-k8s/run-mcp-k8s',
+      'toolhive/integrations/vault',
       'toolhive/guides-k8s/remote-mcp-proxy',
       'toolhive/guides-k8s/mcp-server-entry',
-      'toolhive/guides-k8s/connect-clients',
+      {
+        type: 'category',
+        label: 'Expose MCP servers',
+        description:
+          'How to make MCP servers reachable from inside and outside the cluster',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-k8s/expose-mcp-servers',
+        },
+        items: ['toolhive/integrations/ingress-ngrok'],
+      },
       'toolhive/guides-k8s/customize-tools',
       {
         type: 'category',
@@ -189,9 +210,12 @@ const mcpSidebar: SidebarsConfig[string] = [
           id: 'toolhive/guides-k8s/auth-k8s',
         },
         items: [
-          'toolhive/guides-k8s/embedded-auth-server-k8s',
           'toolhive/guides-k8s/authorization-k8s',
+          'toolhive/integrations/okta',
+          'toolhive/guides-k8s/embedded-auth-server-k8s',
+          'toolhive/guides-k8s/embedded-auth-server-options',
           'toolhive/guides-k8s/token-exchange-k8s',
+          'toolhive/integrations/aws-sts',
         ],
       },
       'toolhive/guides-k8s/redis-session-storage',
@@ -245,13 +269,36 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-vmcp/embedded-auth-server-vmcp',
+          {
+            type: 'category',
+            label: 'Identity providers',
+            description:
+              'How to connect Microsoft Entra ID or Okta to vMCP through the embedded authorization server',
+            link: {
+              type: 'doc',
+              id: 'toolhive/integrations/vmcp-idp-overview',
+            },
+            items: [
+              'toolhive/integrations/vmcp-entra-id',
+              'toolhive/integrations/vmcp-okta',
+            ],
+          },
           'toolhive/guides-vmcp/delegate-agent-identity',
           'toolhive/guides-vmcp/accept-workload-assertions',
         ],
       },
       'toolhive/guides-vmcp/tool-aggregation',
       'toolhive/guides-vmcp/composite-tools',
-      'toolhive/guides-vmcp/optimizer',
+      {
+        type: 'category',
+        label: 'Optimizer',
+        description: 'How to reduce tool context with semantic tool discovery',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-vmcp/optimizer',
+        },
+        items: ['toolhive/tutorials/mcp-optimizer'],
+      },
       'toolhive/guides-vmcp/code-mode',
       'toolhive/guides-vmcp/failure-handling',
       'toolhive/guides-vmcp/telemetry-and-metrics',
@@ -270,8 +317,8 @@ const mcpSidebar: SidebarsConfig[string] = [
       id: 'toolhive/guides-registry/index',
     },
     items: [
-      'toolhive/guides-registry/intro',
       'toolhive/guides-registry/quickstart',
+      'toolhive/tutorials/custom-registry',
       {
         type: 'category',
         label: 'Deploy the Registry Server',
@@ -284,6 +331,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-registry/deploy-helm',
           'toolhive/guides-registry/deploy-manual',
           'toolhive/guides-registry/deploy-operator',
+          'toolhive/guides-registry/migrate-to-helm',
         ],
       },
       'toolhive/guides-registry/database',
@@ -308,8 +356,6 @@ const mcpSidebar: SidebarsConfig[string] = [
     ],
   },
 
-  'toolhive/guides-cloud-ui/index',
-
   {
     type: 'category',
     label: 'MCP server guides',
@@ -325,9 +371,60 @@ const mcpSidebar: SidebarsConfig[string] = [
   },
 
   {
+    type: 'html',
+    value: 'Across ToolHive',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  {
     type: 'category',
     label: 'Understand ToolHive',
-    items: ['toolhive/concepts/vmcp'],
+    description: 'How ToolHive, MCP, and its components work',
+    link: {
+      type: 'generated-index',
+      slug: 'toolhive/concepts',
+      title: 'Understand ToolHive',
+      description:
+        'Explanations of how ToolHive and the Model Context Protocol (MCP) work, and how the ToolHive components fit together.',
+    },
+    items: [
+      'toolhive/concepts/architecture',
+      'toolhive/concepts/mcp-primer',
+      'toolhive/concepts/kubernetes-operator',
+      'toolhive/concepts/vmcp',
+      'toolhive/concepts/registries',
+      'toolhive/concepts/groups',
+      'toolhive/concepts/skills',
+      'toolhive/concepts/tool-optimization',
+    ],
+  },
+
+  {
+    type: 'category',
+    label: 'Security and identity',
+    description:
+      'How client authentication, authorization, and backend identity work across ToolHive',
+    link: {
+      type: 'doc',
+      id: 'toolhive/concepts/auth-framework',
+    },
+    items: [
+      'toolhive/concepts/cedar-policies',
+      'toolhive/concepts/backend-auth',
+      'toolhive/concepts/embedded-auth-server',
+    ],
+  },
+
+  {
+    type: 'category',
+    label: 'Observability',
+    description: 'How ToolHive telemetry, metrics, and audit logs work',
+    link: {
+      type: 'doc',
+      id: 'toolhive/concepts/observability',
+    },
+    items: ['toolhive/integrations/opentelemetry'],
   },
 
   {
@@ -353,10 +450,30 @@ const mcpSidebar: SidebarsConfig[string] = [
         id: 'toolhive/reference/authz-policy-reference',
         label: 'Authorization policies',
       },
+      'toolhive/reference/telemetry',
+      'toolhive/reference/audit-events',
     ],
   },
 
-  'toolhive/contributing',
+  {
+    type: 'html',
+    value: 'Help',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'toolhive/faq',
+  'toolhive/support',
+  {
+    type: 'category',
+    label: 'Contribute',
+    link: {
+      type: 'doc',
+      id: 'toolhive/contributing',
+    },
+    items: ['toolhive/concepts/registry-criteria'],
+  },
+  'toolhive/guides-cloud-ui/index',
 ];
 
 const platformSidebar: SidebarsConfig[string] = [
@@ -688,88 +805,6 @@ const aiGatewaySidebar: SidebarsConfig[string] = [
   },
 ];
 
-const resourcesSidebar: SidebarsConfig[string] = [
-  {
-    type: 'category',
-    label: 'Concepts',
-    description: 'Core concepts and architecture of ToolHive and MCP',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/concepts',
-      description:
-        'Learn about the key concepts behind ToolHive and the Model Context Protocol (MCP).',
-    },
-    items: [
-      'toolhive/concepts/mcp-primer',
-      'toolhive/concepts/groups',
-      'toolhive/concepts/tool-optimization',
-      'toolhive/concepts/registry-criteria',
-      'toolhive/concepts/observability',
-      'toolhive/concepts/auth-framework',
-      'toolhive/concepts/cedar-policies',
-      'toolhive/concepts/backend-auth',
-      'toolhive/concepts/embedded-auth-server',
-      'toolhive/concepts/skills',
-    ],
-  },
-
-  {
-    type: 'category',
-    label: 'Integrations',
-    description: 'Connect ToolHive with third-party tools and services',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/integrations',
-      description:
-        'Guides for integrating ToolHive with third-party tools and services like OpenTelemetry, HashiCorp Vault, and ngrok.',
-    },
-    items: [
-      'toolhive/integrations/opentelemetry',
-      'toolhive/integrations/vault',
-      'toolhive/integrations/aws-sts',
-      'toolhive/integrations/ingress-ngrok',
-      'toolhive/integrations/okta',
-      {
-        type: 'category',
-        label: 'Identity provider integration',
-        link: {
-          type: 'doc',
-          id: 'toolhive/integrations/vmcp-idp-overview',
-        },
-        items: [
-          'toolhive/integrations/vmcp-entra-id',
-          'toolhive/integrations/vmcp-okta',
-        ],
-      },
-    ],
-  },
-
-  {
-    type: 'category',
-    label: 'Tutorials',
-    description: 'End-to-end tutorials covering multiple ToolHive components',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/tutorials',
-      description:
-        'End-to-end tutorials that span multiple ToolHive components.',
-    },
-    items: [
-      'toolhive/tutorials/custom-registry',
-      'toolhive/tutorials/mcp-optimizer',
-    ],
-  },
-
-  {
-    type: 'html',
-    value: 'Help',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-  'toolhive/faq',
-  'toolhive/support',
-];
-
 // Stable examples rendered by the real sidebar component for visual tests.
 // Product navigation changes should not require screenshot baseline updates.
 const themePreviewSidebar: SidebarsConfig[string] = [
@@ -810,7 +845,6 @@ const sidebars: SidebarsConfig = {
   mcpSidebar,
   aiGatewaySidebar,
   connectorGatewaySidebar,
-  resourcesSidebar,
 };
 
 export default sidebars;
