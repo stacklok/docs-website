@@ -79,13 +79,16 @@ observed reader behavior.
 | Find FAQ or support                                                         | 2                                        | 1                          |
 | "I use the CLI; where are the CLI docs?"                                    | 2, with CLI pages spread across 5 groups | 1                          |
 
-Task-first won clearly for readers who start from a goal and don't yet know
-which component they need: the first local server, Okta for vMCP, Vault, a
-custom catalog, and comparing the auth layers. Most of those wins came from
-removing the Resources silo and adding routers, which the surface-first design
-also does. Task-first lost for readers who already know their component, which
-is the common case: someone who installed the desktop app, has `thv`, or was
-told to deploy the operator.
+Compared with the old navigation, task-first improved the tasks that start from
+a goal rather than a component: the first local server, Okta for vMCP, Vault, a
+custom catalog, and comparing the auth layers. Most of that improvement came
+from removing the Resources silo and adding routers, which the surface-first
+design also does, so in the table the two designs tie on those tasks or
+surface-first needs fewer selections. Task-first did worse for readers who
+already know their component: someone who installed the desktop app, has
+`thv`, or was told to deploy the operator. Selection counts measure effort, not
+whether a reader recognizes the right first step, so they are one input among
+several.
 
 ### Why task-first was rejected
 
@@ -197,6 +200,12 @@ Accepted trade-offs:
   they moved in navigation. For example, `integrations/vault.mdx` appears under
   Kubernetes Operator. The rule is that folders describe the kind of content
   and the sidebar describes the reader's journey.
+- **"Readers choose a surface once" fits repeat local use, not every
+  journey.** Someone handed a team's endpoint, or operating a gateway across
+  the Kubernetes Operator and vMCP pages, crosses surfaces by design. Those
+  journeys get intent-first entry points instead of a different tree: the
+  guide for connecting to a team's server, the Kubernetes links on the vMCP
+  index, and next steps that branch by resource type.
 
 Benefits observed during implementation:
 

@@ -92,7 +92,7 @@ All documentation lives under `docs/toolhive/`. Folder paths below are relative 
 1. **Route readers to value fast.** The landing page (`index.mdx`) and each section index are task routers: a reader picks a task and reaches the right procedure in one or two selections.
 2. **Procedures live with their surface.** A reader in the CLI section can complete CLI tasks there. Quickstarts, guides, and surface-specific reference live together.
 3. **One home per explanation.** Each concept (what vMCP is, how the operator works, the auth model, telemetry signals) is explained once, in `concepts/`. Procedures keep a sentence or two of orientation and link to the explanation.
-4. **One home per reference fact.** Metric names, audit event fields, policy attributes, and configuration fields live in `reference/` (or generated reference). Guides link to them rather than copying tables.
+4. **One home per reference fact.** Metric names, audit event fields, policy attributes, and configuration fields live in `reference/` (or generated reference). Guides link to them rather than copying tables. The Registry Server is the exception: it's a separately deployed service with its own metric and audit dictionaries, which stay in its guides, and the shared references link to them.
 5. **Forward momentum on every page.** Every how-to guide and tutorial ends with a "Next steps" section linking to the next logical page.
 6. **Progressive disclosure.** Core workflows first, advanced topics grouped separately.
 

@@ -60,7 +60,12 @@ task-first alternative was built and compared live; see the
 | `guides-k8s/connect-clients` renamed           | `/toolhive/guides-k8s/expose-mcp-servers`      |
 | `/toolhive/integrations` generated index       | `/toolhive#integrations` (landing page list)   |
 | `/toolhive/tutorials` generated index          | `/toolhive`                                    |
+| `guides-registry/deploy-operator` removed      | `/toolhive/guides-registry/migrate-to-helm`    |
 | `/toolhive/concepts` generated index           | None; kept as the Understand ToolHive category |
+
+The retired Cloud UI notice is no longer in the sidebar, and its URL still
+works. The Registry Server Operator deployment guide was removed because the
+`MCPRegistry` CRD is deprecated; the migration guide to Helm remains.
 
 Inside each section, how-to guides are grouped by journey phase: the Kubernetes
 Operator into Run MCP servers, Expose MCP servers, Authentication and
@@ -99,10 +104,7 @@ Kubernetes-only.
 
 - **Engineering questions, upstream issues, and untested content:** see
   [open questions](./open-questions.md).
-- **Reader validation:** walkthroughs were editorial estimates, not observed
-  behavior. Check search arrivals and the landing page's task table with real
-  readers, and use observed navigation failures to revise labels. The decision
-  record lists [when to revisit](./decision.md#when-to-revisit).
 - **Possible follow-ups:** a shared secrets concept if local and Kubernetes
   secrets keep diverging; moving FAQ usage-metrics detail into reference; an
-  Operate subcategory for the Kubernetes section's operations pages.
+  in-page option index or a split for the embedded authorization server options
+  page, if readers get lost in it.
