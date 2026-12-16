@@ -16,149 +16,184 @@ const mcpSidebar: SidebarsConfig[string] = [
   'toolhive/index',
   {
     type: 'html',
-    value: 'Run ToolHive',
+    value: 'Get started',
     className: 'sidebar-title',
     defaultStyle: false,
   },
-
+  'toolhive/guides-ui/quickstart',
+  'toolhive/guides-cli/quickstart',
   {
     type: 'category',
-    label: 'ToolHive UI',
-    description: 'How to use the ToolHive desktop application',
-    link: {
-      type: 'doc',
-      id: 'toolhive/guides-ui/index',
-    },
+    label: 'Install ToolHive',
+    description: 'Install the ToolHive desktop app or CLI',
     items: [
-      'toolhive/guides-ui/quickstart',
       'toolhive/guides-ui/install',
-      'toolhive/guides-ui/registry',
+      'toolhive/guides-cli/install',
+      'toolhive/guides-ui/cli-access',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Browse by component',
+    description: 'Task overviews for each ToolHive component',
+    items: [
+      'toolhive/guides-ui/index',
+      'toolhive/guides-cli/index',
       {
-        type: 'category',
-        label: 'Run MCP servers',
-        description: 'How to install and run MCP servers in the ToolHive UI',
-        collapsed: false,
-        collapsible: false,
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-ui/run-mcp-servers',
-        },
-        items: [
-          'toolhive/guides-ui/configure-mcp-servers',
-          'toolhive/guides-ui/group-management',
-          'toolhive/guides-ui/secrets-management',
-          'toolhive/guides-ui/network-isolation',
-          'toolhive/guides-ui/customize-tools',
-        ],
+        type: 'ref',
+        id: 'toolhive/guides-k8s/index',
+        label: 'Kubernetes Operator',
       },
+      {
+        type: 'ref',
+        id: 'toolhive/guides-vmcp/index',
+        label: 'Virtual MCP Server',
+      },
+      {
+        type: 'ref',
+        id: 'toolhive/guides-registry/index',
+        label: 'Registry Server',
+      },
+    ],
+  },
+
+  {
+    type: 'html',
+    value: 'Use MCP servers',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+  {
+    type: 'category',
+    label: 'Find MCP servers',
+    description: 'Search the built-in registry or your own',
+    items: ['toolhive/guides-ui/registry', 'toolhive/guides-cli/registry'],
+  },
+  {
+    type: 'category',
+    label: 'Run MCP servers',
+    description: 'Run MCP servers on your machine',
+    items: [
+      'toolhive/guides-ui/run-mcp-servers',
+      'toolhive/guides-cli/run-mcp-servers',
+      'toolhive/guides-cli/manage-mcp-servers',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Configure MCP servers',
+    description: 'Set environment variables, volumes, transports, and tools',
+    items: [
+      'toolhive/guides-ui/configure-mcp-servers',
+      'toolhive/guides-cli/configure-mcp-servers',
+      'toolhive/guides-ui/customize-tools',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Connect your AI client',
+    description: 'Register AI clients with ToolHive',
+    items: [
       'toolhive/guides-ui/client-configuration',
+      'toolhive/guides-cli/client-configuration',
+    ],
+  },
+  {
+    type: 'category',
+    label: "Connect to a team's server",
+    description: 'Use an MCP server or vMCP endpoint that another team runs',
+    link: { type: 'doc', id: 'toolhive/connect-to-a-remote-server' },
+    items: ['toolhive/guides-cli/run-remote-mcp-servers'],
+  },
+  {
+    type: 'category',
+    label: 'Organize servers into groups',
+    description: 'Group servers and control which clients see them',
+    items: [
+      'toolhive/guides-ui/group-management',
+      'toolhive/guides-cli/group-management',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Manage secrets',
+    description: 'Store API keys and tokens for MCP servers',
+    items: [
+      'toolhive/guides-ui/secrets-management',
+      'toolhive/guides-cli/secrets-management',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Restrict file and network access',
+    description: 'Limit what MCP server containers can reach',
+    items: [
+      'toolhive/guides-ui/network-isolation',
+      'toolhive/guides-cli/network-isolation',
+      'toolhive/guides-cli/custom-permissions',
+      'toolhive/guides-cli/filesystem-access',
+      'toolhive/guides-cli/thvignore',
+    ],
+  },
+  'toolhive/guides-ui/playground',
+
+  {
+    type: 'html',
+    value: 'Skills and plugins',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+  {
+    type: 'category',
+    label: 'Use agent skills',
+    description: 'Install, build, and manage agent skills',
+    items: [
       {
         type: 'category',
-        label: 'Skills',
-        description:
-          'How to install, build, and manage agent skills from the ToolHive UI',
-        collapsed: false,
-        collapsible: false,
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-ui/skills',
-        },
+        label: 'In the UI',
+        link: { type: 'doc', id: 'toolhive/guides-ui/skills' },
         items: [
           'toolhive/guides-ui/skills-browse-install',
           'toolhive/guides-ui/skills-build',
           'toolhive/guides-ui/skills-manage',
         ],
       },
-      'toolhive/guides-ui/playground',
-      'toolhive/guides-ui/cli-access',
+      'toolhive/guides-cli/skills-management',
+    ],
+  },
+  'toolhive/guides-cli/ai-plugins',
+
+  {
+    type: 'category',
+    label: 'Advanced CLI workflows',
+    description: 'Secure, observe, build, test, and automate local MCP servers',
+    collapsed: true,
+    items: [
+      'toolhive/guides-cli/auth',
+      'toolhive/guides-cli/token-exchange',
+      'toolhive/guides-cli/webhooks',
+      'toolhive/guides-cli/telemetry-and-metrics',
+      'toolhive/guides-cli/test-mcp-servers',
+      'toolhive/guides-cli/build-containers',
+      'toolhive/guides-cli/advanced-cicd',
+      {
+        type: 'category',
+        label: 'API server',
+        description: 'How to set up and use the ToolHive API server',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-cli/api-server',
+        },
+        items: ['toolhive/reference/api'],
+      },
     ],
   },
 
   {
-    type: 'category',
-    label: 'ToolHive CLI',
-    description:
-      'How to use the ToolHive CLI for managing MCP servers, skills, and plugins',
-    link: {
-      type: 'doc',
-      id: 'toolhive/guides-cli/index',
-    },
-    items: [
-      'toolhive/guides-cli/quickstart',
-      'toolhive/guides-cli/install',
-      'toolhive/guides-cli/registry',
-      {
-        type: 'category',
-        label: 'Run MCP servers',
-        description: 'How to run MCP servers with the ToolHive CLI',
-        collapsed: false,
-        collapsible: false,
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-cli/run-mcp-servers',
-        },
-        items: [
-          'toolhive/guides-cli/run-remote-mcp-servers',
-          'toolhive/guides-cli/configure-mcp-servers',
-          'toolhive/guides-cli/manage-mcp-servers',
-          'toolhive/guides-cli/group-management',
-          'toolhive/guides-cli/secrets-management',
-        ],
-      },
-      'toolhive/guides-cli/client-configuration',
-      'toolhive/guides-cli/skills-management',
-      'toolhive/guides-cli/ai-plugins',
-      {
-        type: 'category',
-        label: 'Permissions and security',
-        description:
-          'How to configure filesystem and network access for MCP servers',
-        collapsed: false,
-        collapsible: false,
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-cli/custom-permissions',
-        },
-        items: [
-          'toolhive/guides-cli/filesystem-access',
-          'toolhive/guides-cli/thvignore',
-          'toolhive/guides-cli/network-isolation',
-        ],
-      },
-      {
-        type: 'category',
-        label: 'Advanced workflows',
-        description:
-          'Secure, observe, build, test, and automate local MCP servers',
-        collapsed: true,
-        items: [
-          'toolhive/guides-cli/auth',
-          'toolhive/guides-cli/token-exchange',
-          'toolhive/guides-cli/webhooks',
-          'toolhive/guides-cli/telemetry-and-metrics',
-          'toolhive/guides-cli/test-mcp-servers',
-          'toolhive/guides-cli/build-containers',
-          'toolhive/guides-cli/advanced-cicd',
-          {
-            type: 'category',
-            label: 'API server',
-            description: 'How to set up and use the ToolHive API server',
-            link: {
-              type: 'doc',
-              id: 'toolhive/guides-cli/api-server',
-            },
-            items: ['toolhive/reference/api'],
-          },
-        ],
-      },
-      {
-        type: 'category',
-        label: 'Command reference',
-        description: 'Detailed reference for ToolHive CLI commands',
-        collapsed: true,
-        items: buildCliReferenceSidebar(),
-      },
-    ],
+    type: 'html',
+    value: 'Run ToolHive for a team',
+    className: 'sidebar-title',
+    defaultStyle: false,
   },
 
   {
@@ -239,13 +274,6 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       crdSidebar,
     ],
-  },
-
-  {
-    type: 'html',
-    value: 'Platform capabilities',
-    className: 'sidebar-title',
-    defaultStyle: false,
   },
 
   {
@@ -489,6 +517,13 @@ const mcpSidebar: SidebarsConfig[string] = [
       },
       'toolhive/reference/telemetry',
       'toolhive/reference/audit-events',
+      {
+        type: 'category',
+        label: 'CLI commands',
+        description: 'Detailed reference for ToolHive CLI commands',
+        collapsed: true,
+        items: buildCliReferenceSidebar(),
+      },
     ],
   },
 
