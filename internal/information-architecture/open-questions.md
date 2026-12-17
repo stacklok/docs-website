@@ -2,107 +2,49 @@
 
 Consolidating duplicated ToolHive docs in December 2026 meant comparing
 statements that had drifted apart and settling them against ToolHive source.
-Most conflicts were docs errors and were fixed in the docs. The items below need
-someone outside docs: questions engineering should answer, behavior that may be
-worth an upstream issue, and docs content nobody has tested against a running
-system.
+Most conflicts were docs errors and were fixed in the docs. The items below
+needed follow-up beyond the docs: questions about behavior, possible upstream
+issues, and docs content nobody has tested against a running system.
 
-Source citations are to `stacklok/toolhive` at `e46a8f0ee` (v0.80.0). For the
-decision this work implemented, see [the decision record](./decision.md).
+Source citations are to `stacklok/toolhive` at `e46a8f0ee` (v0.80.0) unless
+noted. For the decision this work implemented, see
+[the decision record](./decision.md).
 
-## Questions for engineering
+## Resolved
 
-### Does `disableUpstreamTokenInjection` do anything on a VirtualMCPServer?
+The engineering questions and suspected upstream issues were chased down
+against source at `fc9938617` (ToolHive main, 23 commits past v0.80.0) on
+December 17, 2026.
 
-The docs describe this flag for vMCP in
-`docs/toolhive/guides-vmcp/embedded-auth-server-vmcp.mdx` (section "Skip token
-injection for public backends"). In source, the flag is consumed only in the
-proxy runner path for MCPServer and MCPRemoteProxy:
+| Item                                                                    | Finding                                                                                                                                                                                                        | Tracking                                                                                                                                     |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Does `disableUpstreamTokenInjection` do anything on a VirtualMCPServer? | No. Only the MCPServer and MCPRemoteProxy proxy runner reads it; vMCP sends backends without an outgoing auth strategy an unauthenticated request regardless. The vMCP docs section was removed on this branch | [toolhive#7703](https://github.com/stacklok/toolhive/issues/7703), [docs-website#1448](https://github.com/stacklok/docs-website/issues/1448) |
+| Does an MCPServer need a restart after its auth config changes?         | No. The controller watches `MCPExternalAuthConfig`, regenerates the RunConfig, and rolls the pod through the RunConfig checksum annotation. The restart step predated this branch and was removed here         | [docs-website#1449](https://github.com/stacklok/docs-website/issues/1449)                                                                    |
+| Is `authserver-config.yaml` a supported local interface?                | No. It's how the operator hands the serialized `authserver.RunConfig` to the vMCP pod. The docs keep documenting the embedded authorization server for Kubernetes only                                         | None                                                                                                                                         |
+| `ToolConfigRef` doc comment contradicts the converter                   | Confirmed; the comment flows into the generated CRD reference                                                                                                                                                  | [toolhive#7704](https://github.com/stacklok/toolhive/issues/7704)                                                                            |
+| `spec.config.telemetry` accepted but ignored on a VirtualMCPServer      | Already handled upstream: the field is marked deprecated and the operator emits an `InlineTelemetryIgnored` Warning event (toolhive#6408)                                                                      | None                                                                                                                                         |
+| MCPRemoteProxy `status.externalUrl` is never populated                  | Confirmed                                                                                                                                                                                                      | [toolhive#7705](https://github.com/stacklok/toolhive/issues/7705)                                                                            |
 
-- `pkg/runner/middleware.go:637` checks it, and `:793-810` rejects combining it
-  with token exchange, AWS STS, OBO, or an explicit upstream swap.
-- `pkg/transport/middleware/strip_auth.go:24` handles the stripped-credential
-  case for the same proxy path.
-- The vMCP converter copies it into the run config
-  (`cmd/thv-operator/pkg/controllerutil/authserver.go:1273`), but nothing in
-  `pkg/vmcp` or `cmd/vmcp` reads it.
+## Known design traps
 
-The vMCP section also says vMCP swaps the JWT for an upstream token "by
-default", which contradicts other vMCP pages: backends without an outgoing auth
-strategy receive unauthenticated requests. **Ask:** confirm whether the flag is
-a no-op on vMCP. If so, the docs section should go, and the CRD field may need
-validation or a warning. The docs section was left untouched pending an answer.
-
-### Does an MCPServer need a restart after its auth config changes?
-
-The Kubernetes embedded authorization server troubleshooting tells readers to
-restart the pod after changing an `MCPExternalAuthConfig`. The vMCP guide says
-the controller rolls out the change automatically. MCPRemoteProxy tracks an
-`ExternalAuthConfigHash` (`cmd/thv-operator/controllers/mcpremoteproxy_controller.go:290,1111`),
-so it likely redeploys on its own. MCPServer wasn't verified. **Ask:** confirm
-MCPServer behavior so the troubleshooting step can be removed or kept.
-
-### Is `authserver-config.yaml` a supported local interface?
-
-`thv vmcp serve` loads an embedded authorization server config from a sibling
-`authserver-config.yaml` next to the main config file
-(`pkg/vmcp/cli/serve.go`, `loadAuthServerConfig`). The code comment describes
-it as the operator's serialized ConfigMap key, and no docs mention it. **Ask:**
-is this an internal operator detail, or should local vMCP users be able to run
-the embedded authorization server this way? The docs currently document the
-embedded authorization server for Kubernetes only.
-
-## Potential upstream issues
+These are behaving as designed, so no upstream issue was filed. The docs state
+both behaviors.
 
 ### One MCPToolConfig, two different results
 
-An MCPToolConfig's `filter` matches different tool names depending on where
-it's referenced:
-
-- On an MCPServer or MCPRemoteProxy, the filter matches names **after**
-  overrides (`pkg/mcp/tool_filter.go:1726-1738`).
-- Through a VirtualMCPServer `toolConfigRef`, the filter matches the
-  **original** backend names (`pkg/vmcp/aggregator/default_aggregator.go:482,977-984`).
-
-The same resource that renames `create_pull_request` to `new_pr` and filters on
-`new_pr` works on an MCPServer and hides the tool on vMCP. The docs now state
-both rules, but this is an easy trap. **Suggested issue:** make the matching
-consistent, or validate and warn.
-
-### `ToolConfigRef` doc comment contradicts the converter
-
-`pkg/vmcp/config/config.go:736-737` says that when `ToolConfigRef` is set,
-inline `Filter` and `Overrides` are ignored. The operator's converter does the
-opposite and gives inline values precedence
-(`cmd/thv-operator/pkg/vmcpconfig/converter.go:986-1009`). The comment flows
-into the generated CRD reference, so the published reference is wrong until
-the comment is fixed. **Suggested issue:** correct the comment.
+An MCPToolConfig's `filter` matches tool names after overrides on an MCPServer
+or MCPRemoteProxy (`pkg/mcp/tool_filter.go`, `applyFilteringAndOverrides`), but
+matches the original backend names through a VirtualMCPServer `toolConfigRef`
+(`pkg/vmcp/aggregator/default_aggregator.go`). A resource that renames
+`create_pull_request` to `new_pr` and filters on `new_pr` works on an MCPServer
+and hides the tool on vMCP.
 
 ### A `groups` claim silently hides `roles`
 
-Without `role_claim_name`, Cedar group resolution reads the `groups` claim
-first and falls back to `roles` only when `groups` is absent
-(`pkg/authz/authorizers/cedar/core.go:345-349,1824-1841,1908`). A Microsoft
-Entra ID tenant that emits both claims loses its app roles, and every
-role-based policy denies. The docs now set `roleClaimName: roles` in the Entra
-ID guide. **Suggested issue:** arguably a design trap rather than a bug. A
-startup warning when both claims are present and no role claim is configured
-would help.
-
-### `spec.config.telemetry` is accepted but ignored on a VirtualMCPServer
-
-The operator reads telemetry only from `telemetryConfigRef`; the converter
-comment says `spec.config.telemetry` "is no longer read by the operator"
-(`cmd/thv-operator/pkg/vmcpconfig/converter.go`, `normalizeTelemetry`). The
-field still validates, so a manifest that sets it deploys without telemetry and
-without an error. Older docs on main still described the field. **Suggested
-issue:** reject or warn on the field for VirtualMCPServer resources.
-
-### MCPRemoteProxy `status.externalUrl` is never populated
-
-The status field exists (`cmd/thv-operator/api/v1beta1/mcpremoteproxy_types.go:254-256`),
-but nothing in the operator assigns it. The docs no longer mention it.
-**Suggested issue:** populate it from the exposed route, or remove it.
+Without `role_claim_name`, Cedar group resolution reads the first of `groups`,
+`roles`, and `cognito:groups` that's present (`pkg/authz/authorizers/cedar/core.go`).
+A Microsoft Entra ID tenant that emits both `groups` and `roles` loses its app
+roles. The Entra ID guide sets `roleClaimName: roles` to avoid this.
 
 ## Not verified at runtime
 
