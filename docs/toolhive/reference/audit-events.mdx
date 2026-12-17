@@ -1,0 +1,258 @@
+---
+title: Audit event reference
+description:
+  Audit log schema, field descriptions, and event types for the ToolHive MCP
+  server proxy and Virtual MCP Server (vMCP).
+---
+
+This page describes the audit events that the ToolHive MCP server proxy and
+Virtual MCP Server (vMCP) write. The proxy writes them for `thv run` workloads,
+MCPServer, and MCPRemoteProxy. Both components use the same schema.
+
+To turn on audit logging, see:
+
+- [Audit logging in Kubernetes](../guides-k8s/logging.mdx#enable-audit-logging)
+  for MCPServer and MCPRemoteProxy
+- [vMCP audit logging](../guides-vmcp/audit-logging.mdx) for VirtualMCPServer
+  and local vMCP
+- [Enable audit logging](../guides-cli/configure-mcp-servers.mdx#enable-audit-logging)
+  for `thv run` workloads
+
+The Registry Server writes a different audit schema; see
+[Registry Server audit logging](../guides-registry/audit-logging.mdx).
+
+## Event format
+
+Each audit event is one JSON log line with `"msg": "audit_event"`. This example
+is a tool call:
+
+```json
+{
+  "time": "2026-01-15T12:00:00.123456789Z",
+  "level": "AUDIT",
+  "msg": "audit_event",
+  "audit_id": "550e8400-e29b-41d4-a716-446655440000",
+  "type": "mcp_tool_call",
+  "logged_at": "2026-01-15T12:00:00.123456Z",
+  "outcome": "success",
+  "component": "github",
+  "source": {
+    "type": "network",
+    "value": "10.0.1.5",
+    "extra": {
+      "user_agent": "claude-code/2.0.0"
+    }
+  },
+  "subjects": {
+    "user": "jane.doe@example.com",
+    "user_id": "user-123"
+  },
+  "target": {
+    "endpoint": "/mcp",
+    "method": "tools/call",
+    "name": "search_issues",
+    "type": "tool"
+  },
+  "metadata": {
+    "extra": {
+      "duration_ms": 245,
+      "transport": "http",
+      "response_size_bytes": 1024
+    }
+  },
+  "data": {
+    "request": {
+      "query": "is:open label:bug"
+    }
+  }
+}
+```
+
+## Fields
+
+| Field             | Type   | Description                                                                                                                                                                                                                                          |
+| ----------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `time`            | string | Time the log line was written                                                                                                                                                                                                                        |
+| `level`           | string | Always `AUDIT`. See [Log level](#log-level)                                                                                                                                                                                                          |
+| `msg`             | string | Always `audit_event`                                                                                                                                                                                                                                 |
+| `audit_id`        | string | Unique identifier for the event                                                                                                                                                                                                                      |
+| `type`            | string | Event type. See [Event types](#event-types)                                                                                                                                                                                                          |
+| `logged_at`       | string | UTC time of the event                                                                                                                                                                                                                                |
+| `outcome`         | string | Result of the operation. See [Outcomes](#outcomes)                                                                                                                                                                                                   |
+| `component`       | string | Component that wrote the event. See [Component](#component)                                                                                                                                                                                          |
+| `source.type`     | string | `network` for requests received over the network                                                                                                                                                                                                     |
+| `source.value`    | string | Remote address of the connection. Behind a proxy or load balancer, this is the proxy's address                                                                                                                                                       |
+| `source.extra`    | object | Request details the client sent: `user_agent`, `request_id` (from the `X-Request-ID` header), and `forwarded_for` (from the `X-Forwarded-For` header), when present. Clients can set these values freely, so don't rely on them to identify a caller |
+| `subjects`        | object | Caller identity. See [User identity](#user-identity)                                                                                                                                                                                                 |
+| `delegation`      | object | RFC 8693 delegation chain of the caller's token. Present only when the token carries an `act` claim. See [Delegation](#delegation)                                                                                                                   |
+| `target.endpoint` | string | Request path                                                                                                                                                                                                                                         |
+| `target.method`   | string | MCP method, or the HTTP method for non-MCP requests                                                                                                                                                                                                  |
+| `target.name`     | string | Tool name, prompt name, or resource URI, when the request has one                                                                                                                                                                                    |
+| `target.type`     | string | `tool`, `resource`, `prompt`, or `endpoint`. Workflow events use `workflow` or `workflow_step`                                                                                                                                                       |
+| `metadata.extra`  | object | Additional context. See [Metadata](#metadata)                                                                                                                                                                                                        |
+| `data.request`    | any    | Request payload. Present only when request data capture is on                                                                                                                                                                                        |
+| `data.response`   | any    | Response payload. Present only when response data capture is on                                                                                                                                                                                      |
+
+### Outcomes
+
+| Outcome             | Meaning                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `success`           | The request completed with a 2xx HTTP status                                                                      |
+| `denied`            | The request was refused by authentication or authorization (HTTP 401 or 403, or a refusal from inner middleware)  |
+| `failure`           | The request completed with another 4xx HTTP status, or the response was cut short because the client disconnected |
+| `error`             | The request completed with a 5xx HTTP status                                                                      |
+| `application_error` | The HTTP request succeeded but the JSON-RPC response contained an error                                           |
+
+### Component
+
+The `component` field defaults to the workload name:
+
+| Workload                                                | Default `component`       |
+| ------------------------------------------------------- | ------------------------- |
+| `thv run`, MCPServer, MCPRemoteProxy                    | The MCP server name       |
+| VirtualMCPServer                                        | The VirtualMCPServer name |
+| Local vMCP started with `thv vmcp serve --enable-audit` | `vmcp-server`             |
+
+Set the `component` field in the audit configuration to override the default.
+
+### Metadata
+
+| Key                                                           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `duration_ms`                                                 | Request duration in milliseconds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `transport`                                                   | `sse` for SSE workloads, otherwise `http`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `response_size_bytes`                                         | Response size in bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `request_id`                                                  | Request ID generated by ToolHive for the request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `trace_id`, `span_id`                                         | W3C trace and span IDs of the request. Present when the request carries a valid trace context, from OpenTelemetry tracing or an inbound `traceparent` header                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `backend_name`                                                | Backend that handled the request. vMCP only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `jsonrpc_error_code`, `jsonrpc_error_message`                 | JSON-RPC error code and message. Present when `outcome` is `application_error`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `denial_reason`                                               | Why ToolHive refused the request, on `denied` events only. `invalid_token` means token validation answered `401` for a missing, rejected, or unusable token. `policy_denied` means the authorization check refused the request with `403`. On vMCP, call binding, which ties a token to a single tool call, records its own reasons: `token_reused`, `token_expired`, and `arguments_mismatch`. Absent for an insufficient-scope challenge, when the MCP server or backend itself returned the `401` or `403`, and when authorization refused a malformed request with `400` |
+| `request_body_omitted_reason`, `response_body_omitted_reason` | `max_data_size_exceeded` when payload capture is on and the body was larger than `maxDataSize`. ToolHive never logs part of a body; it leaves the whole body out of `data`                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `admitted_after_expiry`, `operation_id`                       | Set on a request whose access token expired during a call that was already running, with the ID of that call                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+## Event types
+
+ToolHive maps each request to one event type. Filter event types with the
+`eventTypes` and `excludeEventTypes` audit configuration fields.
+
+### MCP operations
+
+The proxy and vMCP write these events.
+
+| Event type               | Written for                                                |
+| ------------------------ | ---------------------------------------------------------- |
+| `mcp_initialize`         | `initialize` requests                                      |
+| `mcp_tool_call`          | `tools/call` requests                                      |
+| `mcp_tools_list`         | `tools/list` requests                                      |
+| `mcp_resource_read`      | `resources/read` requests                                  |
+| `mcp_resources_list`     | `resources/list` requests                                  |
+| `mcp_prompt_get`         | `prompts/get` requests                                     |
+| `mcp_prompts_list`       | `prompts/list` requests                                    |
+| `mcp_notification`       | `notifications/message` notifications                      |
+| `mcp_ping`               | `ping` requests                                            |
+| `mcp_logging`            | `logging/setLevel` requests                                |
+| `mcp_completion`         | `completion/complete` requests                             |
+| `mcp_roots_list_changed` | `notifications/roots/list_changed` notifications           |
+| `sse_connection`         | SSE connections when they're established                   |
+| `mcp_request`            | MCP requests with a method that has no specific event type |
+| `http_request`           | Non-MCP HTTP requests                                      |
+
+### Workflow events
+
+vMCP writes these events for
+[composite tool](../guides-vmcp/composite-tools.mdx) workflows. Workflow events
+use the `workflow` or `workflow_step` target type, and their targets carry
+`workflow_id`, `workflow_name`, and, for step events, `step_id`, `step_type`,
+and `tool_name`.
+
+| Event type                     | Written when                           |
+| ------------------------------ | -------------------------------------- |
+| `vmcp_workflow_started`        | A workflow starts                      |
+| `vmcp_workflow_completed`      | A workflow completes successfully      |
+| `vmcp_workflow_failed`         | A workflow fails                       |
+| `vmcp_workflow_timed_out`      | A workflow exceeds its timeout         |
+| `vmcp_workflow_step_started`   | A workflow step starts                 |
+| `vmcp_workflow_step_completed` | A workflow step completes successfully |
+| `vmcp_workflow_step_failed`    | A workflow step fails                  |
+| `vmcp_workflow_step_skipped`   | A conditional workflow step is skipped |
+
+### Token exchange events
+
+| Event type                               | Written when                                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `obo_token_exchange` <EnterpriseBadge /> | Microsoft Entra ID refuses an On-Behalf-Of (OBO) token exchange with a conditional access or claims challenge |
+
+The `eventTypes` and `excludeEventTypes` fields filter `obo_token_exchange` like
+any other event type.
+
+## User identity
+
+The `subjects` object identifies the caller:
+
+| Key              | Value                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `user`           | Display name, from the first non-empty `name`, `preferred_username`, or `email` claim |
+| `user_id`        | The token's `sub` claim                                                               |
+| `client_name`    | The token's `client_name` claim, when present                                         |
+| `client_version` | The token's `client_version` claim, when present                                      |
+
+Without OIDC authentication, the values depend on how the workload handles
+unauthenticated requests:
+
+| Workload configuration                                                  | `user`                   | `user_id`    |
+| ----------------------------------------------------------------------- | ------------------------ | ------------ |
+| Proxy (`thv run`, MCPServer, MCPRemoteProxy) with no OIDC configuration | `Local User: <USERNAME>` | `<USERNAME>` |
+| vMCP with `anonymous` incoming authentication                           | `Anonymous User`         | `anonymous`  |
+| No identity on the request                                              | `anonymous`              | (absent)     |
+
+`<USERNAME>` is the operating system user that runs the proxy process, or
+`local` when ToolHive can't determine it.
+
+## Delegation
+
+When the caller's token carries an RFC 8693 `act` claim, the event includes a
+`delegation` object:
+
+```json
+{
+  "delegation": {
+    "chain": [
+      { "iss": "https://auth.example.com", "sub": "agent-1" },
+      { "sub": "agent-2" }
+    ],
+    "truncated": false,
+    "omitted": 0,
+    "malformed": false
+  }
+}
+```
+
+| Field             | Description                                                                                                                                    |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chain`           | Delegated actors, current actor first. Each entry has the actor's `iss` and `sub`. The user the actors act for is in `subjects`                |
+| `truncated`       | `true` when the chain was longer than the maximum depth and inner hops were dropped                                                            |
+| `omitted`         | Number of hops dropped by truncation                                                                                                           |
+| `malformed`       | `true` when the `act` claim didn't conform to RFC 8693. `chain` holds the hops parsed before the problem                                       |
+| `malformedReason` | First problem found: `act_not_object`, `nested_act_not_object`, `iss_not_string`, or `sub_not_string`. Present only when `malformed` is `true` |
+
+## Log level
+
+Audit events use a custom `AUDIT` log level, which sits between `INFO` and
+`WARN` so audit events stay distinct from application logs.
+
+Log aggregators don't recognize `AUDIT` as a standard level name, so views like
+Grafana's Explore Logs show audit events with an undetected or `unknown` level.
+To select audit events, match the `level` field value `AUDIT` or the `msg` value
+`audit_event`. Matching `level` as a label or indexed field works only if your
+collector promotes that field from the JSON log line first.
+
+## Related information
+
+- [Audit logging in Kubernetes](../guides-k8s/logging.mdx) - enable audit
+  logging on MCPServer and MCPRemoteProxy, and collect logs with Fluent Bit,
+  Grafana Alloy, or the OpenTelemetry Collector
+- [vMCP audit logging](../guides-vmcp/audit-logging.mdx) - configure audit
+  filters, payload capture, and output for vMCP
+- [Configure MCP servers](../guides-cli/configure-mcp-servers.mdx#enable-audit-logging) -
+  enable audit logging for `thv run` workloads
+- [Telemetry reference](./telemetry.mdx) - span attributes and metrics

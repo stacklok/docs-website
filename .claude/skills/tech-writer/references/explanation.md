@@ -2,7 +2,7 @@
 
 Explanation is a discussion. The reader is away from the keyboard, or at least away from the task, and wants to deepen their understanding: how does this work, why is it designed this way, how does it relate to the alternatives? Explanation is the mode that serves study rather than work, and it's the only mode where context, background, opinion, and trade-offs belong.
 
-In this site, explanation lives in `concepts/` (the MCP primer, the authorization framework, observability, groups) and in each product section's Introduction page, which explains what the product is and who it's for.
+In this site, explanation lives in `concepts/`: the MCP primer, the architecture overview, the authorization framework, observability, groups, and one canonical explanation per component (`vmcp.mdx`, `kubernetes-operator.mdx`, `registries.mdx`). Each topic has one owning page; extend it rather than starting a second explanation of the same thing. Section index pages route readers to tasks and link here; they don't explain.
 
 ## Principles
 

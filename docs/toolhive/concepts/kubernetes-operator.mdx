@@ -1,0 +1,133 @@
+---
+title: Understanding the Kubernetes Operator
+sidebar_label: Kubernetes Operator
+description:
+  How the ToolHive Kubernetes Operator runs MCP servers as custom resources,
+  which resource type fits each server, and how shared configuration works.
+---
+
+The ToolHive Kubernetes Operator runs MCP servers as Kubernetes custom
+resources. You declare the servers you want, and the operator creates and
+manages the Deployments, Services, and proxies that run them. This page explains
+how the operator works and how to choose between its resource types. For setup
+steps, start with the [Kubernetes quickstart](../guides-k8s/quickstart.mdx).
+
+## Why run MCP servers on Kubernetes?
+
+Running MCP servers on a laptop works well for one developer. Sharing them with
+a team raises different questions: where the servers run, who can reach them,
+which credentials they use, and how you update them. The operator answers those
+questions with standard Kubernetes workflows, so MCP servers follow the same
+deployment, policy, and monitoring practices as the rest of your platform.
+
+The operator is also the foundation for the shared deployments of other ToolHive
+components. [Virtual MCP Server (vMCP)](./vmcp.mdx) runs on Kubernetes as a
+`VirtualMCPServer` resource, and the [Registry Server](./registries.mdx) can
+discover workloads that the operator manages and list them in a catalog.
+
+## How the operator works
+
+The operator adds Custom Resource Definitions (CRDs) to your cluster and watches
+for resources of those types. All ToolHive CRDs are registered under the
+`toolhive` category, so you can list every ToolHive resource in a namespace with
+one command:
+
+```bash
+kubectl get toolhive -n toolhive-system
+```
+
+When you create an `MCPServer` resource, the operator creates a Deployment that
+runs the ToolHive proxy, a Service that exposes it, and the permissions the
+proxy needs. The proxy then starts the MCP server pod and forwards client
+traffic to it over stdio or HTTP. The operator keeps these objects in sync with
+the resource for its whole lifecycle.
+
+```mermaid
+flowchart TB
+  subgraph K8s["<h3>Kubernetes cluster</h3>"]
+    subgraph K8s1["**Deployment**"]
+      Svc1["HTTP Proxy<br>Service"] -- http --> Proxy1["HTTP Proxy<br>Pod"] -- stdio or http --> MCP1["MCP Server<br>Pod"]
+      Proxy1 -.->|creates| MCP1
+    end
+    subgraph K8s2["**Deployment**"]
+      Svc2["HTTP Proxy<br>Service"] -- http --> Proxy2["HTTP Proxy<br>Pod"] -- stdio or http --> MCP2["MCP Server<br>Pod"]
+      Proxy2 -.->|creates| MCP2
+    end
+    Ingress["Ingress"] -- http --> Svc1 & Svc2
+    Operator["ToolHive<br>Operator"] -.->|creates| K8s1 & K8s2
+  end
+
+  Client["MCP Client<br>[ex: Copilot]"] -- http --> Ingress
+```
+
+`MCPRemoteProxy` and `VirtualMCPServer` resources follow the same pattern. The
+operator runs a proxy pod that connects to a remote MCP server or aggregates
+several backends. Because the proxy sits in front of every server, it is where
+authentication, authorization, tool filtering, and telemetry apply.
+
+Clients reach these services through a standard Ingress or Gateway API route, or
+through in-cluster DNS. See
+[Expose MCP servers in Kubernetes](../guides-k8s/expose-mcp-servers.mdx) for the
+options.
+
+<span id='which-resource-type-should-i-use' />
+
+## Choose a resource type
+
+Choose a workload resource based on where the MCP server runs and how clients
+should reach it:
+
+| Resource             | Use when                                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
+| **MCPServer**        | Running an MCP server as a container inside your cluster                                                 |
+| **MCPRemoteProxy**   | Connecting to an MCP server hosted outside your cluster (SaaS tools, external APIs, remote endpoints)    |
+| **MCPServerEntry**   | Declaring a remote MCP server as a lightweight catalog entry without deploying proxy pods                |
+| **VirtualMCPServer** | Aggregating multiple MCPServer, MCPRemoteProxy, and/or MCPServerEntry resources behind a single endpoint |
+
+Most teams start with `MCPServer` for container-based servers and add
+`MCPRemoteProxy` for external SaaS tools. Each of those resources gives clients
+its own endpoint with its own authentication and policy.
+
+`VirtualMCPServer` fits when clients need one connection to several servers, or
+when you want to curate the combined tool list and apply authentication in one
+place. That need can arise with only two servers. An `MCPGroup` defines the set
+of backends, and each backend joins it through `spec.groupRef`. See
+[Understanding Virtual MCP Server](./vmcp.mdx) for the trade-offs.
+
+`MCPServerEntry` is the lighter option for remote servers behind vMCP. It adds a
+remote server to vMCP discovery without running a proxy pod, so vMCP connects to
+the remote server directly. See
+[Declare remote MCP server entries](../guides-k8s/mcp-server-entry.mdx).
+
+## Shared configuration resources
+
+Some settings repeat across many servers, such as the identity provider or the
+telemetry collector. The operator provides configuration CRDs that hold these
+settings once. Workload resources reference them by name, and a change to the
+shared resource applies to every workload that references it.
+
+| Resource                                                                                                      | Purpose                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [**MCPOIDCConfig**](../guides-k8s/auth-k8s.mdx#authenticate-with-oidc)                                        | Shared OIDC authentication settings, referenced via `oidcConfigRef`                                                                                                                                                        |
+| [**MCPAuthzConfig**](../guides-k8s/authorization-k8s.mdx#share-policies-across-resources-with-mcpauthzconfig) | Shared authorization policy, referenced via `authzConfigRef`                                                                                                                                                               |
+| [**MCPTelemetryConfig**](../guides-k8s/telemetry-and-metrics.mdx#shared-telemetry-configuration)              | Shared telemetry and observability settings, referenced via `telemetryConfigRef`                                                                                                                                           |
+| [**MCPToolConfig**](../guides-k8s/customize-tools.mdx)                                                        | Tool filtering and renaming, referenced via `toolConfigRef`                                                                                                                                                                |
+| [**MCPExternalAuthConfig**](../guides-k8s/embedded-auth-server-k8s.mdx)                                       | Outgoing [backend authentication](./backend-auth.mdx) (such as token exchange, AWS STS, or injected credentials), referenced via `externalAuthConfigRef`, or embedded auth server settings, referenced via `authServerRef` |
+
+For every field on these resources, see the
+[Kubernetes CRD reference](../reference/crds/index.mdx).
+
+## Next steps
+
+- [Try the Kubernetes quickstart](../guides-k8s/quickstart.mdx) to deploy the
+  operator and an MCP server on a local kind cluster.
+- [Deploy the operator](../guides-k8s/deploy-operator.mdx) into an existing
+  cluster.
+- [Run MCP servers in Kubernetes](../guides-k8s/run-mcp-k8s.mdx) once the
+  operator is installed.
+
+## Related information
+
+- [Kubernetes Operator guides](../guides-k8s/index.mdx)
+- [ToolHive architecture](./architecture.mdx)
+- [Kubernetes CRD reference](../reference/crds/index.mdx)

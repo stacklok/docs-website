@@ -20,7 +20,6 @@ const NAV_PAGES: Array<{ section: string; path: string }> = [
   { section: 'ToolHive', path: '/toolhive' },
   { section: 'AI Gateway', path: '/ai-gateway' },
   { section: 'Connector Gateway', path: '/connector-gateway' },
-  { section: 'Resources', path: '/toolhive/concepts' },
 ];
 
 async function gotoSuccessful(page: Page, path: string) {

@@ -323,7 +323,7 @@ export default function Home(): ReactNode {
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/toolhive/tutorials/mcp-optimizer'
+            href='/toolhive/guides-vmcp/optimizer-tutorial'
             title='MCP Optimizer'
             linkText='Read the docs'
             icon={{

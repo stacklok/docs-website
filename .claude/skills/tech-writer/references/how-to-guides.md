@@ -2,7 +2,7 @@
 
 A how-to guide is a recipe. The reader is a competent user with a real task in front of them: they know what they want to achieve and roughly what they're doing, and they need reliable directions for this specific goal. Unlike a tutorial's learner, they can adapt, fill small gaps, and recover from minor surprises. Respect that competence.
 
-In this site, how-to guides are the bulk of the content: the guide pages in `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, and `guides-registry/`, the third-party guides in `integrations/`, and the per-server guides in `guides-mcp/`.
+In this site, how-to guides are the bulk of the content: the guide pages in `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, and `guides-registry/` (including third-party integration guides), and the per-server guides in `guides-mcp/`.
 
 ## Principles
 

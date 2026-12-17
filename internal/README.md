@@ -17,5 +17,11 @@ other private information in the appropriate secret storage.
 Add a topic when there is a maintenance workflow to document. Keep its
 instructions and supporting configuration together, and link it from this page.
 
+## Architecture proposals
+
+- [ToolHive information architecture](./information-architecture/README.md): The
+  adopted navigation and content ownership model, the alternatives considered,
+  and open items.
+
 For development commands and contribution guidance, see the
 [repository README](../README.md).

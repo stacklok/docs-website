@@ -25,7 +25,7 @@ If the user provides a **file path** to the doc, use it directly. Assume you are
 
 Otherwise, use the Task tool with `subagent_type=Explore` to search the docs directory for the page matching the user's request. Documentation lives under:
 
-- `docs/toolhive/tutorials/` - step-by-step tutorials
+- `docs/toolhive/concepts/opentelemetry.mdx` - the OpenTelemetry tutorial (tutorials and integration guides otherwise live in their surface's folder)
 - `docs/toolhive/guides-cli/` - CLI how-to guides
 - `docs/toolhive/guides-k8s/` - Kubernetes how-to guides
 - `docs/toolhive/guides-mcp/` - MCP server guides
@@ -145,7 +145,7 @@ If cleanup fails, report what could not be cleaned up so the user can handle it 
 
 User: "test the vault integration tutorial"
 
-1. Explore agent finds `docs/toolhive/tutorials/vault-integration.mdx`
+1. Explore agent finds `docs/toolhive/guides-k8s/vault.mdx`
 2. Parse the doc: 5 major steps with 12 bash commands and 1 YAML manifest
 3. Run `check-prereqs.sh` - kind cluster "toolhive" exists, thv v0.8.2
 4. Ask user: "The doc uses a placeholder GitHub token `ghp_your_github_token_here`. Provide a real token or skip step 2?"

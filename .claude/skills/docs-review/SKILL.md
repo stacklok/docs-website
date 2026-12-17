@@ -78,14 +78,15 @@ Watch for these telltale signs of AI-generated docs that need human intervention
 
 ### Section Structure and Navigation
 
-The docs follow a product-area-based information architecture under `docs/toolhive/`. Check:
+The docs follow the information architecture in AGENTS.md: procedures by product surface, one canonical home per explanation and per reference fact. Check:
 
-- **Self-contained sections**: Product-specific content belongs in its product section (`docs/toolhive/guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`), not in a shared section.
+- **Surface placement**: Surface-specific procedures belong in their product section (`docs/toolhive/guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`).
 - **Quickstarts in product sections**: Quickstarts live inside their product section, not in a separate top-level section.
-- **Integration placement**: Third-party integration guides (ngrok, Vault, OpenTelemetry, Okta, etc.) belong in `integrations/`, not in a product section.
+- **Integration placement**: Third-party integration guides (ngrok, Vault, OpenTelemetry, Okta, etc.) live in the folder of the surface they apply to, with their sidebar entry under the surface they apply to, and appear in the landing page's Integrations list.
+- **One home per explanation**: A procedure that re-explains a concept already owned by a `concepts/` page (what vMCP is, the auth model, the registry types, telemetry signals) is duplication; replace it with a sentence of context and a link. Likewise, metric, audit, policy, or field tables copied from `reference/` are duplication.
 - **Page ending pattern**: How-to guides and tutorials follow this closing pattern: Next steps > Related information > Troubleshooting (if applicable). "Next steps" contains 1-3 forward links to the next logical pages. Missing "Next steps" is a primary issue.
 - **Inbound link coverage for new pages**: When a PR adds a new page, check that it is reachable beyond just the sidebar. New pages need inbound links from related pages (overviews, intros, feature lists, related how-to guides). A page with no inbound links is isolated in the user journey. For major new features, also check whether top-level intro/overview pages should mention the capability.
-- **Introduction pages**: Each product section should have an Introduction as the first sidebar child. New sections must follow this pattern.
+- **Section indexes**: Each product section's `index.mdx` is a short task router linked as the sidebar category; the component explanation lives in `concepts/`. A new separate Introduction page, or an index that repeats the concept, is a structural issue.
 - **Progressive disclosure**: Core workflows should appear before advanced topics. Check that advanced content isn't mixed in with beginner-facing pages.
 - **Pattern consistency for peer concepts**: When a PR introduces a new resource type, feature, or component that has established peers in the doc set, check whether it follows the same documentation pattern (dedicated page, equivalent depth of coverage, parallel sidebar placement). A new CRD documented only as a subsection of another page, when its peer CRDs each have their own page, is a structural gap. When a PR adds a guide that references a CRD (e.g. links to `/toolhive/reference/crds/<kind>`), verify the target page exists. A broken cross-reference is usually the symptom of a missing `scripts/lib/crd-intros.mjs` entry that was never followed up on from a prior release PR.
 - **Forward navigation path**: A reader should be able to follow "Next steps" links from the quickstart through core workflows without relying on the sidebar.
