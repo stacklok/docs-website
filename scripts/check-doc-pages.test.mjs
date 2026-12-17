@@ -35,6 +35,9 @@ test('parseFrontMatter reads YAML and tolerates missing blocks', () => {
     { title: 'A', description: 'B' }
   );
   assert.equal(parseFrontMatter('# No front matter'), null);
+  assert.throws(() =>
+    parseFrontMatter('---\ntitle: A\ndescription: Use this: then that\n---\n')
+  );
 });
 
 test('urlForPage follows Docusaurus routing conventions', () => {
@@ -79,6 +82,12 @@ test('redirectSourceToRegExp handles exact and parameterized sources', () => {
   const single = redirectSourceToRegExp('/guides/:slug');
   assert.equal(single.test('/guides/a'), true);
   assert.equal(single.test('/guides/a/b'), false);
+
+  const optional = redirectSourceToRegExp('/prefix/:slug?');
+  assert.equal(optional.test('/prefix'), true);
+  assert.equal(optional.test('/prefix/a'), true);
+  assert.equal(optional.test('/prefixa'), false);
+  assert.equal(optional.test('/prefix/a/b'), false);
 
   assert.equal(redirectSourceToRegExp('/a.b').test('/aXb'), false);
 

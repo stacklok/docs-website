@@ -133,16 +133,21 @@ def build_message(overdue, login_to_slack_id):
             if normalize_handle(login) not in owner_keys
         ]
 
+        # reviewDecision turns APPROVED after a single approval, but every
+        # requested reviewer is expected to review, so the PR is ready only
+        # once no requests remain open.
+        ready = pr.get("reviewDecision") == "APPROVED" and not pending
+
         if owners:
             tags = " ".join(reviewer_tag(o, login_to_slack_id) for o in owners)
-            if pr.get("reviewDecision") == "APPROVED":
+            if ready:
                 lines.append("• *Owner:* {} - approved, ready to merge".format(tags))
             else:
                 lines.append("• *Owner:* {}".format(tags))
         else:
             lines.append("• *No owner assigned* - a docs maintainer needs to adopt it")
 
-        if pending and pr.get("reviewDecision") != "APPROVED":
+        if pending:
             lines.append("• *Waiting on review:* {}".format(
                 " ".join(reviewer_tag(r, login_to_slack_id) for r in pending)
             ))

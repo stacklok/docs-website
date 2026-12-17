@@ -9,8 +9,8 @@ The Registry Server stores registry state and metadata in a PostgreSQL database,
 which persists data across restarts. The [deployment guides](./deployment.mdx)
 include the minimal connection settings needed to get a server running; this
 page covers the production decisions layered on top: separate migration and
-application users, TLS, connection pooling, automatic migrations, and dynamic
-credential mechanisms.
+application users, a dedicated schema for shared databases, TLS, connection
+pooling, automatic migrations, and dynamic credential mechanisms.
 
 ## Supported versions
 
@@ -38,21 +38,22 @@ database:
 
 ### Configuration fields
 
-| Field               | Type   | Required | Default   | Description                                                                                        |
-| ------------------- | ------ | -------- | --------- | -------------------------------------------------------------------------------------------------- |
-| `host`              | string | Yes      | -         | Database server hostname or IP address                                                             |
-| `port`              | int    | Yes      | -         | Database server port                                                                               |
-| `user`              | string | Yes      | -         | Database username for normal operations                                                            |
-| `migrationUser`     | string | No       | `user`    | Database username for running migrations (should have elevated privileges)                         |
-| `password`          | string | No       | -         | Password for the application user. Mutually exclusive with `dynamicAuth`                           |
-| `migrationPassword` | string | No       | -         | Password for the migration user. Defaults to `password` when `migrationUser` equals `user`         |
-| `database`          | string | Yes      | -         | Database name                                                                                      |
-| `sslMode`           | string | No       | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`)                                        |
-| `maxOpenConns`      | int    | No       | `25`      | Maximum number of open connections to the database                                                 |
-| `maxIdleConns`      | int    | No       | `5`       | Maximum number of idle connections in the pool                                                     |
-| `connMaxLifetime`   | string | No       | `5m`      | Maximum lifetime of a connection (e.g., "1h", "30m")                                               |
-| `maxMetaSize`       | int    | No       | `262144`  | Maximum allowed size in bytes for publisher-provided metadata extensions (256 KB)                  |
-| `dynamicAuth`       | object | No       | -         | Dynamic authentication configuration (see [Dynamic authentication](#dynamic-authentication) below) |
+| Field               | Type   | Required | Default   | Description                                                                                                                                                                                              |
+| ------------------- | ------ | -------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`              | string | Yes      | -         | Database server hostname or IP address                                                                                                                                                                   |
+| `port`              | int    | Yes      | -         | Database server port                                                                                                                                                                                     |
+| `user`              | string | Yes      | -         | Database username for normal operations                                                                                                                                                                  |
+| `migrationUser`     | string | No       | `user`    | Database username for running migrations (should have elevated privileges)                                                                                                                               |
+| `password`          | string | No       | -         | Password for the application user. Mutually exclusive with `dynamicAuth`                                                                                                                                 |
+| `migrationPassword` | string | No       | -         | Password for the migration user. Defaults to `password` when `migrationUser` equals `user`                                                                                                               |
+| `database`          | string | Yes      | -         | Database name                                                                                                                                                                                            |
+| `schema`            | string | No       | -         | PostgreSQL schema for the registry's tables and types. When unset, the server uses the database's default search path, which resolves to `public`. See [Use a dedicated schema](#use-a-dedicated-schema) |
+| `sslMode`           | string | No       | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`)                                                                                                                                              |
+| `maxOpenConns`      | int    | No       | `25`      | Maximum number of open connections to the database                                                                                                                                                       |
+| `maxIdleConns`      | int    | No       | `5`       | Maximum number of idle connections in the pool                                                                                                                                                           |
+| `connMaxLifetime`   | string | No       | `5m`      | Maximum lifetime of a connection (e.g., "1h", "30m")                                                                                                                                                     |
+| `maxMetaSize`       | int    | No       | `262144`  | Maximum allowed size in bytes for publisher-provided metadata extensions (256 KB)                                                                                                                        |
+| `dynamicAuth`       | object | No       | -         | Dynamic authentication configuration (see [Dynamic authentication](#dynamic-authentication) below)                                                                                                       |
 
 Passwords are optional in the config file; see
 [Password configuration](#password-configuration) for the full precedence order.
@@ -308,6 +309,9 @@ The migration user needs the following privileges:
 - CREATE, ALTER, DROP on the target database
 - Ability to create and modify tables, indexes, and other schema objects
 - SELECT, INSERT, UPDATE, DELETE on the migration tracking table
+- CREATE on the `public` schema. If you set `schema`, the migration user needs
+  CREATE on the database instead, or ownership of a schema that a database
+  administrator created (see [Use a dedicated schema](#use-a-dedicated-schema))
 
 Example SQL to create a migration user:
 
@@ -349,6 +353,79 @@ BEGIN
 END
 $$;
 ```
+
+The first migration grants the `toolhive_registry_server` role `USAGE` on the
+schema the registry runs in, plus SELECT, INSERT, UPDATE, and DELETE on its
+tables, so the application user gets access through role membership.
+
+## Use a dedicated schema
+
+By default, the Registry Server keeps its tables in the database's default
+search path, which resolves to the `public` schema. If your platform team
+provides one PostgreSQL database for several applications, set `schema` to keep
+the registry's tables, enum types, and migration tracking table in a schema of
+their own:
+
+```yaml title="config.yaml"
+database:
+  host: postgres.example.com
+  port: 5432
+  user: registry_app
+  migrationUser: registry_migrator
+  database: platform
+  # highlight-next-line
+  schema: registry
+```
+
+You can also set the schema with the `THV_REGISTRY_DATABASE_SCHEMA` environment
+variable. With the Helm chart, set it under `config.database.schema`.
+
+When `schema` is set:
+
+- The server creates the schema if it doesn't exist, then runs the migrations
+  inside it. This happens on startup and when you run `migrate up` and confirm
+  the prompt. Creating the schema requires the migration user to have CREATE on
+  the database.
+- The server uses an existing schema as is, so a database administrator can
+  create it ahead of time instead. The migration user must own that schema, so
+  that the first migration can grant `USAGE` on it to
+  `toolhive_registry_server`:
+
+  ```sql
+  CREATE SCHEMA registry AUTHORIZATION registry_migrator;
+  ```
+
+  If the migration user only has CREATE on the schema, PostgreSQL skips the
+  grant with a warning, and the application user can't read the registry's
+  tables.
+
+- The server and the migrations set each connection's `search_path` to the
+  schema only, so the registry doesn't read or write anything in `public`.
+
+Schema names must be lowercase identifiers of up to 63 characters. They start
+with a letter or underscore and contain only letters, digits, and underscores.
+Names that start with `pg_` and the name `information_schema` are reserved for
+PostgreSQL. For example, `registry` and `toolhive_registry` are valid, while
+`Registry`, `1registry`, and `pg_registry` fail configuration validation.
+
+Keep these constraints in mind:
+
+- **Existing data stays where it is.** Setting `schema` on a deployment that
+  already has data doesn't move that data. The server migrates the new schema
+  from scratch and leaves the old tables in `public`.
+- **Use a direct connection or a session-mode pooler.** The server sets
+  `search_path` with a startup parameter on the migration connection and with
+  `SET` on each pooled connection. A pooler in transaction mode doesn't keep the
+  `SET` across transactions, and a pooler that drops the startup parameter (for
+  example, PgBouncer with `ignore_startup_parameters = search_path`) makes the
+  migrations run in `public` instead.
+- **A schema separates the registry from other applications, not from another
+  registry.** The `toolhive_registry_server` role is cluster-wide in PostgreSQL,
+  so two registries in different schemas or databases of the same cluster share
+  it, and each registry's application user can read and write the other's
+  tables. Use separate PostgreSQL clusters for registries that must stay
+  isolated. Rolling back the migrations in one of them also fails at `DROP ROLE`
+  while the other still depends on the role.
 
 ## SSL/TLS configuration
 
@@ -424,8 +501,10 @@ If migrations fail on startup, the logs show errors like
 `permission denied for schema public` or `relation "..." already exists`. Check:
 
 1. **Migration user privileges.** The migration user needs CREATE/ALTER/DROP on
-   the target database. See
-   [Migration user privileges](#migration-user-privileges) for the SQL template.
+   the target database. If you set `schema`, the error names that schema instead
+   of `public`, and the migration user needs CREATE on the database or ownership
+   of the schema. See [Migration user privileges](#migration-user-privileges)
+   for the SQL template.
 2. **Precondition failures.** An error that starts with
    `migration precondition failed` names a condition the database must meet
    first. See [Migration preconditions](#migration-preconditions).
@@ -448,5 +527,10 @@ created by the migration user. Grant the application user (`db_app` by default)
 SELECT/INSERT/UPDATE/DELETE on the schema's tables, or grant it membership in
 the `toolhive_registry_server` role used by the
 [SQL template above](#application-user-privileges).
+
+If you set `schema` and a database administrator created that schema, confirm
+the migration user owns it. Otherwise the first migration can't grant `USAGE` on
+the schema to `toolhive_registry_server`. See
+[Use a dedicated schema](#use-a-dedicated-schema).
 
 </details>
