@@ -28,7 +28,7 @@ changes, and no redirects.
 - Inside each task, the existing pages appear with short labels such as "In the
   UI" and "With the CLI". A `pagination_label` names the surface so Next and
   Previous links read correctly out of context.
-- One new page, [Connect to an MCP server your team runs](../../docs/toolhive/connect-to-a-remote-server.mdx),
+- One new page, [Connect to an MCP server your team runs](../../../docs/toolhive/connect-to-a-remote-server.mdx),
   explains a choice readers actually face: connect through the UI, the CLI, or
   directly in a client.
 - Browse by component lists the UI and CLI index pages and links to the
@@ -103,6 +103,6 @@ same single-surface pages at the same URLs, and the generated `llms.txt` and
 `.md` files don't depend on the sidebar.
 
 Two pieces of the spike were kept on the adopted branch: the
-[Connect to an MCP server your team runs](../../docs/toolhive/connect-to-a-remote-server.mdx)
+[Connect to an MCP server your team runs](../../../docs/toolhive/connect-to-a-remote-server.mdx)
 page, and surface-qualified titles for the eight UI and CLI page pairs that had
 shared a title.

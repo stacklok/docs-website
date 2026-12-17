@@ -83,7 +83,7 @@ The documentation should be accessible to a wide range of technical users, inclu
 
 ## Information architecture
 
-This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. ToolHive procedures are organized by **product surface** (UI, CLI, Kubernetes Operator, vMCP, Registry Server), because the steps genuinely differ per surface. Shared explanations have **one canonical home** under Concepts, and procedures link to them instead of re-explaining. The rationale and the alternatives considered are in `internal/information-architecture/README.md`.
+This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. ToolHive procedures are organized by **product surface** (UI, CLI, Kubernetes Operator, vMCP, Registry Server), because the steps genuinely differ per surface. Shared explanations have **one canonical home** under Concepts, and procedures link to them instead of re-explaining. The rationale and the alternatives considered are in `internal/information-architecture/toolhive/README.md`.
 
 ToolHive documentation lives under `docs/toolhive/`, and the sections below describe it; folder paths are relative to that root. Stacklok Enterprise documentation lives under `docs/enterprise/` and follows the same principles with its own layout; see [Stacklok Enterprise docs](#stacklok-enterprise-docs).
 
@@ -162,7 +162,7 @@ The enterprise sidebar (`enterpriseSidebar`) is organized by the job the reader 
 | `operate/` | Platform-wide telemetry, audit logs, and key rotation |
 | `reference/` | Helm values and CRDs (generated), APIs, and metrics |
 
-The `kind-keycloak` reference architecture is revalidated against every release, so the docs describe the journey and link to its README for mechanics (scripts, sample users, troubleshooting) instead of copying them.
+The `kind-keycloak` reference architecture is revalidated against every release, so the docs describe the journey and link to its README for mechanics (scripts, sample users, troubleshooting) instead of copying them. The rationale is in `internal/information-architecture/enterprise/README.md`.
 
 ### Page requirements
 
