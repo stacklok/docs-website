@@ -561,10 +561,26 @@ exemptions for ToolHive-issued tokens. The subject token can be either of these:
 In both cases, the subject token's `aud` must include the requested `resource`.
 
 The issued token records the workload's verified SPIFFE ID in the outermost
-`act.sub`, and its `client_id` claim is the association's `clientId`. To write a
-Cedar policy for every workload of a SPIFFE client, match
+`act.sub`, and its `client_id` claim is the association's `clientId`.
+
+When a workload exchanges a token it got for itself through the
+[client credentials grant](#get-a-token-with-the-client-credentials-grant),
+nobody acts on anyone else's behalf. The issued token then has no `act` claim,
+and its `sub` stays the workload's SPIFFE ID.
+
+To write a Cedar policy for every workload of a SPIFFE client, match
 `principal.claim_client_id`. To write a policy for one workload, match its
-SPIFFE ID in `principal.claim_act.sub`.
+SPIFFE ID in `principal.claim_act.sub` when the token has an `act` claim, or in
+`principal.claim_sub` when it doesn't:
+
+```cedar
+permit(principal, action, resource) when {
+  principal.claim_client_id == "reporting-agent" &&
+  ((principal has claim_act &&
+    principal.claim_act.sub == "spiffe://example.org/ns/agents/sa/reporting-agent") ||
+   principal.claim_sub == "spiffe://example.org/ns/agents/sa/reporting-agent")
+};
+```
 
 :::info[Changed in v0.67.0]
 
@@ -579,9 +595,16 @@ ToolHive binds each token to the workload that obtained it. When a SPIFFE client
 presents a ToolHive-issued subject token that it's accepted for only because of
 its `client_id`, the token's `sub` or outermost `act.sub` must be the calling
 workload's SPIFFE ID. One workload therefore can't exchange a token that a
-sibling workload obtained through client credentials or token exchange. If the
-workload sends an `actor_token`, the actor token's `sub` must be its own SPIFFE
-ID.
+sibling workload obtained through client credentials or token exchange.
+
+Any client that sends an `actor_token` must be the actor it names: the actor
+token's `sub` must be the calling client's own identity, which is its verified
+SPIFFE ID for a SPIFFE client and its `client_id` otherwise. A mismatch fails
+with `invalid_request`. A client acting as itself can omit `actor_token`.
+
+Client IDs that start with `spiffe:` (in any case) are reserved. ToolHive
+rejects a `delegateClients[].clientId` or `spiffeClientAuth[].clientId` with
+that prefix when it validates the configuration.
 
 :::warning
 
@@ -627,6 +650,7 @@ exchange that issuer's tokens whose actor passes `allowedActors` or
 | `invalid_target` for a SPIFFE client                                                                                                                     | The request didn't carry exactly one `resource` that matches an entry in the association's `resources`, or it carried an `audience` parameter. Send a single `resource` and no `audience`.                                                                                                                                                                                                  |
 | `invalid_grant`: "The subject token was issued to a different workload of this client."                                                                  | The ToolHive-issued subject token names a different workload than the caller, or names no workload. A workload can exchange only tokens that name its own SPIFFE ID in `sub` or the outermost `act.sub`.                                                                                                                                                                                    |
 | `invalid_request`: "The actor token's subject does not match the authenticated workload."                                                                | The `actor_token`'s `sub` isn't the calling workload's SPIFFE ID.                                                                                                                                                                                                                                                                                                                           |
+| `invalid_request`: "The actor token's subject does not match the authenticated client."                                                                  | The `actor_token`'s `sub` isn't the calling client's own `client_id`. Omit `actor_token` when the client acts as itself.                                                                                                                                                                                                                                                                    |
 | `unauthorized_client` on a `client_credentials` request                                                                                                  | The client isn't an authenticated SPIFFE client, or its association doesn't list `client_credentials` in `grantTypes`.                                                                                                                                                                                                                                                                      |
 | `invalid_scope` on a `client_credentials` request                                                                                                        | A requested scope isn't in the association's `scopes`.                                                                                                                                                                                                                                                                                                                                      |
 | CRD rejected: `resources is required`                                                                                                                    | A `spiffeClientAuth` entry has no `resources`. Add at least one resource that's also one of the server's allowed audiences.                                                                                                                                                                                                                                                                 |

@@ -1461,6 +1461,61 @@ an `http` callback on a non-loopback host. Config validation logs a `WARN` at
 startup for either mismatch instead of refusing to start, so token refresh and
 non-interactive flows keep working.
 
+### Callback routes with multiple upstream providers
+
+With more than one upstream provider, the authorization server needs to know
+which provider sent each callback, so it can't be tricked into accepting one
+provider's response as another's. It uses two signals: the callback route the
+response arrives on, and the RFC 9207 `iss` parameter the provider adds to its
+authorization responses.
+
+- **Per-provider routes:** a `redirectUri` whose path ends in
+  `/oauth/callback/<NAME>` points at that provider's own callback route, such as
+  `https://mcp.example.com/oauth/callback/github`. Register the same URI with
+  the provider. With two or more providers, a per-provider route followed by a
+  trailing slash fails validation.
+- **The `issuer` field on `oauth2Config`:** set it to the exact `iss` value the
+  provider sends, with no query or fragment, only when the provider sends `iss`
+  in every authorization response. With more than one provider, a response from
+  that provider without `iss` is then refused. Providers with `issuer` set (and
+  OIDC providers, whose issuer is known) can share the `/oauth/callback` route,
+  because `iss` tells their responses apart.
+
+Give every OAuth 2.0 provider whose IdP doesn't send `iss`, such as GitHub, its
+own route at `<ISSUER>/oauth/callback/<NAME>`. Providers that share a route and
+send no `iss` can't be told apart, and the authorization server logs a warning
+at startup naming each such provider and the URI to register.
+
+An OAuth 2.0 provider that's a second client of an OIDC provider's authorization
+server (for example, Google sign-in plus an OAuth 2.0 provider for Google Drive)
+doesn't need `issuer` when both use the same token endpoint. With a different
+token endpoint, set `issuer`, or its responses are refused as the OIDC
+provider's.
+
+```yaml title="MCPExternalAuthConfig: GitHub on its own callback route"
+upstreamProviders:
+  - name: google
+    type: oidc
+    oidcConfig:
+      issuerUrl: 'https://accounts.google.com'
+      clientId: '<YOUR_GOOGLE_CLIENT_ID>'
+      clientSecretRef:
+        name: upstream-idp-secret
+        key: google-client-secret
+      redirectUri: 'https://mcp.example.com/oauth/callback'
+  - name: github
+    type: oauth2
+    oauth2Config:
+      authorizationEndpoint: 'https://github.com/login/oauth/authorize'
+      tokenEndpoint: 'https://github.com/login/oauth/access_token'
+      clientId: '<YOUR_GITHUB_CLIENT_ID>'
+      clientSecretRef:
+        name: upstream-idp-secret
+        key: github-client-secret
+      # highlight-next-line
+      redirectUri: 'https://mcp.example.com/oauth/callback/github'
+```
+
 ## Test your setup
 
 1. Deploy the `MCPExternalAuthConfig` and `MCPServer` resources
