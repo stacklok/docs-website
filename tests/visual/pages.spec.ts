@@ -16,10 +16,8 @@ import {
  * covers.
  */
 const NAV_PAGES: Array<{ section: string; path: string }> = [
-  { section: 'Stacklok Platform', path: '/platform' },
+  { section: 'Stacklok Enterprise', path: '/platform' },
   { section: 'ToolHive', path: '/toolhive' },
-  { section: 'AI Gateway', path: '/ai-gateway' },
-  { section: 'Connector Gateway', path: '/connector-gateway' },
 ];
 
 async function gotoSuccessful(page: Page, path: string) {
