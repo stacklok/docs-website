@@ -16,7 +16,7 @@ import {
  * covers.
  */
 const NAV_PAGES: Array<{ section: string; path: string }> = [
-  { section: 'Stacklok Enterprise', path: '/platform' },
+  { section: 'Stacklok Enterprise', path: '/enterprise' },
   { section: 'ToolHive', path: '/toolhive' },
 ];
 
