@@ -74,14 +74,23 @@ class OverdueTests(unittest.TestCase):
         self.assertIn("*Owner:* <@U1>\n", message + "\n")
         self.assertIn("*Waiting on review:* @alice", message)
 
-    def test_approved_pr_only_pings_owner(self):
+    def test_approved_pr_with_no_pending_reviews_is_ready(self):
         overdue = overdue_prs([
-            pr(1, "2026-12-04T21:54:07Z", reviewers=["alice"],
+            pr(1, "2026-12-04T21:54:07Z", reviewers=["owner"],
                decision="APPROVED"),
         ], self.now)
         message = build_message(overdue, {})
         self.assertIn("@owner - approved, ready to merge", message)
-        self.assertNotIn("alice", message)
+        self.assertNotIn("Waiting on review", message)
+
+    def test_partial_approval_still_lists_pending_reviewers(self):
+        overdue = overdue_prs([
+            pr(1, "2026-12-04T21:54:07Z", reviewers=["owner", "alice"],
+               decision="APPROVED"),
+        ], self.now)
+        message = build_message(overdue, {})
+        self.assertNotIn("ready to merge", message)
+        self.assertIn("*Waiting on review:* @alice", message)
 
     def test_missing_owner(self):
         overdue = overdue_prs([pr(1, "2026-12-04T21:54:07Z", owner=None)],
