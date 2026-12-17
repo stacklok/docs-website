@@ -111,6 +111,9 @@ export function redirectSourceToRegExp(source) {
       if (modifier === '*' && pattern.endsWith('/')) {
         // `/prefix/:path*` also matches the bare `/prefix`.
         pattern = `${pattern.slice(0, -1)}(?:/${body}(?:/${body})*)?`;
+      } else if (modifier === '?' && pattern.endsWith('/')) {
+        // `/prefix/:slug?` also matches the bare `/prefix`.
+        pattern = `${pattern.slice(0, -1)}(?:/${body})?`;
       } else if (modifier === '*') pattern += `(?:${body}(?:/${body})*)?`;
       else if (modifier === '+') pattern += `${body}(?:/${body})*`;
       else if (modifier === '?') pattern += `(?:${body})?`;
@@ -178,18 +181,38 @@ function git(...args) {
 function listPages(ref) {
   const out = ref
     ? git('ls-tree', '-r', '--name-only', ref, '--', DOCS_DIR)
-    : git('ls-files', '--', DOCS_DIR);
-  return out.split('\n').filter(isPagePath);
+    : git(
+        'ls-files',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+        '--',
+        DOCS_DIR
+      );
+  const pages = out.split('\n').filter(isPagePath);
+  // Locally, include untracked pages and skip unstaged deletions.
+  return ref ? pages : [...new Set(pages)].filter((f) => fs.existsSync(f));
 }
 
 function readPage(ref, file) {
   return ref ? git('show', `${ref}:${file}`) : fs.readFileSync(file, 'utf8');
 }
 
+/** Reads a page's front matter, returning a parse error instead of throwing. */
+function readFrontMatter(ref, file) {
+  try {
+    return { frontMatter: parseFrontMatter(readPage(ref, file)) };
+  } catch (err) {
+    // Workflow commands end at a newline, so keep only the first line.
+    return { frontMatter: null, error: err.message.split('\n')[0] };
+  }
+}
+
 function pageUrls(ref) {
   const urls = new Map();
   for (const file of listPages(ref)) {
-    const frontMatter = parseFrontMatter(readPage(ref, file)) ?? {};
+    // checkFrontMatter reports parse errors; fall back to the default URL.
+    const frontMatter = readFrontMatter(ref, file).frontMatter ?? {};
     if (frontMatter.draft === true) continue;
     urls.set(urlForPage(file, frontMatter), file);
   }
@@ -223,7 +246,12 @@ function report(level, message, file) {
 function checkFrontMatter() {
   let errors = 0;
   for (const file of listPages()) {
-    const frontMatter = parseFrontMatter(readPage(null, file));
+    const { frontMatter, error } = readFrontMatter(null, file);
+    if (error) {
+      report('error', `Invalid front matter YAML: ${error}`, file);
+      errors += 1;
+      continue;
+    }
     for (const key of ['title', 'description']) {
       const value = frontMatter?.[key];
       if (typeof value !== 'string' || value.trim() === '') {
@@ -283,7 +311,7 @@ async function checkSidebars(base) {
   for (const file of listPages()) {
     const id = docIdForPath(file);
     if (existing.has(id) || isInSidebar(id, refs)) continue;
-    const frontMatter = parseFrontMatter(readPage(null, file)) ?? {};
+    const frontMatter = readFrontMatter(null, file).frontMatter ?? {};
     if (frontMatter.unlisted === true || frontMatter.draft === true) continue;
     report(
       'warning',
