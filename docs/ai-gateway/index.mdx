@@ -82,9 +82,20 @@ Kubernetes workload as a service account, see
 ## How configuration works
 
 You configure the AI Gateway through Helm values under the `ai-gateway-v2` key
-of the platform chart. A configuration or credential change takes effect through
-a pod rollout; see
-[How configuration changes apply](../platform/enterprise-platform/configure-ai-gateway.mdx#how-configuration-changes-apply).
+of the platform chart, and manage budgets, model access, and virtual API keys in
+the console.
+
+The gateway reads its configuration at startup, so every change applies through
+a rollout. The chart renders the configuration into a ConfigMap, and a changed
+value changes the pod template. A credential Secret edited in place rolls the
+pods on the next `helm upgrade`, because the chart hashes Secret contents. With
+Argo CD or another renderer without cluster access, run
+`kubectl rollout restart` after editing a Secret.
+
+Existing pods keep serving until new pods are ready, so a change that leaves the
+new pods unready stalls the rollout and leaves the gateway up. Check
+`kubectl rollout status` after every upgrade.
+
 Pods can become ready with a wrong budgets or provider setting, so send an
 authenticated test request after each rollout.
 
@@ -94,6 +105,48 @@ and use `<NAMESPACE>` for the namespace the platform is installed into,
 reference you install from. In prose, value paths are relative to the
 `ai-gateway-v2` key, except those that start with `global.` or another chart's
 key, such as `enterprise-manager.`.
+
+## Screening failure behavior
+
+Screening failures deny requests by default. PII scanning blocks a request when
+its adapter or Presidio is unreachable or slow, and prompt injection screening
+blocks a request when its adapter is unreachable, slow, or returns an error. To
+admit traffic during a rollout or incident, set
+`scanning.ner.failureAction: fail-open`, `scanning.hook.failurePolicy: Ignore`,
+or `guardrails.failurePolicy: Ignore`. Requests admitted this way reach the
+provider unscreened. See [PCI/PII controls](./pci-pii-controls.mdx) and
+[Screen prompts for injection](./prompt-injection-screening.mdx).
+
+## Stop all model traffic
+
+An administrator can stop all model traffic without a redeploy by setting the AI
+Gateway's connectivity state through the
+[Enterprise Manager API](../platform/enterprise-platform/enterprise-manager-api.mdx):
+
+```bash
+curl -X PUT \
+  <ENTERPRISE_MANAGER_URL>/api/v1/platform-settings/gateways/ai-gateway/connectivity \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"state": "disconnected"}'
+```
+
+While disconnected, the gateway refuses every inference request with `503` and
+the error code `administratively_disconnected`. Send `{"state": "connected"}` to
+restore traffic. Pods stay ready, so a disconnect never restarts them.
+
+The console's **Emergency Disconnect** control, on the **System** tab of
+**Platform Settings**, lists the AI Gateway only while the legacy gateway is
+enabled with `global.stacklok.aiGateway.enabled`, such as during a migration
+window. Its **Disconnect AI Gateway** button stops both gateways.
+
+Disconnection applies when `global.stacklok.enterpriseManager.url` is set. Each
+replica polls the state every 5 seconds by default. Until its first poll
+succeeds, a replica refuses traffic, and a later failed poll keeps the last
+known state. The platform chart allows the gateway's ServiceAccount to poll. If
+you override `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`, or
+rename the gateway with `fullnameOverride` or `serviceAccount.name`, include its
+actual subject or the gateway refuses all traffic.
 
 ## Legacy gateway
 
