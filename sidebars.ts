@@ -587,13 +587,11 @@ const enterpriseSidebar: SidebarsConfig[string] = [
   },
 
   'platform/enterprise-console/index',
+  'platform/enterprise-directory/users-and-groups',
   {
     type: 'category',
-    label: 'Users and groups',
-    link: { type: 'doc', id: 'platform/enterprise-directory/index' },
+    label: 'Provision users',
     items: [
-      'platform/enterprise-directory/users-and-groups',
-      'platform/concepts/two-group-models',
       'platform/enterprise-directory/scim-provisioning',
       'platform/enterprise-directory/okta-directory-sync',
     ],
@@ -622,12 +620,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
       },
       'ai-gateway/model-routing',
       'ai-gateway/control-model-access',
-      {
-        type: 'category',
-        label: 'Budgets',
-        link: { type: 'doc', id: 'ai-gateway/manage-budgets' },
-        items: ['ai-gateway/budgets-and-pricing'],
-      },
+      'ai-gateway/budgets-and-pricing',
       {
         type: 'category',
         label: 'Guardrails',
@@ -691,6 +684,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     defaultStyle: false,
   },
 
+  'platform/toolhive-in-stacklok-enterprise',
   'platform/enterprise-cli/index',
   {
     type: 'category',
@@ -710,7 +704,6 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     label: 'Enterprise authorization',
     link: { type: 'doc', id: 'platform/enterprise-authz/index' },
     items: [
-      'platform/enterprise-authz/intro',
       'platform/enterprise-authz/quickstart-entra',
       'platform/enterprise-authz/namespace-self-service',
     ],
@@ -723,19 +716,8 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     defaultStyle: false,
   },
 
-  {
-    type: 'category',
-    label: 'Telemetry',
-    items: ['ai-gateway/telemetry', 'connector-gateway/telemetry'],
-  },
-  {
-    type: 'category',
-    label: 'Audit logs',
-    items: [
-      'ai-gateway/forward-audit-logs',
-      'connector-gateway/forward-audit-logs',
-    ],
-  },
+  'platform/operate/telemetry',
+  'platform/operate/audit-logs',
   'connector-gateway/rotate-encryption-key',
 
   {
