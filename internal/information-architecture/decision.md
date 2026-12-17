@@ -219,8 +219,9 @@ Benefits observed during implementation:
 - Large pages shrank where content was shared: the Kubernetes embedded
   authorization server guide went from 1,635 to 343 lines, the observability
   concept from 520 to 196, and the landing page from 264 to 100.
-- The migration cost was small: five redirects, two concept pages created from
-  retired intros, and no moves of procedure pages.
+- The migration cost was moderate: 18 new redirects and 8 updated destinations
+  in `vercel.json`, covering 12 moved or renamed pages and the retired section
+  intros. Pages that stayed in their section kept their URLs.
 - Everything built here carries over if task-first is revisited: the routers,
   single-owner explanations, reference pages, and the removal of Resources.
 
