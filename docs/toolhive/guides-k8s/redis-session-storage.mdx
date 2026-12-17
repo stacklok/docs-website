@@ -909,6 +909,33 @@ spec:
     type: anonymous
 ```
 
+### How session keys are scoped
+
+The operator scopes every workload's session keys to that workload, so a session
+opened on one workload can't be used on another, even when they share a Redis
+instance and `keyPrefix`. Replicas of the same workload share the prefix, so any
+replica can serve a session. The operator builds the key prefix from
+`spec.sessionStorage.keyPrefix` (or a default) followed by the workload's kind,
+namespace, and name:
+
+| Workload         | Key prefix                                                               |
+| ---------------- | ------------------------------------------------------------------------ |
+| MCPServer        | `<keyPrefix or thv:proxy:session:>{mcpserver:<NAMESPACE>:<NAME>}:`       |
+| MCPRemoteProxy   | `<keyPrefix or thv:proxy:session:>{mcpremoteproxy:<NAMESPACE>:<NAME>}:`  |
+| VirtualMCPServer | `<keyPrefix or thv:vmcp:session:>{virtualmcpserver:<NAMESPACE>:<NAME>}:` |
+
+For example, the `my-server` MCPServer above stores its sessions under
+`mcp-sessions{mcpserver:toolhive-system:my-server}:`. The braces form a Redis
+Cluster hash tag, so all of one workload's keys land on the same cluster slot.
+The same scoping applies when a workload uses the operator-wide default Redis.
+
+Because of this format, a custom `keyPrefix` can't contain `{` or `}`, and the
+workload's namespace and name can't contain `:`, `{`, or `}`. The scope is the
+kind, namespace, and name rather than the resource's UID, so a resource that's
+deleted and recreated under the same name can resume sessions that haven't
+expired yet. If two clusters share one Redis database, give each cluster its own
+`keyPrefix` or database so that same-named workloads don't share sessions.
+
 ### Enable TLS for session storage
 
 Without TLS, the Redis password and session data travel in plaintext between the
@@ -1066,12 +1093,14 @@ restrict it to the scaling key patterns. Add this line to the `users.acl` entry
 in the `redis-acl` Secret alongside the existing `toolhive-auth` entry:
 
 ```
-user default on >YOUR_SCALING_PASSWORD ~mcp-sessions:* ~vmcp-sessions:* &* +@all -@dangerous
+user default on >YOUR_SCALING_PASSWORD ~mcp-sessions* ~vmcp-sessions* &* +@all -@dangerous
 ```
 
 Replace `YOUR_SCALING_PASSWORD` with the password you put in the
 `redis-password` Secret, and adjust the key patterns to match your `keyPrefix`
-values.
+values. Each pattern must match the `keyPrefix` followed directly by the
+[workload segment](#how-session-keys-are-scoped), such as
+`mcp-sessions{mcpserver:toolhive-system:my-server}:`.
 
 :::warning
 
