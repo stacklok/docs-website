@@ -65,25 +65,35 @@ To rotate either key later, see
 
 ## Restrict network access to the directory
 
-With the directory enabled, the chart renders a
-`<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy that limits which
-pods reach the Enterprise Manager's gRPC ports. It admits these pods, all from
-the release namespace:
+The chart renders a `<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy
+that limits which pods reach the Enterprise Manager's gRPC and webhook ports.
+The HTTP port stays open to every source. The policy admits these pods from the
+release namespace:
 
-- Connector Gateway pods, on both gRPC ports
-- AI Gateway pods, on both gRPC ports, and on the webhook port when
-  `webhookTLS.enabled` is `true`
-- The legacy AI Gateway's API key service and main processor, on the cleartext
-  port
-- The legacy AI Gateway main processor and operator, on the webhook port, when
-  `webhookTLS.enabled` is `true`
+- Connector Gateway pods, on both gRPC ports, and on the webhook port when
+  tool-call approvals are on
+- AI Gateway pods, on both gRPC ports, and on the webhook port when the
+  Enterprise Manager's webhook HTTPS listener is on
+- Workspace pods, on the same ports as the AI Gateway
+- Console and Platform MCP server pods, on the webhook port when the webhook
+  HTTPS listener is on
+
+The webhook HTTPS listener is on when you set `webhookTLS.enabled` or
+`global.stacklok.enterpriseManager.webhookTls.enabled`. The chart also turns it
+on for tool-call approvals, and for a metered AI Gateway when
+`global.webhooks.issuerRef.name` is set.
+
+When Prometheus metrics are on, the policy also admits pods in the Prometheus
+`monitoringNamespaces` on the metrics port.
 
 NetworkPolicies are additive, so `enterprise-manager.grpc.networkPolicy` can
-only admit more pods. It admits pods in the release namespace that match
-`allowedClientSelector`, on both gRPC ports, and the selector defaults to the
-Connector Gateway's labels. With the directory key-encryption key on, the chart
-requires either `grpc.networkPolicy.enabled: true` or, when a service mesh or
-cluster-wide policy already restricts the gRPC ports,
+only admit more pods. When `allowedClientSelector` is empty (the default), it
+admits whichever of Connector Gateway, AI Gateway, and Workspace are enabled in
+the release on the gRPC ports; setting `allowedClientSelector` replaces that
+list with pods in the release namespace matching your labels. With the directory
+key-encryption key on, the chart requires either
+`grpc.networkPolicy.enabled: true` or, when a service mesh or cluster-wide
+policy already restricts the gRPC ports,
 `directory.kek.externallyManagedNetworkPolicy: true` to acknowledge it.
 
 ## Redis or Valkey
@@ -128,7 +138,6 @@ The following components inherit `global.redis`:
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `toolhiveOperator`                         | Default session storage for `MCPServer`, `MCPRemoteProxy`, and `VirtualMCPServer` (vMCP) workloads that have no explicit `spec.sessionStorage`. The per-resource setting always overrides. |
 | `global.stacklok.aiGatewayV2.enabled`      | NER scan-result caching when `scanning.resultCache.enabled` is `true`                                                                                                                      |
-| `global.stacklok.aiGateway.enabled`        | Legacy AI Gateway NER scan-result caching when an `AIGateway` enables the cache                                                                                                            |
 | `global.stacklok.connectorGateway.enabled` | Required session storage for the gateway's embedded authorization server. See [Configure the Connector Gateway](./connector-gateway.mdx)                                                   |
 
 The embedded auth server's token storage is configured separately through
@@ -270,41 +279,6 @@ Enterprise Manager's directory NetworkPolicy admits only pods labeled
 `connector-gateway`, so renamed pods reach the gRPC ports only through
 `grpc.networkPolicy`. If you don't enable that policy, rename the gateway with
 `global.stacklok.connectorGateway.fullnameOverride`, which keeps the label.
-
-### Keep the legacy AI Gateway's access
-
-Caller authentication covers both the TLS and cleartext gRPC ports, so turning
-it on also gates the legacy AI Gateway. Its API key service checks every virtual
-API key against the Enterprise Manager. If your platform also runs the legacy
-gateway with virtual API keys:
-
-- Create the `AIGateway` resource in the release namespace. The Enterprise
-  Manager's directory NetworkPolicy admits the API key service only from that
-  namespace.
-- Add the API key service's subject to `saSubjectAllowlist`:
-  `system:serviceaccount:stacklok-system:<AIGATEWAY_NAME>-api-key-service`,
-  where `<AIGATEWAY_NAME>` is the name of your `AIGateway` resource.
-- Keep `spec.auth.virtualAPIKeys.directory.insecure` on the `AIGateway` at its
-  default, `false`, so the API key service presents its ServiceAccount token.
-- Unset `enterprise-manager.grpc.insecure` if you set it for the legacy gateway.
-  It skips caller authentication, and the Enterprise Manager refuses to start
-  with it alongside a directory key-encryption key.
-
-The chart refuses to render while the legacy gateway is enabled and no subject
-ending in `-api-key-service` is on the list, even if you don't use virtual API
-keys. In that case, set
-`enterprise-manager.grpc.callerAuth.acknowledgeNoApiKeyServiceCaller: true`
-instead of adding a subject.
-
-If you set `global.stacklok.directoryGrpcEndpoint` to add group labels to legacy
-gateway telemetry, also add
-`system:serviceaccount:stacklok-system:<AIGATEWAY_NAME>-main-processor` to
-`saSubjectAllowlist`.
-
-Missing subjects fail quietly. Every virtual-key request to the legacy gateway
-fails with `503` and `key store temporarily unavailable` when the API key
-service is refused, and legacy telemetry loses its group labels with no error
-when the main processor is.
 
 ## Next steps
 
