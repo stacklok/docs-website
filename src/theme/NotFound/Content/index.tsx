@@ -16,16 +16,26 @@ import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import styles from './styles.module.css';
 
+// The router has usually decoded the pathname already, so a literal "%" can
+// reach here and make a second decode throw.
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 // Turn the last meaningful path segment into search terms, for example
-// /toolhive/guides-k8s/vault-integration -> "vault integration".
+// /toolhive/guides-k8s/vault-integration -> "vault integration". The static
+// build renders this page at /404.html, so skip "404" to leave the box empty
+// until the client fills in the real terms.
 function searchTermsFromPath(pathname: string): string {
   const segments = pathname
     .split('/')
     .filter(Boolean)
-    .map((segment) =>
-      decodeURIComponent(segment).replace(/\.(md|mdx|html)$/, '')
-    )
-    .filter((segment) => segment !== 'index');
+    .map((segment) => safeDecode(segment).replace(/\.(md|mdx|html)$/, ''))
+    .filter((segment) => segment !== 'index' && segment !== '404');
   const last = segments.at(-1) ?? '';
   return last.replace(/[-_]+/g, ' ').trim();
 }
