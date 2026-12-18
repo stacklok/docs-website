@@ -19,9 +19,9 @@ instructions and supporting configuration together, and link it from this page.
 
 ## Architecture proposals
 
-- [ToolHive information architecture](./information-architecture/README.md): The
-  adopted navigation and content ownership model, the alternatives considered,
-  and open items.
+- [Information architecture](./information-architecture/README.md): The adopted
+  navigation and content ownership models for the ToolHive and Stacklok
+  Enterprise docs, the alternatives considered, and open items.
 
 For development commands and contribution guidance, see the
 [repository README](../README.md).
