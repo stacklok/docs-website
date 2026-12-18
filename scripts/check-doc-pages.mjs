@@ -94,6 +94,8 @@ function readGroup(source, start) {
 
 /** Converts a vercel.json redirect `source` pattern to a RegExp. */
 export function redirectSourceToRegExp(source) {
+  // A terminal `{/}?` is covered by the optional trailing slash added below.
+  source = source.replace(/\{\/\}\?$/, '');
   let pattern = '';
   for (let i = 0; i < source.length;) {
     const name = source.slice(i).match(/^:[A-Za-z0-9_]+/);

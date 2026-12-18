@@ -74,6 +74,11 @@ test('redirectSourceToRegExp handles exact and parameterized sources', () => {
   assert.equal(exact.test('/toolhive/enterprise/more'), false);
   assert.equal(exact.test('/toolhive/enterpriseX'), false);
 
+  const optionalSlash = redirectSourceToRegExp('/toolhive/old-page{/}?');
+  assert.equal(optionalSlash.test('/toolhive/old-page'), true);
+  assert.equal(optionalSlash.test('/toolhive/old-page/'), true);
+  assert.equal(optionalSlash.test('/toolhive/old-page/child'), false);
+
   const wildcard = redirectSourceToRegExp('/old/:path*');
   assert.equal(wildcard.test('/old'), true);
   assert.equal(wildcard.test('/old/a/b'), true);
