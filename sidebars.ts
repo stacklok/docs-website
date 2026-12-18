@@ -200,6 +200,12 @@ const mcpSidebar: SidebarsConfig[string] = [
         },
         items: [
           'toolhive/guides-k8s/authorization-k8s',
+          {
+            type: 'link',
+            label: 'Write Cedar policies',
+            href: '/toolhive/concepts/cedar-policies',
+            className: 'sidebar-crossref',
+          },
           'toolhive/guides-k8s/okta',
           'toolhive/guides-k8s/embedded-auth-server-k8s',
           'toolhive/guides-k8s/embedded-auth-server-options',
@@ -214,6 +220,12 @@ const mcpSidebar: SidebarsConfig[string] = [
           'How to observe, scale, and upgrade ToolHive on Kubernetes',
         items: [
           'toolhive/guides-k8s/telemetry-and-metrics',
+          {
+            type: 'link',
+            label: 'Collect telemetry (tutorial)',
+            href: '/toolhive/concepts/opentelemetry',
+            className: 'sidebar-crossref',
+          },
           'toolhive/guides-k8s/logging',
           'toolhive/guides-k8s/redis-session-storage',
           'toolhive/guides-k8s/rate-limiting',
@@ -299,6 +311,12 @@ const mcpSidebar: SidebarsConfig[string] = [
           },
           'toolhive/guides-vmcp/delegate-agent-identity',
           'toolhive/guides-vmcp/accept-workload-assertions',
+          {
+            type: 'link',
+            label: 'Write Cedar policies',
+            href: '/toolhive/concepts/cedar-policies',
+            className: 'sidebar-crossref',
+          },
         ],
       },
       {
@@ -322,6 +340,12 @@ const mcpSidebar: SidebarsConfig[string] = [
         items: [
           'toolhive/guides-vmcp/failure-handling',
           'toolhive/guides-vmcp/telemetry-and-metrics',
+          {
+            type: 'link',
+            label: 'Collect telemetry (tutorial)',
+            href: '/toolhive/concepts/opentelemetry',
+            className: 'sidebar-crossref',
+          },
           'toolhive/guides-vmcp/audit-logging',
           'toolhive/guides-vmcp/scaling-and-performance',
         ],
