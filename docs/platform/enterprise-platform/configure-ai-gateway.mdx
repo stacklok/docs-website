@@ -2,60 +2,85 @@
 title: Configure the AI Gateway
 sidebar_label: AI Gateway
 description:
-  Enable the AI Gateway in the platform chart, connect it to budgets and the
-  directory, and publish its inference endpoint behind the shared Gateway.
+  Enable the AI Gateway on the platform release, trust your identity provider,
+  and publish its inference endpoint behind a Gateway API Gateway.
 ---
 
-The AI Gateway is a single gateway process configured entirely through platform
-chart values under the `ai-gateway-v2` key. There are no custom resources to
-apply. In prose, value paths on this page are relative to that key, except those
-that start with `global.` or another chart's key, such as `enterprise-manager.`.
-See [AI Gateway](../../ai-gateway/index.mdx) for providers, routing, screening,
-and budgets.
+The AI Gateway sits between AI clients and large language model (LLM) providers.
+You enable it on the platform release from
+[Install with Helm](./deployment.mdx), and configure it entirely through values
+under the `ai-gateway-v2` key; there are no custom resources to apply. In prose,
+value paths on this page are relative to that key, except those that start with
+`global.` or another chart's key. For what the gateway does once it's running,
+see the [AI Gateway overview](../../ai-gateway/index.mdx).
 
-For the legacy AI Gateway, see
-[Configure the legacy AI Gateway](./legacy/configure-ai-gateway.mdx).
+## Before you begin
 
-## Prerequisites
+- **A platform installed as described in
+  [Install with Helm](./deployment.mdx)**, with the directory, gRPC TLS
+  (`global.stacklok.enterpriseManager.grpcTls`), and the cert-manager CA issuer
+  in `global.webhooks.issuerRef`. The chart uses them to connect the gateway to
+  the directory and to the Enterprise Manager's budget receiver, so you don't
+  configure either connection yourself.
+- **A Gateway API `Gateway`** served by Envoy Gateway, with an HTTPS listener
+  for the gateway's hostname. The AI Gateway attaches to it with an `HTTPRoute`.
+- **An audience for the gateway** in your identity provider, carried in the
+  access tokens your users' clients send.
 
-- **A corporate identity provider** that issues the tokens your clients send.
-  The gateway trusts the issuers you list under `auth.issuers`. See
-  [Configure identity](./configure-identity.mdx).
-- **The Enterprise Manager with the directory enabled**. Budgets, pricing,
-  recorded spend, virtual API keys, and model access live there.
-- **cert-manager, a `ClusterIssuer`, and a Secret holding its CA bundle**. The
-  Enterprise Manager's budget receiver and the optional screening adapters are
-  served with certificates from that issuer, and the gateway verifies them with
-  the bundle.
-- **A Gateway API `Gateway`** served by Envoy Gateway. The AI Gateway attaches
-  to it with an `HTTPRoute` and has no ingress of its own.
-- **Redis or Valkey**, only if you intend to enable the PII scan result cache.
-  See [PCI/PII controls](../../ai-gateway/pci-pii-controls.mdx).
+## Enable the AI Gateway
 
-## Enable it
-
-The AI Gateway and the legacy gateway are alternative implementations of the
-same model gateway. A platform runs one of them. Turn the AI Gateway on and the
-legacy gateway off in the same change that adds the budget and directory values
-from [Bring it up in this order](#bring-it-up-in-this-order):
+Add the following to your values file, merging the `global` keys into your
+existing `global` block:
 
 ```yaml title="values.yaml"
 global:
   stacklok:
     aiGatewayV2:
       enabled: true
-    aiGateway:
-      enabled: false
+      url: 'https://<AI_GATEWAY_HOST>'
+
+ai-gateway-v2:
+  auth:
+    issuers:
+      - issuer: 'https://idp.example.com'
+        audience: '<AI_GATEWAY_AUDIENCE>'
+        bindingClaim: '<SUBJECT_CLAIM>'
+  directory:
+    groupsResolutionIssuer: 'https://idp.example.com'
+  httpRoute:
+    enabled: true
+    parentRefs:
+      - name: <GATEWAY_NAME>
+        namespace: <GATEWAY_NAMESPACE>
+        sectionName: <LISTENER_NAME>
 ```
 
-The chart refuses to render with both set to `true`, and the error names both
-keys. To run both during a migration, see
+- **`global.stacklok.aiGatewayV2.url`** and **`httpRoute`** publish the gateway;
+  see [Publish the endpoint](#publish-the-endpoint).
+- **`auth.issuers`** lists the identity providers whose tokens the gateway
+  accepts; see [Trust an identity provider](#trust-an-identity-provider).
+- **`directory.groupsResolutionIssuer`** is the issuer the directory knows your
+  users under. Requests made with a
+  [virtual API key](../enterprise-directory/virtual-api-keys.mdx) resolve their
+  owner's groups through it; without it, only user budgets apply to them.
+
+The gateway is metered: it refuses every request until a budget covers the
+caller, and it refuses callers who aren't in the directory. To run a gateway
+that records no spend, set
+`global.stacklok.aiGatewayV2.acknowledgeUnmetered: true`. To run it alongside
+the legacy AI Gateway during a migration, see
 [Migrate from the legacy AI Gateway](../../ai-gateway/migrate-from-legacy.mdx).
 
-The chart also refuses to render until the AI Gateway has a budget receiver
-configured, as described in
-[Bring it up in this order](#bring-it-up-in-this-order). To run a gateway that
-records no spend, set `budgets.acknowledgeUnmetered: true` instead.
+Upgrade the release with the same chart reference and version you installed:
+
+```bash
+helm upgrade stacklok-enterprise \
+  oci://oci.stacklok.com/stacklok-enterprise/<CHANNEL>/stacklok-enterprise-platform \
+  --version <VERSION> \
+  --namespace stacklok-system \
+  --values values.yaml \
+  --wait --timeout 10m
+```
 
 ## Trust an identity provider
 
@@ -102,133 +127,10 @@ Credentials that aren't JWTs are treated as
 [virtual API keys](../enterprise-directory/virtual-api-keys.mdx) and checked
 against the directory, so virtual keys need no issuer entry.
 
-## Bring it up in this order
-
-Complete the following sequence before sending production traffic:
-
-1. **Create budgets that cover every caller.** A caller with no applicable
-   budget is refused. Set an organization default for resolved directory users,
-   or create budgets for individual users and groups. See
-   [Budgets and pricing](../../ai-gateway/budgets-and-pricing.mdx).
-
-2. **Connect the gateway to the Enterprise Manager.** Serve the Enterprise
-   Manager's webhook listener, point the gateway's budget receiver and directory
-   connection at it, and upgrade the release:
-
-   ```yaml title="values.yaml"
-   global:
-     webhooks:
-       issuerRef:
-         name: <WEBHOOK_CLUSTER_ISSUER>
-         kind: ClusterIssuer
-       caBundleSecret: <WEBHOOK_CA_BUNDLE_SECRET>
-
-   enterprise-manager:
-     webhookTLS:
-       enabled: true
-     webhookAuth:
-       audience: budgets-webhook
-     grpc:
-       callerAuth:
-         clusterOidcIssuer: '<CLUSTER_OIDC_ISSUER>'
-
-   ai-gateway-v2:
-     budgets:
-       endpoint: 'https://<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc:443'
-       tokenProjection:
-         enabled: true
-     directory:
-       endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc:9091'
-       insecure: true
-       groupsResolutionIssuer: '<IDP_ISSUER_URL>'
-       tokenProjection:
-         enabled: true
-   ```
-
-   `budgets.endpoint` must be an `https://` URL. Its token audience,
-   `budgets.tokenProjection.audience`, defaults to `budgets-webhook` and must
-   equal `enterprise-manager.webhookAuth.audience`. The gateway verifies the
-   receiver's certificate with the CA in `global.webhooks.caBundleSecret`; set
-   `budgets.caBundle.secretName` to use a different Secret. `directory.endpoint`
-   is the `host:port` of the directory's gRPC listener, without a scheme. The
-   gateway connects to the cleartext listener on port `9091`, so set
-   `directory.insecure: true`. It still authenticates every call with its
-   projected ServiceAccount token. To accept service account workloads, connect
-   to the TLS listener instead, as described in
-   [Accept service account workloads](#accept-service-account-workloads).
-
-   Set `directory.groupsResolutionIssuer` to the issuer the directory knows your
-   users under, usually your corporate identity provider's issuer. Requests that
-   use a virtual API key resolve their owner's groups through it. Without it,
-   only user budgets apply to those requests. List the same issuer in
-   `enterprise-manager.directory.issuers`, or the gateway refuses every request.
-
-   Set `enterprise-manager.grpc.callerAuth.clusterOidcIssuer` to your cluster's
-   ServiceAccount token issuer. The Enterprise Manager verifies the gateway's
-   tokens against it, and while it's empty, refuses the gateway's directory
-   calls and connectivity polls. This command prints the issuer:
-
-   ```bash
-   kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
-   ```
-
-   On managed clusters such as Amazon EKS, the issuer is a public URL, so allow
-   egress to it from the Enterprise Manager pods.
-
-   The platform chart adds the gateway's ServiceAccount to
-   `enterprise-manager.grpc.callerAuth.saSubjectAllowlist` by default. If you
-   set that list yourself, include
-   `system:serviceaccount:<NAMESPACE>:<RELEASE_NAME>-ai-gateway-v2`.
-
-3. **Add providers and models.** See
-   [Connect model providers](../../ai-gateway/providers-and-models.mdx).
-
-4. **Optionally turn on model access**, so callers can use only the models their
-   directory grants cover. See
-   [Control model access](../../ai-gateway/control-model-access.mdx).
-
-5. **Verify** that the gateway pods are ready:
-
-   ```bash
-   kubectl get pods -n <NAMESPACE> \
-     -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
-   ```
-
-   Then confirm that the gateway reaches the budgets service. At startup, the
-   gateway pings the budgets service until it answers. While pings fail, it logs
-   a `receiver hook probe failed` warning with the reason, then logs
-   `receiver hook probe recovered` once the service answers. The connection
-   works when the logs show no unrecovered warning:
-
-   ```bash
-   kubectl logs -n <NAMESPACE> deploy/<RELEASE_NAME>-ai-gateway-v2 \
-     | grep 'receiver hook probe'
-   ```
-
-   A failing ping usually means the token audience doesn't match the receiver's.
-
 ## Publish the endpoint
 
-The AI Gateway serves inference on a `ClusterIP` Service, port `8080`. Publish
-it by setting its public URL and attaching an `HTTPRoute` to your Envoy Gateway
-`Gateway`:
-
-```yaml title="values.yaml"
-global:
-  stacklok:
-    aiGatewayV2:
-      enabled: true
-      # highlight-next-line
-      url: 'https://<AI_GATEWAY_HOST>'
-
-ai-gateway-v2:
-  httpRoute:
-    enabled: true
-    parentRefs:
-      - name: <GATEWAY_NAME>
-        namespace: <GATEWAY_NAMESPACE>
-        sectionName: <LISTENER_NAME>
-```
+The AI Gateway serves inference on a `ClusterIP` Service, port `8080`, and the
+`httpRoute` values attach a route for it to your Envoy Gateway `Gateway`.
 
 `global.stacklok.aiGatewayV2.url` is the AI Gateway's public URL. The route's
 `hostname` defaults to its host, and the console uses the URL to read the model
@@ -251,26 +153,48 @@ gateway ends it.
 Check that the route has `Accepted` and `ResolvedRefs` set to `True`:
 
 ```bash
-kubectl get httproute -n <NAMESPACE> -o yaml
+kubectl get httproute -n stacklok-system -o yaml
 ```
 
 If you place another proxy in front of the Gateway, preserve the request paths
 and authentication headers, pass streamed responses without buffering, and allow
 your longest model requests.
 
-### Verify authenticated use
+## Verify the gateway
 
-Send a request from a client machine using a model you configured and a token
-accepted by one of your issuers. The caller needs a directory identity, an
-applicable budget, and a grant for the model if model access is on:
+1. Check that the gateway pods are ready:
 
-```bash
-curl --fail-with-body --silent --show-error \
-  https://<AI_GATEWAY_HOST>/v1/chat/completions \
-  -H 'Authorization: Bearer <ACCESS_TOKEN>' \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"<MODEL_NAME>","messages":[{"role":"user","content":"Reply with pong"}]}'
-```
+   ```bash
+   kubectl get pods -n stacklok-system \
+     -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
+   ```
+
+2. Confirm that the gateway reaches the Enterprise Manager's budget receiver. At
+   startup, the gateway logs `receiver hook probe failed` while it can't, then
+   `receiver hook probe recovered` once it can. The connection works when the
+   logs show no unrecovered warning:
+
+   ```bash
+   kubectl logs -n stacklok-system deploy/stacklok-enterprise-ai-gateway-v2 \
+     | grep 'receiver hook probe'
+   ```
+
+3. [Connect a model provider](../../ai-gateway/providers-and-models.mdx) and
+   [set a budget](../../ai-gateway/manage-budgets.mdx) that covers your own
+   account, such as an organization default.
+
+4. In the console's user experience, create a
+   [virtual API key](../enterprise-directory/virtual-api-keys.mdx#issue-a-key),
+   then send a request from a client machine with it and a model you configured.
+   An access token accepted by one of your issuers works in its place:
+
+   ```bash
+   curl --fail-with-body --silent --show-error \
+     https://<AI_GATEWAY_HOST>/v1/chat/completions \
+     -H 'Authorization: Bearer <API_KEY>' \
+     -H 'Content-Type: application/json' \
+     -d '{"model":"<MODEL_NAME>","messages":[{"role":"user","content":"Reply with pong"}]}'
+   ```
 
 This example uses an OpenAI-compatible model. For an Anthropic model, send the
 same check to `/anthropic/v1/messages` in the Anthropic Messages format. A
@@ -278,22 +202,6 @@ successful response verifies DNS, TLS, authentication, budget admission, and the
 provider connection. For a private CA, use `--cacert <CA_FILE>` and configure
 your clients to trust that CA. Repeat with `"stream": true` and
 `curl --no-buffer` to confirm chunks arrive before the response completes.
-
-## Client endpoints
-
-The AI Gateway passes each request to the provider in the API format the client
-sent, so each client uses the base path for its own API:
-
-| Client                            | Base URL                                                     | Credential header                      |
-| --------------------------------- | ------------------------------------------------------------ | -------------------------------------- |
-| OpenAI-compatible clients         | `https://<AI_GATEWAY_HOST>/v1`                               | `Authorization: Bearer`                |
-| Claude Code and Anthropic clients | `https://<AI_GATEWAY_HOST>/anthropic`                        | `x-api-key` or `Authorization: Bearer` |
-| Codex (Responses API)             | `https://<AI_GATEWAY_HOST>/v1`, which serves `/v1/responses` | `Authorization: Bearer`                |
-| Gemini CLI and Gemini clients     | `https://<AI_GATEWAY_HOST>`, which serves `/v1beta`          | `x-goog-api-key`                       |
-
-Each credential header accepts either a JWT or a virtual API key. The
-`thv llm setup` command that the console builds configures each client with the
-right path. See [Roll out gateway clients](./roll-out-gateway-clients.mdx).
 
 ## Restrict network access
 
@@ -338,53 +246,11 @@ Kubernetes workloads call the gateway as
 issuers that an administrator adds in the console. Once connected to the
 directory, the gateway polls it for those issuers every 30 seconds, set by
 `directory.workloadTrust.pollInterval`, and fetches each issuer's public keys.
-Complete these steps before the first workload calls the gateway:
+The directory serves trusted issuers only over TLS, which
+`global.stacklok.enterpriseManager.grpcTls` sets up. Then complete these steps
+before the first workload calls the gateway:
 
-1. **Connect to the directory over TLS.** The directory serves trusted issuers
-   only on the Enterprise Manager's TLS gRPC port (`9443`). Over the cleartext
-   listener, the gateway installs no issuer and refuses every workload with
-   `401`, while users and virtual API keys keep working. Turn on the Enterprise
-   Manager's TLS listener, as described in
-   [Encrypting stored credentials](./deployment.mdx#encrypting-stored-credentials),
-   and point the gateway at it:
-
-   ```yaml title="values.yaml"
-   enterprise-manager:
-     grpc:
-       tls:
-         enabled: true
-         existingSecret: 'enterprise-manager-grpc-tls'
-
-   ai-gateway-v2:
-     directory:
-       endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc.cluster.local:9443'
-       insecure: false
-       caBundle:
-         secretName: 'enterprise-manager-grpc-ca'
-   ```
-
-   Use a host name that the Enterprise Manager's gRPC certificate covers. A
-   certificate that cert-manager issues through
-   `enterprise-manager.grpc.tls.issuerRef` covers every form of the Service
-   name.
-
-   `directory.caBundle.secretName` names a Secret in the gateway's namespace
-   that holds only the CA certificate, under the key `ca.crt`. If cert-manager
-   issues the Enterprise Manager's certificate, copy `ca.crt` out of its Secret
-   rather than referencing that Secret, which also holds the private key:
-
-   ```bash
-   kubectl create secret generic enterprise-manager-grpc-ca \
-     --namespace <NAMESPACE> \
-     --from-file=ca.crt=./ca.crt
-   ```
-
-   A copied Secret goes stale when cert-manager rotates the CA, so update it
-   then, or keep it in sync automatically, for example with a trust-manager
-   `Bundle` that targets a Secret. The gateway reads the Secret again at every
-   reconnect, so an updated CA needs no restart.
-
-2. **Keep the gateway on the issuer allowlist.** The platform chart adds the
+1. **Keep the gateway on the issuer allowlist.** The platform chart adds the
    gateway's ServiceAccount to
    `enterprise-manager.grpc.callerAuth.workloadTrustSaSubjectAllowlist`. If you
    set that list yourself, include the gateway's subject, by default
@@ -393,14 +259,14 @@ Complete these steps before the first workload calls the gateway:
    include the Connector Gateway's subject when it
    [accepts service account workloads](./configure-connector-gateway.mdx#accept-service-account-workloads).
 
-3. **Confirm the gateway can read this cluster's keys.** For an issuer of the
+1. **Confirm the gateway can read this cluster's keys.** For an issuer of the
    cluster the gateway runs in, the gateway reads keys from the Kubernetes API.
    The chart binds the `system:service-account-issuer-discovery` ClusterRole to
    the gateway's ServiceAccount for that read, which most distributions grant to
    no one by default. Keep that binding if a policy tool reviews
    ClusterRoleBindings.
 
-4. **Allow egress to the key sources** when `networkPolicy.allowExternalEgress`
+1. **Allow egress to the key sources** when `networkPolicy.allowExternalEgress`
    is `false`. The cluster's own keys come from the API server's endpoint
    addresses, often on port `6443`. List them:
 
@@ -438,62 +304,6 @@ To change an issuer's keys, see
 
 To configure a workload, see
 [Call the AI Gateway from Kubernetes workloads](../../ai-gateway/kubernetes-workloads.mdx).
-
-## Disconnect the gateway
-
-An administrator can stop all model traffic without a redeploy by setting the AI
-Gateway's connectivity state through the
-[Enterprise Manager API](./enterprise-manager-api.mdx):
-
-```bash
-curl -X PUT \
-  <ENTERPRISE_MANAGER_URL>/api/v1/platform-settings/gateways/ai-gateway/connectivity \
-  -H "Authorization: Bearer <ADMIN_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{"state": "disconnected"}'
-```
-
-While disconnected, the gateway refuses every inference request with `503` and
-the error code `administratively_disconnected`. Send `{"state": "connected"}` to
-restore traffic. Pods stay ready, so a disconnect never restarts them.
-
-The console's **Emergency Disconnect** control, on the **System** tab of
-**Platform Settings**, lists the AI Gateway only while the legacy gateway is
-enabled with `global.stacklok.aiGateway.enabled`, such as during a migration
-window. Its **Disconnect AI Gateway** button stops both gateways.
-
-Disconnection applies when `global.stacklok.enterpriseManager.url` is set. Each
-replica polls the state every 5 seconds by default. Until its first poll
-succeeds, a replica refuses traffic, and a later failed poll keeps the last
-known state. The platform chart allows the gateway's ServiceAccount to poll. If
-you override `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`, or
-rename the gateway with `fullnameOverride` or `serviceAccount.name`, include its
-actual subject or the gateway refuses all traffic.
-
-## Content screening posture
-
-Screening failures deny requests by default. PII scanning blocks a request when
-its adapter or Presidio is unreachable or slow, and prompt injection screening
-blocks a request when its adapter is unreachable, slow, or returns an error. To
-admit traffic during a rollout or incident, set
-`scanning.ner.failureAction: fail-open`, `scanning.hook.failurePolicy: Ignore`,
-or `guardrails.failurePolicy: Ignore`. Requests admitted this way reach the
-provider unscreened. See
-[PCI/PII controls](../../ai-gateway/pci-pii-controls.mdx) and
-[Screen prompts for injection](../../ai-gateway/prompt-injection-screening.mdx).
-
-## How configuration changes apply
-
-The gateway reads its configuration at startup, so every change applies through
-a rollout. The chart renders the configuration into a ConfigMap, and a changed
-value changes the pod template. A credential Secret edited in place rolls the
-pods on the next `helm upgrade`, because the chart hashes Secret contents. With
-Argo CD or another renderer without cluster access, run
-`kubectl rollout restart` after editing a Secret.
-
-Existing pods keep serving until new pods are ready, so a change that leaves the
-new pods unready stalls the rollout and leaves the gateway up. Check
-`kubectl rollout status` after every upgrade.
 
 ## Next steps
 

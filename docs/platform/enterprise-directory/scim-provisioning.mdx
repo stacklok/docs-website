@@ -17,61 +17,61 @@ identity provider. To provision users from Okta without exposing an inbound SCIM
 endpoint, see
 [Provision Okta users without a public SCIM endpoint](./okta-directory-sync.mdx).
 
-## Declare the issuer first
+## The endpoint
 
-Add the provider under `enterprise-manager.directory.issuers` in the platform
-chart and create a Secret containing a random bearer token:
+Each identity provider the directory accepts is an _issuer_, and each issuer has
+its own SCIM base URL:
 
-```bash
-kubectl create secret generic directory-scim-token-okta \
-  -n <NAMESPACE> \
-  --from-literal=token="$(openssl rand -base64 32)"
+```text
+https://<ENTERPRISE_MANAGER_HOST>/scim/<ISSUER_ID>/v2
 ```
 
-Declare the issuer:
+Your corporate identity provider, the one in `global.stacklok.primaryIdp`, is
+configured for you when you
+[install the platform](../enterprise-platform/deployment.mdx). Its issuer ID is
+`primary-idp`, it binds users on the claim in
+`global.stacklok.primaryIdp.subjectClaim`, and it authenticates SCIM requests
+with the token in the Secret named by
+`enterprise-manager.directory.primaryIdpIssuer.scimBearerTokenRef`. Standard
+discovery endpoints and the `/Users` and `/Groups` collections are available
+beneath the base path.
+
+`provisioningAttribute` under `primaryIdpIssuer` is optional and defaults to
+`externalId`, the SCIM attribute whose value must match the binding claim.
+Change it only if your provider carries that identifier somewhere else.
+
+### Add another identity provider
+
+To provision users from a second identity provider, add it under
+`enterprise-manager.directory.issuers`, with its own ID and token Secret:
+
+```bash
+kubectl create secret generic directory-scim-token-partner \
+  -n stacklok-system \
+  --from-literal=token="$(openssl rand -hex 32)"
+```
 
 ```yaml title="values.yaml"
 enterprise-manager:
   directory:
-    # Absolute base URL for the SCIM endpoints. Set this whenever any issuer is
-    # configured: some providers reject relative URLs.
-    scimExternalBaseURL: 'https://<PLATFORM_HOST>'
     issuers:
-      - id: 'okta-prod'
+      - id: 'partner-okta'
         issuer_url: 'https://<TENANT>.okta.com'
         audience: 'enterprise-manager'
         binding_claim: 'uid'
         scim_bearer_token_ref:
-          namespace: '<NAMESPACE>'
-          name: 'directory-scim-token-okta'
+          namespace: 'stacklok-system'
+          name: 'directory-scim-token-partner'
           key: 'token'
 ```
 
 | Field                   | Value                                                                              |
 | ----------------------- | ---------------------------------------------------------------------------------- |
 | `id`                    | A short name you choose. It becomes a path segment, so keep it URL-safe            |
-| `issuer_url`            | Your provider's OIDC discovery base URL, HTTPS only                                |
-| `audience`              | The audience your provider puts in admin tokens                                    |
+| `issuer_url`            | The provider's OIDC discovery base URL, HTTPS only                                 |
+| `audience`              | The audience the provider puts in admin tokens                                     |
 | `binding_claim`         | The claim carrying the stable per-user identifier: `uid` for Okta, `oid` for Entra |
 | `scim_bearer_token_ref` | The Secret you just created                                                        |
-
-`provisioning_attribute` is optional and defaults to `externalId`, the SCIM
-attribute whose value must match `binding_claim`. Change it only if your
-provider carries that identifier somewhere else.
-
-## The endpoint
-
-The issuer's `id` determines its base URL:
-
-```text
-https://<PLATFORM_HOST>/scim/<ISSUER_ID>/v2
-```
-
-Configure the identity provider with this base URL and the bearer token from the
-Secret. Standard discovery endpoints and the `/Users` and `/Groups` collections
-are available beneath the base path.
-
-Give each additional provider its own `issuers` entry, `id`, and Secret.
 
 ## What is supported
 
@@ -100,13 +100,17 @@ structure in your provider arrives as
 
 ## Set it up
 
-1. [Declare the issuer](#declare-the-issuer-first) and create its token Secret,
-   then upgrade the release so the endpoint exists.
+1. Read the SCIM token from the Secret you created during the install:
+
+   ```bash
+   kubectl get secret stacklok-scim-token -n stacklok-system \
+     -o jsonpath='{.data.token}' | base64 -d
+   ```
+
 2. Create the SCIM application, or enable provisioning on your existing
    single-sign-on application, in your identity provider.
-3. Set the base URL to `https://<PLATFORM_HOST>/scim/<ISSUER_ID>/v2`, using the
-   `id` you chose.
-4. Supply the same bearer token you put in the Secret.
+3. Set the base URL to `https://<ENTERPRISE_MANAGER_HOST>/scim/primary-idp/v2`.
+4. Supply the bearer token from step 1.
 5. Enable user provisioning and deactivation, then group provisioning.
 6. Push an initial sync, then confirm in the console under **User management**
    that users and groups appear with a SCIM source.
@@ -121,26 +125,35 @@ such as `department` or `costCenter` define groups for connector access,
 budgets, or reporting.
 
 Configure your identity provider's application profile mapping to include each
-attribute as a JSON string. Then add its SCIM attribute path to the existing
-issuer's `group_variables` list:
+attribute as a JSON string. Then list its SCIM attribute path under the issuer's
+`group_variables`. The derived `primary-idp` issuer has no `group_variables`
+field, so replace it with an explicit entry that keeps the same ID, issuer URL,
+and token, and clear the derived issuer's token reference:
 
-```yaml title="values.yaml" {13-15}
+```yaml title="values.yaml" {4,15-17}
 enterprise-manager:
   directory:
-    scimExternalBaseURL: 'https://<PLATFORM_HOST>'
+    primaryIdpIssuer:
+      scimBearerTokenRef:
+        name: ''
     issuers:
-      - id: 'okta-prod'
-        issuer_url: 'https://<TENANT>.okta.com'
+      - id: 'primary-idp'
+        issuer_url: 'https://idp.example.com'
         audience: 'enterprise-manager'
-        binding_claim: 'uid'
+        binding_claim: '<SUBJECT_CLAIM>'
         scim_bearer_token_ref:
-          namespace: '<NAMESPACE>'
-          name: 'directory-scim-token-okta'
+          namespace: 'stacklok-system'
+          name: 'stacklok-scim-token'
           key: 'token'
         group_variables:
           - 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department'
           - 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:costCenter'
 ```
+
+Set `issuer_url`, `audience`, and `binding_claim` to the values of
+`global.stacklok.primaryIdp.issuer`, `enterprise-manager.idpConfig.audience`,
+and `global.stacklok.primaryIdp.subjectClaim`. An explicit entry with the same
+issuer URL replaces the derived one entirely.
 
 Use the path where the attribute appears in the stored SCIM user document, not
 the source profile property's display name. In your identity provider, inspect
