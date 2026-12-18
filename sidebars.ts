@@ -729,6 +729,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
 
   'enterprise/operate/telemetry',
   'enterprise/operate/audit-logs',
+  'enterprise/operate/usage-retention',
   'enterprise/operate/rotate-encryption-key',
   'enterprise/operate/rotate-directory-key',
 
