@@ -149,6 +149,8 @@ Not every section needs every phase. Once a section has more than a handful of h
 
 ### Stacklok Enterprise docs
 
+The enterprise docs are written for the people who evaluate, install, administer, and operate Stacklok Enterprise: platform teams and AI and IT administrators. End users inside a customer organization are not an audience. Their admins provide internal guidance, and the product's UI and in-product help cover the rest, so don't add pages, routes, or sections aimed at them.
+
 The enterprise sidebar (`enterpriseSidebar`) is organized by the job the reader is doing, and folders under `docs/enterprise/` match its sections, the same way ToolHive's do:
 
 | Folder | Contents |

@@ -7,6 +7,11 @@ what changed, and what's still open. The plan it started from is in
 
 ## The model
 
+- **Written for the people who run the platform.** The audience is evaluators,
+  platform teams, and AI and IT administrators. End users inside a customer
+  organization are out of scope: their admins give them internal guidance, and
+  the console's UI and in-product help cover the rest. Pages describe what users
+  see only so administrators can prepare access and point users to it.
 - **One sidebar, organized by job.** Everything about Stacklok Enterprise is in
   one sidebar: Overview, Architecture, and Compare editions at the top, then Get
   started, Install, Manage users and access, Platform capabilities (AI Gateway,
