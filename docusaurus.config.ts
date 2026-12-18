@@ -281,26 +281,19 @@ const config: Config = {
       items: [
         {
           type: 'docSidebar',
-          sidebarId: 'platformSidebar',
-          label: 'Stacklok Platform',
+          sidebarId: 'enterpriseSidebar',
+          label: 'Stacklok Enterprise',
           position: 'left',
         },
         {
           type: 'docSidebar',
           sidebarId: 'mcpSidebar',
-          label: 'ToolHive MCP & skills',
+          label: 'ToolHive',
           position: 'left',
         },
         {
-          type: 'docSidebar',
-          sidebarId: 'aiGatewaySidebar',
-          label: 'AI Gateway',
-          position: 'left',
-        },
-        {
-          type: 'docSidebar',
-          sidebarId: 'connectorGatewaySidebar',
-          label: 'Connector Gateway',
+          href: 'https://mecatl.dev/docs',
+          label: 'Mecatl',
           position: 'left',
         },
         /* {
