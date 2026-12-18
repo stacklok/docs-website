@@ -1,0 +1,129 @@
+---
+title: Rotate the directory encryption key
+sidebar_label: Rotate the directory key
+description:
+  Rotate the key-encryption key that protects the directory's managed secrets,
+  let the background sweep re-encrypt them, then retire the old version safely.
+---
+
+The directory encrypts each
+[managed secret](../connector-gateway/managed-secrets.mdx) with a data key, then
+encrypts that data key with a key-encryption key (KEK) from a Kubernetes Secret.
+To rotate the KEK, you add a new key version to the Secret and restart the
+Enterprise Manager. The Enterprise Manager then re-encrypts stored values under
+the new version in the background, and you remove the old version once nothing
+depends on it.
+
+The Connector Gateway seals the OAuth tokens it stores in Redis with a separate
+key. To rotate that one, see
+[Rotate the Connector Gateway encryption key](./rotate-encryption-key.mdx).
+
+This page uses the `stacklok-enterprise` release name, the `stacklok-system`
+namespace, and the `stacklok-directory-kek` Secret from
+[Configure the Connector Gateway](../install/connector-gateway.mdx#prepare-the-gateways-secrets).
+Adjust the names if yours differ.
+
+## Prerequisites
+
+- **The KEK in a Secret you manage**, referenced by
+  `enterprise-manager.directory.kek.existingSecret`. If the chart generated the
+  key, first copy it into your own Secret, as described in
+  [Manage generated secrets with GitOps](../install/advanced-configuration.mdx#manage-generated-secrets-with-gitops).
+- **Access to the Enterprise Manager's metrics**, to confirm the old version is
+  drained before you retire it. See
+  [Collect platform telemetry](./telemetry.mdx).
+
+## How key versions work
+
+The KEK Secret holds a map of version number to key, and the highest version
+present is the one used to encrypt new values:
+
+```json
+{
+  "1": "<BASE64_KEY_V1>",
+  "2": "<BASE64_KEY_V2>"
+}
+```
+
+The directory needs each previous version to decrypt values written with it.
+Each key must contain exactly 32 bytes before base64 encoding. The directory
+refuses to start when the decoded length differs.
+
+## Rotate the key
+
+1. Add a new highest-numbered entry to the version map in the KEK Secret, and
+   keep the earlier versions. For example, to add version 2:
+
+   ```bash
+   kubectl get secret stacklok-directory-kek \
+     --namespace stacklok-system \
+     --output jsonpath='{.data.kek}' | base64 -d > kek.json
+   jq --arg k "$(openssl rand -base64 32)" '. + {"2": $k}' kek.json > kek-new.json
+   kubectl create secret generic stacklok-directory-kek \
+     --namespace stacklok-system \
+     --from-file=kek=./kek-new.json \
+     --dry-run=client --output yaml | kubectl apply -f -
+   ```
+
+   If External Secrets Operator or another tool syncs this Secret from a secrets
+   manager, write the new map to the source instead.
+
+2. The Enterprise Manager reads the Secret only at startup, so restart it to
+   start using the new version:
+
+   ```bash
+   kubectl rollout restart deployment/stacklok-enterprise-enterprise-manager \
+     --namespace stacklok-system
+   kubectl rollout status deployment/stacklok-enterprise-enterprise-manager \
+     --namespace stacklok-system
+   ```
+
+## Re-encrypting after rotation
+
+The Enterprise Manager leader re-encrypts stored values under the active key
+version in the background. Every 5 minutes, after a first wait of one interval,
+it moves up to 100 values that are sealed under an older version onto the active
+one. Updating a credential also re-encrypts it immediately.
+
+A value that can't be re-encrypted, such as one with a damaged envelope, keeps
+its old version and doesn't stop the rest of the sweep. The leader logs
+`directory kek rewrap sweep could not re-wrap rows` with the IDs of those values
+and counts the cycle as `degraded` in
+[`stacklok.directory.managed_secrets.rewrap_sweeps`](../reference/metrics.mdx#stacklok-directory-managed-secrets-rewrap-sweeps).
+
+## Retire an old key version
+
+Removing a version from the KEK Secret makes every value still sealed under it
+unreadable, so retire a version only when all three conditions hold:
+
+1. **No values remain under the version.** The
+   [`stacklok_directory_managed_secrets_rows`](../reference/metrics.mdx#stacklok-directory-managed-secrets-rows)
+   gauge reads `0` for that `kek_version`. Only the leader reports it, so
+   aggregate across Enterprise Manager pods:
+
+   ```text
+   max by (kek_version) (stacklok_directory_managed_secrets_rows)
+   ```
+
+2. **The count is current.** The gauge keeps its last value until the process
+   exits, so a stalled sweep looks like a drained version. Confirm that
+   [`stacklok_directory_managed_secrets_rewrap_sweeps_total`](../reference/metrics.mdx#stacklok-directory-managed-secrets-rewrap-sweeps)
+   increased recently with `outcome="success"`. A `degraded` or `error` outcome
+   doesn't count.
+
+3. **No older replica is running.** Each Enterprise Manager replica loads the
+   KEK Secret once at startup and seals new values under the highest version it
+   loaded. A replica that started before the rotation still seals new writes
+   under the old version, and those values become unreadable once you remove it.
+   Confirm that every replica restarted after you added the version. Metrics
+   can't show this.
+
+Then remove the old entry from the version map in the KEK Secret and restart the
+Enterprise Manager.
+
+## Next steps
+
+- [Rotate the Connector Gateway encryption key](./rotate-encryption-key.mdx) if
+  you rotate both keys on the same schedule
+- [Managed secrets](../connector-gateway/managed-secrets.mdx) to review the
+  credentials this key protects
