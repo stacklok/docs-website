@@ -99,6 +99,71 @@ You can list them with `kubectl get clusterplatformroles` (or the short form,
 `kubectl get cpr`). Build a custom `ClusterPlatformRole` only when you need a
 narrower action vocabulary than `reader` and `writer` offer.
 
+## Keep hand-written Cedar policies
+
+Enterprise authorization owns the `authzConfig` field on every `MCPServer`,
+`MCPRemoteProxy`, and `VirtualMCPServer` in the cluster: `spec.authzConfig`, or
+`spec.incomingAuth.authzConfig` on a `VirtualMCPServer`. For a resource that a
+`ToolhiveAuthorizationPolicy` targets, it writes the compiled policies to a
+ConfigMap, points `authzConfig` at that ConfigMap, and reverts any manual edit.
+For a resource that no policy targets, it removes `authzConfig` (whether `type`
+is `inline` or `configMap`) and records an `AuthzConfigCleared` event.
+
+:::warning
+
+Removing `authzConfig` also removes hand-written inline or ConfigMap Cedar
+policies, for example in manifests you ran under open source ToolHive. Without
+authorization configuration, an `MCPServer`, `MCPRemoteProxy`, or
+`VirtualMCPServer` allows every authenticated request.
+
+:::
+
+Enterprise authorization doesn't touch `authzConfigRef`, so shared
+`MCPAuthzConfig` references stay in place. Remove `authzConfigRef` before
+targeting a resource with a `ToolhiveAuthorizationPolicy`, because a resource
+can't set both `authzConfig` and `authzConfigRef`.
+
+To manage a resource's authorization yourself, annotate it with
+`enterprise.toolhive.stacklok.dev/authz-management: manual`:
+
+```yaml title="mcpserver.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: <SERVER_NAME>
+  annotations:
+    enterprise.toolhive.stacklok.dev/authz-management: manual
+spec:
+  # ...
+  authzConfig:
+    type: inline
+    inline:
+      policies:
+        - |
+          permit(principal, action == Action::"call_tool", resource);
+```
+
+Enterprise authorization then leaves the resource's authorization configuration
+alone. Only the exact value `manual` opts out. Any other non-empty value keeps
+the resource managed and records an `AuthzManagementValueIgnored` warning event.
+
+Adding the annotation doesn't change the configuration already on the resource,
+so a resource that enterprise authorization managed keeps its last compiled
+policies until you replace them. Removing the annotation returns the resource to
+enterprise authorization, which overwrites or removes your policies on its next
+reconcile.
+
+A `ToolhiveAuthorizationPolicy` that targets a manually managed resource isn't
+applied. Its `Applied` condition is `False` with the reason
+`TargetManuallyManaged`, and the resource records an `AuthzUnmanaged` warning
+event. Check the `APPLIED` column with `kubectl get`, or inspect the full
+condition reason with `kubectl describe`:
+
+```bash
+kubectl get toolhiveauthorizationpolicy -n <NAMESPACE>
+kubectl describe toolhiveauthorizationpolicy <POLICY_NAME> -n <NAMESPACE>
+```
+
 ## CRD reference
 
 For the full field reference of each resource, see
