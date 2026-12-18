@@ -233,6 +233,7 @@ const mcpSidebar: SidebarsConfig[string] = [
   },
 
   'toolhive/connect-to-a-remote-server',
+  'toolhive/custom-registry',
 
   {
     type: 'category',
@@ -339,7 +340,6 @@ const mcpSidebar: SidebarsConfig[string] = [
     },
     items: [
       'toolhive/guides-registry/quickstart',
-      'toolhive/guides-registry/custom-registry',
       {
         type: 'category',
         label: 'Deploy the Registry Server',
