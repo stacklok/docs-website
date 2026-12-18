@@ -47,20 +47,23 @@ kubectl create secret generic stacklok-directory-kek \
   --from-file=kek=./kek.json
 ```
 
-## Directory key-encryption key
+Then point the release at the new Secret and upgrade it. The chart accepts
+exactly one key source, so turn off `generate` in the same change:
 
-### Rotate the key
-
-To rotate the key, add a higher-numbered entry to the map and keep the earlier
-ones. The Enterprise Manager reads the Secret only at startup, so restart it to
-start using the new version:
-
-```bash
-kubectl rollout restart deployment/stacklok-enterprise-enterprise-manager \
-  --namespace stacklok-system
+```yaml title="values.yaml"
+enterprise-manager:
+  directory:
+    kek:
+      enabled: true
+      generate: false
+      existingSecret: 'stacklok-directory-kek'
 ```
 
-### Restrict network access to the directory
+To rotate either key later, see
+[Rotate the directory encryption key](../operate/rotate-directory-key.mdx) and
+[Rotate the Connector Gateway encryption key](../operate/rotate-encryption-key.mdx).
+
+## Restrict network access to the directory
 
 With the directory enabled, the chart renders a
 `<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy that limits which
@@ -184,9 +187,12 @@ toolhive-registry-server:
         host: 'registry-postgres.example.com'
 ```
 
-Database names, users, and password Secrets have no global equivalent and stay
-on each component, under `enterprise-manager.database` and
-`toolhive-registry-server.upstream.config.database`.
+Database names and users have no global equivalent and stay on each component,
+under `enterprise-manager.database` and
+`toolhive-registry-server.upstream.config.database`. The directory's application
+password Secret, `enterprise-manager.database.existingSecret`, falls back to
+`global.postgres.existingSecret`. Its migration and admin credentials, and the
+Registry Server's passwords, are always set on the component.
 
 ## Enforce preflight checks in the cluster
 
@@ -236,29 +242,34 @@ need the TLS transport.
 ### Override the gateway's name
 
 The umbrella chart computes several Enterprise Manager and console values from
-the gateway's default name, `<RELEASE_NAME>-connector-gateway`. If you set
-`connector-gateway.fullnameOverride`, `nameOverride`, `serviceAccount.name`, or
-`serviceAccount.create: false`, or change the control-plane Service, update
-these values to match:
+the gateway's name, `<RELEASE_NAME>-connector-gateway` by default. To rename the
+gateway, set `global.stacklok.connectorGateway.fullnameOverride`. Every computed
+value follows it, including the Enterprise Manager's caller allowlists and the
+console's gateway URL, and a different `connector-gateway.fullnameOverride`
+fails the render.
 
-| Setting                                                                                                                                                | Replacement value                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `enterprise-manager.grpc.callerAuth.saSubjectAllowlist`, `gatewaySaSubjectAllowlist`, `credentialSaSubjectAllowlist`, and `meteringSaSubjectAllowlist` | `system:serviceaccount:<NAMESPACE>:<SERVICE_ACCOUNT_NAME>`           |
-| `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`, only when `global.stacklok.enterpriseManager.url` is set                                  | The same subject, alongside any AI Gateway entry already on the list |
-| `enterprise-manager.grpc.callerAuth.workloadTrustSaSubjectAllowlist`, unless workload tokens are turned off                                            | The same subject, alongside the AI Gateway's entry                   |
-| `toolhive-cloud-ui.connectorGatewayUrl`, which enables the console's **Connectors** pages                                                              | `http://<CONTROL_PLANE_SERVICE>.<NAMESPACE>:<CONTROL_PLANE_PORT>`    |
-| `enterprise-manager.grpc.networkPolicy.allowedClientSelector`, only with `nameOverride`                                                                | `app.kubernetes.io/name: <NAME_OVERRIDE>`                            |
+If you set `connector-gateway.nameOverride`, `serviceAccount.name`, or
+`serviceAccount.create: false`, or change the control-plane Service, update
+these values to match. The allowlists add to the callers the chart admits, so
+list only the gateway's actual subject:
+
+| Setting                                                                                                                                                | Replacement value                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `enterprise-manager.grpc.callerAuth.saSubjectAllowlist`, `gatewaySaSubjectAllowlist`, `credentialSaSubjectAllowlist`, and `meteringSaSubjectAllowlist` | `system:serviceaccount:<NAMESPACE>:<SERVICE_ACCOUNT_NAME>`        |
+| `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`, unless connectivity enforcement is turned off                                             | The same subject                                                  |
+| `enterprise-manager.grpc.callerAuth.workloadTrustSaSubjectAllowlist`, unless workload tokens are turned off                                            | The same subject                                                  |
+| `toolhive-cloud-ui.connectorGatewayUrl`, which enables the console's **Connectors** pages                                                              | `http://<CONTROL_PLANE_SERVICE>.<NAMESPACE>:<CONTROL_PLANE_PORT>` |
+| `enterprise-manager.grpc.networkPolicy.allowedClientSelector`, only with `nameOverride`                                                                | `app.kubernetes.io/name: <NAME_OVERRIDE>`                         |
 
 To read the names, render the chart with `helm template` and find the gateway's
-ServiceAccount and its `-control-plane` Service. With `fullnameOverride`, the
-ServiceAccount and Services take the override as their name; with
-`nameOverride`, they become `<RELEASE_NAME>-<NAME_OVERRIDE>`.
+ServiceAccount and its `-control-plane` Service. With `nameOverride`, they
+become `<RELEASE_NAME>-<NAME_OVERRIDE>`.
 
 `nameOverride` also changes the pods' `app.kubernetes.io/name` label. The
 Enterprise Manager's directory NetworkPolicy admits only pods labeled
 `connector-gateway`, so renamed pods reach the gRPC ports only through
-`grpc.networkPolicy`. If you don't enable that policy, use `fullnameOverride`,
-which keeps the label.
+`grpc.networkPolicy`. If you don't enable that policy, rename the gateway with
+`global.stacklok.connectorGateway.fullnameOverride`, which keeps the label.
 
 ### Keep the legacy AI Gateway's access
 
@@ -294,6 +305,12 @@ Missing subjects fail quietly. Every virtual-key request to the legacy gateway
 fails with `503` and `key store temporarily unavailable` when the API key
 service is refused, and legacy telemetry loses its group labels with no error
 when the main processor is.
+
+## Next steps
+
+- [Install with Helm](./install-with-helm.mdx#step-6-install-the-chart) to apply
+  your values
+- [Add components](./index.mdx) such as the gateways and Registry Server
 
 ## Related information
 

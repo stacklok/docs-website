@@ -19,7 +19,9 @@ new Crawler({
         const pathname = url.pathname.replace(/\/+$/, "");
         const isApiReference =
           pathname === "/toolhive/reference/api" ||
-          pathname === "/enterprise/reference/apis/enterprise-manager";
+          pathname === "/enterprise/reference/apis/enterprise-manager" ||
+          pathname === "/enterprise/reference/apis/connector-gateway" ||
+          pathname === "/enterprise/ai-gateway/legacy/api-reference";
         const isCrdReference =
           /^\/(?:toolhive|enterprise)\/reference\/crds\/[^/]+$/.test(pathname);
         const lvl0 =
