@@ -335,7 +335,7 @@ Three constructs are available for presenting Stacklok Enterprise content inline
 
 Stacklok Enterprise includes turnkey integrations for common identity providers. Instead of manually configuring OIDC, use the built-in Okta or Entra ID integration to map IdP groups directly to ToolHive roles and policy sets.
 
-[Learn more about Stacklok Enterprise](/toolhive/enterprise).
+[Learn more about Stacklok Enterprise](/enterprise).
 
 :::
 ```
