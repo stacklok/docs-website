@@ -2,20 +2,32 @@
 title: Audit logs
 sidebar_label: Audit logs
 description:
-  Turn on structured audit events for model requests and MCP tool calls, and
-  ship them from the gateways to Splunk, Elastic, Kafka, or Loki.
+  Turn on structured audit events across Stacklok Enterprise components, and
+  ship them to Splunk, Elastic, Kafka, or Loki.
 ---
 
-The AI Gateway and the Connector Gateway each write a structured JSON audit
-event for the model and MCP requests they handle: who called, what they called,
-and the outcome. Each gateway's section lists the events it records. Events go
-to each pod's standard output, where your log pipeline collects them and ships
-them to your security information and event management (SIEM) system. Audit
-events are off by default.
+Stacklok Enterprise components write structured JSON audit events for the
+requests and changes they handle: who acted, on what, and the outcome. Every
+event is one line on the pod's standard output, where your log pipeline collects
+it and ships it to your security information and event management (SIEM) system.
+All components share one event format: each line carries `"logger":"audit"`,
+`"level":"AUDIT"`, and `"msg":"audit_event"`.
 
 ## Turn on audit events
 
-Turn on audit events for the whole platform under `global.stacklok.audit`:
+The Enterprise Manager writes its audit events by default. The other components
+follow the platform-wide switch, `global.stacklok.audit.enabled`, which is off
+by default:
+
+| Component                                                           | Records                                                        | Switch                                                                               | Default |
+| ------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------- |
+| [Enterprise Manager](#enterprise-manager-events)                    | Directory, budget, and other administrative changes            | `enterprise-manager.appConfig.audit.enabled`                                         | On      |
+| [AI Gateway](#ai-gateway-events)                                    | Model requests and refused credentials                         | `global.stacklok.audit.enabled`, or `ai-gateway-v2.audit`                            | Off     |
+| [Connector Gateway](#connector-gateway-events)                      | MCP requests                                                   | `global.stacklok.audit.enabled`, or `connector-gateway.vmcpConfig.audit`             | Off     |
+| [Registry Server](../../toolhive/guides-registry/audit-logging.mdx) | Authentication and authorization decisions on catalog requests | `global.stacklok.audit.enabled`, or `toolhive-registry-server.upstream.config.audit` | Off     |
+| Workspace                                                           | Project, chat, credential, and refused tool call events        | `global.stacklok.audit.enabled`, or `workspace.audit`                                | Off     |
+
+Turn on audit events for every component that follows the global switch:
 
 ```yaml title="values.yaml"
 global:
@@ -24,22 +36,71 @@ global:
       enabled: true
 ```
 
-Each gateway applies the global block differently, as its section below
-describes. The Connector Gateway also reads payload capture from it, which the
-AI Gateway never does. The Kubernetes API audit log, which covers control-plane
-activity such as `kubectl` calls and Helm upgrades, is separate; configure it
-through your API server's audit policy. For MCP servers that the ToolHive
-Operator runs, configure audit logging on each `MCPServer`; see
+A component's own `audit` block replaces the global block in full, in both
+directions: a local `enabled: false` turns that component off while the global
+switch is on, and a local `enabled: true` turns it on while the global switch is
+off. On components with additional audit settings (the Connector Gateway and the
+Registry Server), setting a non-empty local block without `enabled: true` turns
+that component off. On the AI Gateway and Workspace, the local `audit` block
+accepts only `enabled`, and other keys fail Helm rendering. The
+[Connector Gateway](#connector-gateway-events) and the Registry Server also read
+payload settings from the effective block.
+
+Apply the change by upgrading the release with the same chart reference and
+version you installed:
+
+```bash
+helm upgrade stacklok-enterprise \
+  oci://oci.stacklok.com/stacklok-enterprise/<CHANNEL>/stacklok-enterprise-platform \
+  --version <VERSION> \
+  --namespace stacklok-system \
+  --values values.yaml
+```
+
+For each setting, see
+[`global.stacklok.audit.enabled`](../reference/helm/platform.mdx#globalstacklokauditenabled)
+in the platform Helm reference.
+
+The Kubernetes API audit log, which covers control-plane activity such as
+`kubectl` calls and Helm upgrades, is separate; configure it through your API
+server's audit policy. For MCP servers that the ToolHive Operator runs,
+configure audit logging on each `MCPServer`; see
 [Enable audit logging](../../toolhive/guides-k8s/logging.mdx#enable-audit-logging).
+
+### Refusal summaries
+
+To keep a flood of refused requests from overwhelming your log pipeline, each
+replica writes the first refusal for each caller, event type, reason, and target
+in a minute, then one summary event of the same type whose
+`metadata.extra.suppressed` counts the rest. Refusals with no verified caller,
+such as rejected credentials, share a budget of 100 lines a minute on each
+replica, including one `audit.anonymous_refusal.overflow` event whose
+`metadata.extra.suppressed` counts the rest. To count refused requests from
+logs, count refusal events that have no `suppressed` field and add the
+`suppressed` totals from summary and overflow events, or read the
+`stacklok.audit.refusals` metric.
+
+## Enterprise Manager events
+
+The Enterprise Manager writes an event for each administrative change it makes,
+whether it comes from the console, its API, or a SCIM client. Event types name
+the resource and the verb, such as `directory.scim_user.create`,
+`directory.group.update`, `directory.api_key.revoke`, and
+`budgets.group_budget.set`. `subjects.principal_kind` distinguishes changes made
+by an administrator (`user`) from changes made by a SCIM client (`scim_issuer`).
+A request that makes no change writes no event.
+
+To turn the Enterprise Manager's events off, set
+`enterprise-manager.appConfig.audit.enabled` to `false`. It doesn't read
+`global.stacklok.audit`.
 
 ## AI Gateway events
 
-The AI Gateway follows `global.stacklok.audit.enabled`, or its own
-`ai-gateway-v2.audit.enabled` while the global switch is off. It writes one
-event for each model interaction, one for each rejected authentication attempt,
-and one for each model list request that model access filters down to nothing,
-without sampling and with no per-event toggles. Filter and route events in your
-log pipeline.
+The AI Gateway writes one event for each model interaction, one for each
+rejected authentication attempt, and one for each model list request that model
+access filters down to nothing. It has no per-event toggles, so filter and route
+events in your log pipeline. The gateway summarizes repeated refusals; see
+[Refusal summaries](#refusal-summaries). Its `audit` block reads only `enabled`.
 
 Events record decisions and metadata only. They never carry prompts,
 completions, credentials, request or response bodies, token claims, or email
@@ -56,7 +117,7 @@ For the legacy AI Gateway, see
 | Event type                      | Fires when                                                                                              | Outcome                            |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | `aigw.v2.interaction.completed` | An authenticated generation request reaches its final outcome, including an early refusal               | success, denied, failure, or error |
-| `aigw.v2.authentication.failed` | The gateway rejects a credential on a protected route, or can't reach a service it needs to validate it | failure, or error when unreachable |
+| `aigw.v2.authentication.failed` | The gateway rejects a credential on a protected route, or can't reach a service it needs to validate it | denied, or error when unreachable  |
 | `aigw.v2.models.no_grant`       | Model access filters a non-empty model list to nothing, and the caller receives a `200`                 | denied                             |
 
 Interaction events cover the OpenAI Chat Completions, OpenAI Responses,
@@ -69,18 +130,28 @@ one model emits none.
 
 ```json
 {
-  "time": "2026-10-16T14:22:31Z",
-  "level": "INFO",
+  "time": "2026-10-16T14:22:31.418209137Z",
+  "level": "AUDIT",
   "msg": "audit_event",
   "logger": "audit",
   "audit_id": "b3d4f7a2-8c11-4f6e-9b0a-1c2d3e4f5a6b",
   "type": "aigw.v2.interaction.completed",
   "logged_at": "2026-10-16T14:22:31.418Z",
   "outcome": "success",
-  "component": "v2",
-  "source": { "type": "local", "value": "ai-gateway-v2-6d8f9c7b5-x2k4q" },
-  "subjects": { "user": "00u1a2b3c4d5e6f7g8h9", "department": "engineering" },
+  "component": "ai-gateway",
+  "source": {
+    "type": "local",
+    "value": "stacklok-enterprise-ai-gateway-v2-6d8f9c7b5-x2k4q"
+  },
+  "subjects": {
+    "principal_kind": "user",
+    "user_id": "00u1a2b3c4d5e6f7g8h9",
+    "issuer": "https://example.okta.com/oauth2/default",
+    "department": "engineering"
+  },
   "target": {
+    "type": "model",
+    "id": "claude-sonnet-4-6",
     "model": "claude-sonnet-4-6",
     "provider": "anthropic",
     "route": "/v1/messages"
@@ -107,36 +178,41 @@ one model emits none.
 }
 ```
 
-**Subjects** appear only after authentication succeeds. `user` is the caller's
-canonical subject, and `virtual_key_id` identifies the virtual key on
-virtual-key requests. Directory group labels named in `directory.groupLabels`,
-such as `department`, are added alongside them. A rejected authentication event
-carries no subjects, except an `auth_identity_unresolved` refusal, which names
-the verified caller in `user`, or in the service account subjects described
-next.
+**Subjects** identify the caller. `principal_kind` is `user`, `service_account`,
+or `anonymous`. `user_id` is the caller's value of the issuer's `bindingClaim`,
+and `issuer` is the token issuer when the gateway knows it. Virtual-key requests
+add `virtual_key_id`. Directory group labels named in `directory.groupLabels`,
+such as `department`, are added alongside them, so a label can't use a reserved
+subject key such as `user_id`, `issuer`, or `principal_kind`. A rejected
+authentication has an `anonymous` caller, except an `auth_identity_unresolved`
+or insufficient-scope refusal, which names the verified caller.
 
 A [service account](../users-and-access/service-accounts.mdx)'s events name its
-workload instead of a user. `service_account` is the verified subject, in the
-form `system:serviceaccount:<NAMESPACE>:<NAME>`, `service_account_authority`
-identifies the trusted issuer that verified it, and `service_account_uid` is the
-ServiceAccount's UID, which tells a recreated ServiceAccount apart from the one
-it replaced.
+workload. Its `user_id` is the ServiceAccount's UID when the credential carries
+one, and its verified subject otherwise. `service_account` is the verified
+subject, in the form `system:serviceaccount:<NAMESPACE>:<NAME>`,
+`service_account_authority` identifies the trusted issuer that verified it, and
+`service_account_uid` tells a recreated ServiceAccount apart from the one it
+replaced.
 
-**Targets** carry `model`, `provider`, and `route`, each only once the gateway
-has resolved it. `provider` is the provider `kind` from the gateway
-configuration: `openai`, `openrouter`, `anthropic`, `bedrock-anthropic`,
-`bedrock-openai`, `gemini-aistudio`, or `vertex`. `route` is the endpoint path
-template.
+**Targets** carry `type` and `id`, naming the model or, before the gateway
+resolves one, the route. An event that resolves neither, such as a refused
+credential, has the target type `gateway`. `model`, `provider`, and `route`
+appear once the gateway has resolved each. `provider` is the provider `kind`
+from the gateway configuration: `openai`, `openrouter`, `anthropic`,
+`bedrock-anthropic`, `bedrock-openai`, `gemini-aistudio`, or `vertex`. `route`
+is the endpoint path template.
 
 **Source** is the gateway pod that wrote the event. Events carry no client IP
 address or user agent.
 
-**Common extras** are `schema_version`, `request_id`, `http_status`, and, when
-tracing is on, `trace_id` and `span_id` for OpenTelemetry correlation. The
-gateway also returns `request_id` to the client in the `X-Request-ID` response
-header. Authentication events add `auth_method`: `jwt`, `virtual_key`,
-`workload`, or `unknown`, and `reason_code`, which says why authentication
-failed, such as `auth_identity_unresolved`.
+**Common extras** are `schema_version`, `request_id`, `http_status`, `reason` on
+every event whose outcome isn't `success`, and, when tracing is on, `trace_id`
+and `span_id` for OpenTelemetry correlation. The gateway also returns
+`request_id` to the client in the `X-Request-ID` response header. Authentication
+events add `auth_method`: `jwt`, `virtual_key`, `workload`, or `unknown`, and
+`reason_code`, which says why authentication failed, such as
+`auth_identity_unresolved`.
 
 Interaction events add `interaction_id`, `http_method`, `dialect`, `streaming`,
 `duration_ms`, `terminal_stage`, `reason_code`, and `usage_present`, plus
@@ -250,19 +326,22 @@ Audit events are separate from the
 counts in the console.
 
 The Connector Gateway follows `global.stacklok.audit` while
-`connector-gateway.vmcpConfig.audit` is unset. A local `audit` block replaces
-the global one entirely, so set it when this gateway needs different settings:
+`connector-gateway.vmcpConfig.audit` is unset. Set a local block when this
+gateway needs different settings, and include `enabled: true` in it, because the
+local block replaces the global one entirely:
 
 ```yaml title="values.yaml"
 connector-gateway:
   vmcpConfig:
     audit:
       enabled: true
+      includeRequestData: true
 ```
 
 The gateway records every event type unless you filter them, and sets
-`component` to `connector-gateway` on each event. These optional fields adjust
-what it records:
+`component` to `connector-gateway` on each event. The gateway summarizes
+repeated refusals; see [Refusal summaries](#refusal-summaries). These optional
+fields adjust what it records, in either the global or the local block:
 
 | Field                 | Default | Purpose                                                         |
 | --------------------- | ------- | --------------------------------------------------------------- |
@@ -298,13 +377,12 @@ Other MCP methods, such as `ping` and notifications, produce their own
 
 Each event's `outcome` is one of:
 
-| Outcome             | Meaning                                                                                                        |
-| ------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `success`           | The request succeeded                                                                                          |
-| `application_error` | The request returned a JSON-RPC error inside a 2xx response, including tool calls the connector policy refuses |
-| `denied`            | The gateway refused the request with a 401 or 403 response                                                     |
-| `failure`           | The request failed with another 4xx response                                                                   |
-| `error`             | The request failed with a 5xx response                                                                         |
+| Outcome   | Meaning                                                                                                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `success` | The request succeeded                                                                                                                                                                                              |
+| `denied`  | The gateway refused the request with a 401 or 403 response                                                                                                                                                         |
+| `failure` | The request failed with another 4xx response, or returned a JSON-RPC error inside a 2xx response, including tool calls the connector policy refuses. `metadata.extra.reason` is `application_error` for the latter |
+| `error`   | The request failed with a 5xx response                                                                                                                                                                             |
 
 ### Connector Gateway event schema
 
@@ -316,6 +394,7 @@ readability:
   "time": "2026-10-05T14:22:31.418Z",
   "level": "AUDIT",
   "msg": "audit_event",
+  "logger": "audit",
   "audit_id": "b3d4f7a2-8c11-4f6e-9b0a-1c2d3e4f5a6b",
   "type": "mcp_tool_call",
   "logged_at": "2026-10-05T14:22:31.417Z",
@@ -327,8 +406,11 @@ readability:
     "extra": { "user_agent": "claude-code/2.1.0" }
   },
   "subjects": {
+    "principal_kind": "user",
     "user": "Alice Smith",
-    "user_id": "00u1abcd2EFGH3ijk4x7"
+    "user_id": "00u1abcd2EFGH3ijk4x7",
+    "issuer": "https://example.okta.com/oauth2/default",
+    "platform_user_id": "7f9c2a1e-5b3d-4e8f-a6c0-1d2e3f4a5b6c"
   },
   "target": {
     "endpoint": "/gw/mcp",
@@ -338,6 +420,7 @@ readability:
   },
   "metadata": {
     "extra": {
+      "request_id": "c0ffee01-2a3b-4c5d-6e7f-8091a2b3c4d5",
       "backend_name": "github",
       "duration_ms": 412,
       "transport": "http",
@@ -347,30 +430,29 @@ readability:
 }
 ```
 
-| Field                        | Contents                                                                                      |
-| ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `source.value`               | The client IP, from `X-Forwarded-For`, then `X-Real-IP`, then the connection's remote address |
-| `source.extra`               | The client's `user_agent`, and `request_id` when the client sends `X-Request-ID`              |
-| `subjects.user_id`           | The `sub` claim from the caller's token                                                       |
-| `subjects.user`              | The caller's name, falling back to their preferred username, then email                       |
-| `target.method`              | The MCP method, such as `tools/call`                                                          |
-| `target.name`, `target.type` | The tool, resource, or prompt the request named, and which of those it is                     |
-| `metadata.extra`             | `backend_name` (the connector), `duration_ms`, `transport`, and `response_size_bytes`         |
+| Field                        | Contents                                                                                                                                                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source.value`               | The connection's remote address, which is your load balancer or ingress when one fronts the gateway                                                                                                                   |
+| `source.extra`               | What the client claims: its `user_agent`, its `X-Forwarded-For` header as `forwarded_for`, and its `X-Request-ID` header as `request_id`                                                                              |
+| `subjects.user_id`           | The caller's value of the identity provider's binding claim, such as `uid` on Okta or `oid` on Microsoft Entra ID, with the issuer in `subjects.issuer`                                                               |
+| `subjects.platform_user_id`  | The caller's directory ID                                                                                                                                                                                             |
+| `subjects.user`              | The caller's name, falling back to their preferred username, then email                                                                                                                                               |
+| `target.method`              | The MCP method, such as `tools/call`                                                                                                                                                                                  |
+| `target.name`, `target.type` | The tool, resource, or prompt the request named, and which of those it is                                                                                                                                             |
+| `metadata.extra`             | `request_id`, which the gateway generates and returns in the `X-Request-ID` response header, `backend_name` (the connector), `duration_ms`, `transport`, `response_size_bytes`, and `reason` on refusals and failures |
 
 For a call from a [service account](../users-and-access/service-accounts.mdx),
-`subjects.user_id` holds the account's ID and `subjects.user` is `anonymous`,
-because the account has no name, preferred username, or email.
+`subjects.principal_kind` is `service_account`, `subjects.user_id` holds the
+account's ID, `subjects.user` holds the verified token's `sub`, and
+`subjects.platform_user_id` is omitted.
 
 ## Ship events to your SIEM
 
-Each gateway writes audit events to standard output next to its application
-logs. Filter on each gateway's pair of keys so only audit records reach your
-SIEM:
-
-| Gateway           | Filter keys                                  |
-| ----------------- | -------------------------------------------- |
-| AI Gateway        | `"logger":"audit"` and `"msg":"audit_event"` |
-| Connector Gateway | `"level":"AUDIT"` and `"msg":"audit_event"`  |
+Each component writes audit events to standard output next to its application
+logs. Filter on `"logger":"audit"` and `"msg":"audit_event"` so only audit
+records reach your SIEM. Collect them from container output: the components
+don't export audit events over OpenTelemetry Protocol (OTLP) logs. To join an
+event to its trace, use `metadata.extra.trace_id`.
 
 Adapt hostnames, credentials, and namespaces in these examples for your
 environment.
@@ -422,14 +504,15 @@ filter works whatever order the two keys appear in.
 [INPUT]
     Name              tail
     Path              /var/log/containers/*connector-gateway*_stacklok-system_*.log
-    Parser            docker
+    multiline.parser  docker, cri
     Tag               kube.cgw-audit.*
     Refresh_Interval  5
 
 [FILTER]
     Name    grep
     Match   kube.cgw-audit.*
-    Regex   log .*"level":"AUDIT".*"msg":"audit_event".*
+    Regex   log "logger":"audit"
+    Regex   log "msg":"audit_event"
 
 [FILTER]
     Name          parser
@@ -571,15 +654,25 @@ scrape_configs:
       - target_label: job
         replacement: connector-gateway-audit
     pipeline_stages:
-      - match:
-          selector:
-            '{job="connector-gateway-audit"} !~
-            `"level":"AUDIT".*"msg":"audit_event"`'
-          action: drop
+      - cri: {}
       - json:
           expressions:
+            logger: logger
+            msg: msg
             type: type
             outcome: outcome
+      - labels:
+          logger:
+          msg:
+      - match:
+          selector: '{logger!="audit"}'
+          action: drop
+      - match:
+          selector: '{msg!="audit_event"}'
+          action: drop
+      - labeldrop:
+          - logger
+          - msg
       - labels:
           type:
           outcome:
@@ -590,8 +683,7 @@ scrape_configs:
 
 ### Vector to Kafka
 
-This example and the next filter on the AI Gateway's keys. For the Connector
-Gateway, filter on `"level":"AUDIT"` in place of `"logger":"audit"`.
+This example and the next select audit events from every component.
 
 ```yaml
 sources:
@@ -649,8 +741,8 @@ Configure retention, tamper evidence, and privacy controls in your ingest and
 storage systems. Use lifecycle policies and write-once storage where your
 compliance requirements call for them.
 
-Apply field-level redaction before events reach long-term storage. The gateway
-does not retain or replay emitted audit events.
+Apply field-level redaction before events reach long-term storage. Stacklok
+Enterprise components don't retain or replay emitted audit events.
 
 ## Next steps
 
