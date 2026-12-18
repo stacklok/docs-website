@@ -3,18 +3,50 @@
 // SPDX-License-Identifier: MIT
 //
 // Ejected from @docusaurus/theme-classic; modified by Stacklok to add Minder
-// and Insight deprecation notices on matching paths.
+// and Insight deprecation notices on matching paths, and to rework the
+// default page with Stacklok copy and a docs search box prefilled from the
+// missing page's URL.
 
-import React, { type ReactNode } from 'react';
+import React, { useState, type FormEvent, type ReactNode } from 'react';
 import clsx from 'clsx';
-import Translate from '@docusaurus/Translate';
 import type { Props } from '@theme/NotFound/Content';
 import Heading from '@theme/Heading';
-import { useLocation } from '@docusaurus/router';
+import { useHistory, useLocation } from '@docusaurus/router';
 import Link from '@docusaurus/Link';
+import useBaseUrl from '@docusaurus/useBaseUrl';
+import styles from './styles.module.css';
+
+// Turn the last meaningful path segment into search terms, for example
+// /toolhive/guides-k8s/vault-integration -> "vault integration".
+function searchTermsFromPath(pathname: string): string {
+  const segments = pathname
+    .split('/')
+    .filter(Boolean)
+    .map((segment) =>
+      decodeURIComponent(segment).replace(/\.(md|mdx|html)$/, '')
+    )
+    .filter((segment) => segment !== 'index');
+  const last = segments.at(-1) ?? '';
+  return last.replace(/[-_]+/g, ' ').trim();
+}
 
 export default function NotFoundContent({ className }: Props): ReactNode {
   const location = useLocation();
+  const history = useHistory();
+  const searchPageUrl = useBaseUrl('/search');
+  const [query, setQuery] = useState(() =>
+    searchTermsFromPath(location.pathname)
+  );
+
+  const handleSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = query.trim();
+    history.push(
+      trimmed
+        ? `${searchPageUrl}?q=${encodeURIComponent(trimmed)}`
+        : searchPageUrl
+    );
+  };
   const isMinderPath = location.pathname.startsWith('/minder');
   const isInsightPath =
     location.pathname.startsWith('/insight') ||
@@ -89,31 +121,45 @@ export default function NotFoundContent({ className }: Props): ReactNode {
   return (
     <main className={clsx('container margin-vert--xl', className)}>
       <div className='row'>
-        <div className='col col--6 col--offset-3'>
-          <Heading as='h1' className='hero__title'>
-            <Translate
-              id='theme.NotFound.title'
-              description='The title of the 404 page'
-            >
-              Page Not Found
-            </Translate>
+        <div className='col col--8 col--offset-2'>
+          <p className={styles.eyebrow}>404</p>
+          <Heading as='h1' className={clsx('hero__title', styles.title)}>
+            We couldn&apos;t find that page
           </Heading>
+          <p>This page is playing hide-and-seek, and it&apos;s winning.</p>
           <p>
-            <Translate
-              id='theme.NotFound.p1'
-              description='The first paragraph of the 404 page'
-            >
-              We could not find what you were looking for.
-            </Translate>
+            If an AI assistant sent you here, it may have guessed the URL.
+            Search usually knows better.
           </p>
-          <p>
-            <Translate
-              id='theme.NotFound.p2'
-              description='The 2nd paragraph of the 404 page'
-            >
-              Please contact the owner of the site that linked you to the
-              original URL and let them know their link is broken.
-            </Translate>
+          <form
+            role='search'
+            className={styles.searchForm}
+            onSubmit={handleSearch}
+          >
+            <label htmlFor='not-found-search' className={styles.searchLabel}>
+              Search the docs
+            </label>
+            <div className={styles.searchRow}>
+              <input
+                id='not-found-search'
+                type='search'
+                className={styles.searchInput}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder='Search the docs'
+              />
+              <button type='submit' className='button button--primary'>
+                Search
+              </button>
+            </div>
+          </form>
+          <p className={styles.footnote}>
+            Followed a broken link from another site? Let the site owner know.
+            If the link was on this site,{' '}
+            <Link to='https://github.com/stacklok/docs-website/issues'>
+              open an issue
+            </Link>{' '}
+            so we can fix it.
           </p>
         </div>
       </div>
