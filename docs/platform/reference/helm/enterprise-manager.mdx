@@ -12,8 +12,8 @@ Configure the Enterprise Manager chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `enterprise-manager`. Chart version: `0.34.0`. Generated from the
-platform source at `v0.34.0`.
+Chart: `enterprise-manager`. Chart version: `0.35.0`. Generated from the
+platform source at `v0.35.0`.
 
 ## Values
 
@@ -207,9 +207,10 @@ generated from the release's full name.
 Create the ClusterRole and Role bindings Enterprise Manager needs, including the
 per-namespace Secret reader Roles for directory issuers. Set `false` when RBAC
 is managed externally. Externally managed RBAC must still grant cluster-wide
-`list` on `mcpservers`, `mcpoidcconfigs` and `mcpexternalauthconfigs` in
-`toolhive.stacklok.dev`, or the directory discovery scan fails or reports every
-server's auth requirement as unknown.
+`list` on `mcpservers`, `mcpoidcconfigs`, `mcpexternalauthconfigs` and
+`mcpserverentries` in `toolhive.stacklok.dev`, or the directory discovery scan
+fails, reports every server's auth requirement as unknown, or omits servers
+registered as `MCPServerEntry`.
 
 ### `podAnnotations`
 
@@ -245,7 +246,10 @@ seccompProfile:
 
 </details>
 
-Security context for the pod. Runs as non-root UID `65532`.
+Security context for the pod. Runs as non-root UID `65532`. In OpenShift mode
+(`global.stacklok.platform.openshift`) the chart drops `runAsUser`, `runAsGroup`
+and `fsGroup`, and OpenShift's `restricted-v2` SecurityContextConstraint assigns
+a UID and `fsGroup` from the namespace range.
 
 ### `securityContext`
 
@@ -266,7 +270,9 @@ runAsUser: 65532
 
 </details>
 
-Security context for the container.
+Security context for the container. In OpenShift mode
+(`global.stacklok.platform.openshift`) the chart drops `runAsUser` and
+`runAsGroup`.
 
 ### `service.type`
 
@@ -1517,7 +1523,6 @@ connectorReachability:
   maxBackoff: ''
 connectorVerification:
   enabled: true
-enabled: null
 hmac:
   existingSecret: ''
   existingSecretKey: hmac-key
@@ -1557,18 +1562,8 @@ vaultSecretRefs:
 
 </details>
 
-Directory service: provisions users and groups from SCIM 2.0 IdPs.
-
-### `directory.enabled`
-
-**Type:** `string`
-
-**Default:** `nil`
-
-Enable the directory service. Unset (null) follows
-global.stacklok.enterpriseManager.directory.enabled; true or false here wins in
-this chart, and in the umbrella a value that differs from a set global fails the
-render.
+Directory service: provisions users and groups from SCIM 2.0 IdPs. It always
+runs and stores its records in the database configured under `database`.
 
 ### `directory.scimExternalBaseURL`
 
@@ -1779,6 +1774,18 @@ binding. `insecure_allow_mutable_binding_claim: true` on an entry lets it bind
 on such a claim and logs a warning at startup. It is unsafe in production; use
 it only on a test install.
 
+The directory records each issuer's `binding_claim` and refuses to start when it
+changes while the issuer has users or virtual keys, because stored values would
+be read as values of the new claim. To change it, pause the IdP's SCIM
+provisioning to the issuer, move its provisioning attribute to the new claim,
+then set `binding_claim_previous` to the old claim on the entry. The next start
+unbinds the issuer's users, revokes its virtual keys and records the new claim.
+Replicas still on the old claim refuse the issuer until they restart. Once the
+rollout finishes, resume provisioning; each user resolves again once the IdP
+re-provisions them. Left set, `binding_claim_previous` does nothing until
+`binding_claim` changes again; it must then name the claim recorded at that
+time, or be removed.
+
 A Microsoft Entra ID v2.0 issuer (`login.microsoftonline.com`, `.us` or
 `login.partner.microsoftonline.cn`) must set `binding_claim: oid`. Any other
 value, `OID` included, fails the render and the directory's startup, whatever
@@ -1792,8 +1799,9 @@ days later along with their budgets and grants.
 
 The corporate IdP's entry is derived from `global.stacklok.primaryIdp` (see
 `directory.primaryIdpIssuer`). List it here only to set fields the derived entry
-does not carry, such as `insecure_allow_mutable_binding_claim`: an entry with
-the same `issuer_url` replaces it whole.
+does not carry, such as `insecure_allow_mutable_binding_claim`, or
+`binding_claim_previous` when changing `global.stacklok.primaryIdp.subjectClaim`
+on an install with users: an entry with the same `issuer_url` replaces it whole.
 
 ### `directory.primaryIdpIssuer.enabled`
 
