@@ -1,42 +1,81 @@
 ---
-title: Collect gateway telemetry
-sidebar_label: AI Gateway
+title: Collect platform telemetry
+sidebar_label: Telemetry
 description:
-  Export AI Gateway traces and metrics over OpenTelemetry or Prometheus, and
-  attribute model traffic to the users and groups that sent it.
+  Export traces, metrics, and logs from the AI Gateway and Connector Gateway to
+  an OpenTelemetry collector or Prometheus, starting from one global setting.
 ---
 
-The AI Gateway exports OpenTelemetry traces and metrics, and can serve its
-metrics to Prometheus. Configure both under `telemetry` in your platform values.
-Telemetry is off by default. This guide covers connecting a collector, counting
-token usage, and adding request and identity context to spans so you can break
-traffic down by project, team, or department.
+The AI Gateway and the Connector Gateway export OpenTelemetry signals, and they,
+along with the Enterprise Manager, can serve Prometheus metrics. Every exporter
+is off by default. Point the whole platform at your collector once under
+`global.stacklok.telemetry`, then add per-component settings for the signals
+each component offers.
 
-Every signal carries the service name `ai-gateway-v2`, and every gateway metric
-carries the label `implementation="v2"`. Filter on that label when the legacy AI
-Gateway reports into the same metric store.
+For MCP servers and vMCP workloads that the ToolHive Operator runs, configure
+telemetry on each workload's custom resource; see
+[Collect telemetry for MCP workloads](../../toolhive/concepts/opentelemetry.mdx).
 
-For the legacy gateway, see [legacy gateway telemetry](./legacy/telemetry.mdx).
+## Send every component to one collector
 
-## Export traces and metrics to a collector
+Set the collector's OpenTelemetry Protocol (OTLP) HTTP endpoint and the
+Prometheus switch under `global.stacklok.telemetry`:
 
-Set `telemetry.otlp.endpoint` to your collector's OpenTelemetry Protocol (OTLP)
-HTTP receiver, then turn on each signal you want:
+```yaml title="values.yaml"
+global:
+  stacklok:
+    telemetry:
+      otlp:
+        enabled: true
+        endpoint: 'otel-collector.observability.svc:4318'
+      prometheus:
+        enabled: true
+        monitoringNamespaces:
+          - monitoring
+```
+
+Both gateways inherit these values:
+
+- **OTLP.** A gateway with no endpoint of its own uses the global endpoint, and
+  a local endpoint overrides it. A signal the global settings turn on stays on,
+  even when a gateway sets it to `false`. Both gateways export over OTLP/HTTP,
+  usually port `4318`, with TLS unless `insecure` is `true`.
+- **Prometheus.** The AI Gateway, the Connector Gateway, and the Enterprise
+  Manager each serve an unauthenticated `/metrics` listener on port `9464`. A
+  component's own `telemetry.prometheus.enabled` wins when it's set to `true` or
+  `false`. When a component's NetworkPolicy is on (its `networkPolicy.enabled`,
+  or `global.stacklok.networkPolicy.enabled`), it admits the metrics port only
+  from pods in `monitoringNamespaces`. That rule selects scrapers by namespace
+  name, so for a Prometheus outside the cluster, or one you select by pod labels
+  or IP range, add your own NetworkPolicy; NetworkPolicies are additive.
+
+For every metric each component emits, see the
+[metrics reference](../reference/metrics.mdx).
+
+## AI Gateway
+
+The AI Gateway exports OpenTelemetry traces and metrics, and can count token
+usage and attribute traffic to the users and groups that sent it. Configure it
+under `ai-gateway-v2.telemetry`. Every signal carries the service name
+`ai-gateway-v2`, and every gateway metric carries the label
+`implementation="v2"`. Filter on that label when the
+[legacy AI Gateway](../../ai-gateway/legacy/telemetry.mdx) reports into the same
+metric store.
+
+### Export traces and metrics
+
+With the [global collector](#send-every-component-to-one-collector) set, the
+gateway pushes metrics. Turn on traces too:
 
 ```yaml title="values.yaml"
 ai-gateway-v2:
   telemetry:
-    otlp:
-      enabled: true
-      endpoint: 'otel-collector.observability.svc:4318'
     tracing:
       enabled: true
 ```
 
-`telemetry.otlp.enabled` pushes metrics and `telemetry.tracing.enabled` pushes
-traces, both to `telemetry.otlp.endpoint`. The gateway exports over OTLP/HTTP,
-usually port 4318, and uses TLS unless you set `telemetry.otlp.insecure: true`
-for a collector on a trusted private network.
+To send this gateway's signals somewhere else, set `telemetry.otlp.endpoint`,
+which overrides the global endpoint.
 
 Each model request produces an `ai_gateway.chat_completion` span carrying
 attributes from the OpenTelemetry generative AI semantic conventions, such as
@@ -44,11 +83,6 @@ attributes from the OpenTelemetry generative AI semantic conventions, such as
 reports token usage, the span also carries `gen_ai.usage.input_tokens` and
 `gen_ai.usage.output_tokens`, plus `gen_ai.usage.cost` when budgets are
 configured. The gateway sets `user.id` to the caller's identity.
-
-To share one collector across the platform, set
-`global.stacklok.telemetry.otlp.enabled` and
-`global.stacklok.telemetry.otlp.endpoint` instead. The gateway falls back to the
-global endpoint when it has no local one.
 
 Tracing samples every request by default. To cut span volume, set
 `telemetry.tracing.samplingRate` to the fraction of requests to keep, between
@@ -58,7 +92,7 @@ keeps every request. The gateway always keeps a request whose inbound
 `traceparent` is sampled, whatever the rate. A cost platform fed by these spans
 sees only the sampled requests, so it no longer counts all traffic.
 
-### Send traces to a separate destination
+#### Send traces to a separate destination
 
 Some cost and usage platforms, such as CloudZero, ingest these spans directly at
 a fixed URL. Set `telemetry.otlp.tracesEndpoint` to send traces there. The
@@ -90,15 +124,15 @@ ai-gateway-v2:
 The headers require an `https://` URL for `tracesEndpoint`. The gateway sends
 the headers on every OTLP signal, so the chart refuses them while OTLP metrics
 push is on, locally or through `global.stacklok.telemetry.otlp`. Scrape metrics
-with [Prometheus](#scrape-metrics-with-prometheus) instead, or relay traces
-through your own collector that holds the credential.
+with [Prometheus](#scrape-ai-gateway-metrics) instead, or relay traces through
+your own collector that holds the credential.
 
 Each export waits up to 30 seconds for the destination. If the destination can
 take longer to respond, raise `telemetry.tracing.exportTimeoutSeconds` above its
 worst-case response time. Otherwise the gateway can send the same batch twice,
 and the destination counts those spans twice.
 
-## Scrape metrics with Prometheus
+### Scrape AI Gateway metrics
 
 Set `telemetry.prometheus.enabled` to serve `/metrics` on a dedicated port,
 `9464` by default (change it with `telemetry.metrics.port`):
@@ -110,30 +144,24 @@ ai-gateway-v2:
       enabled: true
 ```
 
-If you leave `telemetry.prometheus.enabled` unset, the gateway follows the
-global switch. A `true` or `false` value on the gateway wins over the global.
-The [Metrics endpoints](../platform/reference/metrics.mdx#metrics-endpoints)
-section of the reference describes the global switch and the namespaces the
-network policy admits.
-
 The gateway pods carry `prometheus.io/scrape` annotations, so a Prometheus
-server that discovers targets by annotation picks them up automatically. The
-metrics listener is unauthenticated. When the chart's network policy is on
-(`networkPolicy.enabled`, or `global.stacklok.networkPolicy.enabled` while it is
-unset) and `networkPolicy.ingress.allowAllSources` is not `true`, it admits the
-metrics port only from pods in the monitoring namespaces. That rule selects
-scrapers by namespace name, so it can't express a Prometheus that runs outside
-the cluster or one you select by pod labels or IP range. For those, add your own
-NetworkPolicy, because NetworkPolicies are additive.
+server that discovers targets by annotation picks them up automatically. Setting
+`networkPolicy.ingress.allowAllSources: true` opens the metrics port to every
+source.
+
+Request rate, latency, and status codes come from the standard
+`http.server.request.duration` histogram, labeled with `http.route` and
+`http.response.status_code`. It covers every HTTP request, including ones
+refused by authentication.
 
 The scanning and guardrails adapters follow the gateway's telemetry settings,
 both Prometheus scraping and OTLP metrics, unless you set
 `scanning.adapter.metrics.enabled` or `guardrails.adapter.metrics.enabled` to
 override them. Each serves on port `9464` by default. See the
-[AI Gateway metrics](../platform/reference/metrics.mdx#ai-gateway) for the
-adapter metrics.
+[AI Gateway metrics](../reference/metrics.mdx#ai-gateway) for the adapter
+metrics.
 
-## Record token usage
+### Record token usage
 
 The gateway records the `stacklok.ai_gateway.token.usage` counter for every
 request whose provider reports usage, labeled with `token_type` (`input` or
@@ -167,7 +195,7 @@ A value outside `permitted` becomes `other`, which keeps the number of metric
 series bounded however the header varies. Per-request identifiers belong on
 [spans](#add-request-headers-to-spans) instead.
 
-### Label usage by caller
+#### Label usage by caller
 
 To break usage down by who made the request, map verified token claims under
 `telemetry.claimLabels`. The gateway reads each claim from the signed token, or
@@ -190,12 +218,7 @@ your metrics store, so confirm that your retention and access controls allow it.
 You can configure up to 10 entries. A claim that changes per token or session,
 such as `jti`, `nonce`, or `sid`, requires `permitted`.
 
-Request rate, latency, and status codes come from the standard
-`http.server.request.duration` histogram, labeled with `http.route` and
-`http.response.status_code`. It covers every HTTP request, including ones
-refused by authentication.
-
-## Add request headers to spans
+### Add request headers to spans
 
 For per-request context that has too many distinct values for a metric label,
 such as a project or ticket ID, `telemetry.spanAttributes` copies a header the
@@ -222,47 +245,32 @@ anything under `gen_ai.` (except `gen_ai.client.app`), `stacklok.`, or
 refuses credential and personal-data headers such as `authorization`, `cookie`,
 `x-api-key`, `x-user-email`, and `x-forwarded-for`.
 
-## Attribute traffic to organizational groups
+### Attribute traffic to organizational groups
 
 The gateway can look up each caller in the directory and attach the labels of
 their derived groups, such as `department` or `cost_center`, to request spans
 and audit records. You can then break activity down by department or cost center
 without changing any client. You define these labels on derived groups in the
 directory; see
-[Label derived groups](../platform/enterprise-directory/scim-provisioning.mdx#label-derived-groups).
+[Label derived groups](../enterprise-directory/scim-provisioning.mdx#label-derived-groups).
 
-Point the gateway at the directory's gRPC address, give it a credential to
-present, and list the labels to resolve:
+List the labels to resolve under `directory.groupLabels`. The gateway already
+connects to the directory when you
+[enable it](../enterprise-platform/configure-ai-gateway.mdx#enable-the-ai-gateway):
 
 ```yaml title="values.yaml"
 ai-gateway-v2:
   directory:
-    endpoint: '<ENTERPRISE_MANAGER_SERVICE>.<NAMESPACE>.svc:9091'
-    insecure: true
-    groupsResolutionIssuer: '<IDP_ISSUER_URL>'
-    tokenProjection:
-      enabled: true
     groupLabels:
       - department
       - cost_center
 ```
 
-Use the same `directory` connection values as in
-[Configure the AI Gateway](../platform/enterprise-platform/configure-ai-gateway.mdx#enable-the-ai-gateway).
-
-The directory must allow the gateway's ServiceAccount to call it. The platform
-chart adds `system:serviceaccount:<NAMESPACE>:<RELEASE_NAME>-ai-gateway-v2` to
-`enterprise-manager.grpc.callerAuth.saSubjectAllowlist` by default when the AI
-Gateway is enabled. If you override that list, include this entry.
-
-The directory accepts gRPC calls from AI Gateway pods in the Enterprise
-Manager's namespace, which is where the platform chart installs both.
-
 For requests that use a virtual API key, the gateway resolves labels through the
-key's owner. `directory.groupsResolutionIssuer` is the issuer the directory
-knows those owners under. The chart refuses to render `groupLabels` without it.
+key's owner, using `directory.groupsResolutionIssuer`. The chart refuses to
+render `groupLabels` without it.
 
-### How labels appear
+#### How labels appear
 
 Labels appear as attributes on request spans under their own names and under
 `subjects` on audit records. Group labels stay off metrics because per-caller
@@ -292,25 +300,110 @@ answer, the gateway refuses the request with `503` and logs
 `directory group resolution failed; refusing request`, so it never forwards an
 incomplete identity.
 
+## Connector Gateway
+
+The Connector Gateway exports OpenTelemetry metrics, traces, and logs. Configure
+it under `connector-gateway.telemetry`.
+
+### Export Connector Gateway signals
+
+With the [global collector](#send-every-component-to-one-collector) set, the
+gateway pushes metrics. Turn on traces and logs too:
+
+```yaml title="values.yaml"
+connector-gateway:
+  telemetry:
+    otlp:
+      tracingEnabled: true
+      loggingEnabled: true
+```
+
+A local `telemetry.otlp.endpoint` overrides the global one. The chart refuses to
+render when any signal is on and no endpoint is set, locally or globally.
+
+Exported logs carry the same text the gateway writes to standard error, with
+`trace_id` and `span_id` attached when a span is active.
+
+#### What traces contain
+
+The gateway samples every request and reports the service name
+`connector-gateway`. The gateway is built on ToolHive's Virtual MCP Server
+(vMCP), so its spans use the `vmcp.` prefix. Each tool call produces a
+`vmcp.call_tool` span with these attributes:
+
+| Attribute               | Value                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| `gen_ai.operation.name` | `execute_tool`                                        |
+| `gen_ai.tool.name`      | The tool's name                                       |
+| `gen_ai.tool.call.id`   | An ID that also identifies the call in **Tool Usage** |
+| `enduser.id`            | The caller's platform user ID                         |
+| `mcp_server`            | The connector that served the call                    |
+
+A failed call, or a tool result that reports an error, sets the span's status to
+error. Child spans cover the call to the connector's backend
+(`backend.call_tool`) and any token exchange (`token_exchange.authenticate`).
+The gateway propagates W3C `traceparent` and `baggage` headers to backends, so a
+backend that also exports traces joins the same trace.
+
+### Scrape Connector Gateway metrics
+
+To expose a `/metrics` endpoint instead of, or in addition to, pushing metrics,
+set `telemetry.prometheus.enabled` for the gateway:
+
+```yaml title="values.yaml"
+connector-gateway:
+  telemetry:
+    prometheus:
+      enabled: true
+    metrics:
+      port: 9464
+```
+
+The endpoint runs on its own listener at `telemetry.metrics.port` (default
+`9464`), separate from the control-plane port. The chart adds a `metrics`
+container port and these pod annotations:
+
+```yaml
+prometheus.io/scrape: 'true'
+prometheus.io/port: '9464'
+prometheus.io/path: /metrics
+```
+
+A Prometheus instance configured for annotation-based pod discovery picks up the
+gateway automatically. The chart creates no Service port or ServiceMonitor for
+metrics; if you use the Prometheus Operator, create a PodMonitor that selects
+the gateway pods and targets the `metrics` port.
+
+The endpoint exposes Go runtime and process metrics for the gateway, plus the
+gateway's own metrics. See the
+[Metrics reference](../reference/metrics.mdx#connector-gateway) for each metric
+with its labels and when it appears, including the counter for credentials
+sealed under a
+[retired encryption key version](../../connector-gateway/rotate-encryption-key.mdx#retire-an-old-version).
+For per-tool call counts, use traces,
+[audit events](./audit-logs.mdx#connector-gateway-events), or the
+[Tool Usage](../../connector-gateway/tool-usage.mdx) screen.
+
 ## Next steps
 
-- [Forward audit logs](./forward-audit-logs.mdx) to send these records, group
-  labels included, to your security information and event management (SIEM)
-  system.
-- [Budgets and pricing](./budgets-and-pricing.mdx) to turn attributed usage into
-  enforced spend limits.
+- [Forward audit logs](./audit-logs.mdx) to send a record of every model request
+  and tool call to your security information and event management (SIEM) system.
+- [Budgets and pricing](../../ai-gateway/budgets-and-pricing.mdx) to turn
+  attributed model usage into enforced spend limits.
 
 ## Related information
 
-- [Collect telemetry for MCP workloads](../toolhive/concepts/opentelemetry.mdx)
+- [Collect telemetry for MCP workloads](../../toolhive/concepts/opentelemetry.mdx)
   covers standing up the collector, Prometheus, and Grafana.
-- [Metrics reference](../platform/reference/metrics.mdx) lists AI Gateway
-  metrics with their labels and the conditions under which they appear.
+- [Metrics reference](../reference/metrics.mdx) lists every metric with its
+  labels and the conditions under which it appears.
+- [Review tool usage](../../connector-gateway/tool-usage.mdx) for per-tool call
+  counts in the console.
 
 ## Troubleshooting
 
 <details>
-<summary>No traces or metrics reach the collector</summary>
+<summary>AI Gateway: No traces or metrics reach the collector</summary>
 
 Confirm the gateway has a destination for each signal. Metrics go to
 `telemetry.otlp.endpoint` when `telemetry.otlp.enabled` is set. Traces go to
@@ -328,11 +421,34 @@ collector listens on.
 </details>
 
 <details>
-<summary>Spans carry no group labels</summary>
+<summary>AI Gateway: Spans carry no group labels</summary>
 
 Confirm that tracing is on and that the label is listed in
 `directory.groupLabels`. The gateway resolves only the labels you list. If one
 label is missing while the others appear, check the caller's group memberships
 in the console for two groups with conflicting values.
+
+</details>
+
+<details>
+<summary>Connector Gateway: The chart fails to render with an OTLP error</summary>
+
+`otlp.enabled`, `tracingEnabled`, or `loggingEnabled` is `true` without an
+`endpoint`, either under `connector-gateway.telemetry.otlp` or inherited from
+`global.stacklok.telemetry.otlp`. Set `endpoint`, or turn off the signals you
+don't want.
+
+</details>
+
+<details>
+<summary>Connector Gateway: The collector receives nothing</summary>
+
+Check that `endpoint` points at the collector's OTLP/HTTP receiver rather than
+its gRPC receiver (usually `4317`). If the collector serves plain HTTP, set
+`insecure: true`. Then check the gateway's logs for export errors:
+
+```bash
+kubectl logs deployment/stacklok-enterprise-connector-gateway -n stacklok-system
+```
 
 </details>
