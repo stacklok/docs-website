@@ -21,13 +21,9 @@ For the legacy AI Gateway, see
 - **A corporate identity provider** that issues the tokens your clients send.
   The gateway trusts the issuers you list under `auth.issuers`. See
   [Configure identity](./configure-identity.mdx).
-- **The Enterprise Manager with the directory enabled**. Budgets, pricing,
+- **The Enterprise Manager and its PostgreSQL database**. Budgets, pricing,
   recorded spend, virtual API keys, model access, and the
-  [Model Catalog](../../ai-gateway/manage-models.mdx) live there. Without the
-  directory, the gateway serves the models listed in each provider's `models`
-  field, as described in
-  [Without the directory](../../ai-gateway/providers-and-models.mdx#without-the-directory),
-  and resolves callers only through a `directory.endpoint` you set.
+  [Model Catalog](../../ai-gateway/manage-models.mdx) live in its directory.
 - **cert-manager, a `ClusterIssuer`, and a Secret holding its CA bundle**. The
   Enterprise Manager's budget receiver and the optional screening adapters are
   served with certificates from that issuer, and the gateway verifies them with
@@ -160,35 +156,15 @@ Complete the following sequence before sending production traffic:
    Manager's gRPC TLS listener, with a certificate from
    `global.webhooks.issuerRef`, and connects the gateway to it on port `9443`
    with a projected ServiceAccount token. The gateway reads the models enabled
-   in the Model Catalog over this connection. It trusts the CA in
-   `global.webhooks.caBundleSecret`, else the CA in the listener's certificate
-   Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. Set
-   `directory.caBundle.secretName` to a Secret that holds the listener's CA
-   under `ca.crt` when that CA can't verify the listener:
-
-   - You supply the certificate with
-     `enterprise-manager.grpc.tls.existingSecret`. Create the Secret from your
-     own CA file. The chart refuses to render without it.
-   - You sign the certificate with an `enterprise-manager.grpc.tls.issuerRef`
-     other than the bundle's issuer. Set it to
-     `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. The chart refuses to
-     render without it.
-   - You sign the certificate with a SelfSigned issuer, which signs each
-     certificate with its own key, so the bundle doesn't verify the listener and
-     the chart can't tell. Set it to
-     `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`.
-
-   The gateway mounts only the `ca.crt` key of that Secret, never the private
-   key, and reads it again at every reconnect.
-
-   The chart refuses to render a cleartext directory connection, such as one
-   with `directory.insecure: true`.
+   in the Model Catalog over this connection, and the chart refuses to render a
+   cleartext one, such as one with `directory.insecure: true`. If you supply the
+   listener's certificate yourself, or sign it with another issuer, see
+   [Trust the gRPC listener's certificate](#trust-the-grpc-listeners-certificate).
 
    The global switch also makes the gateway resolve callers through this
    connection, which virtual API keys, group labels, model access, and service
-   account workloads need. `directory.enabled: true` keeps it resolving them if
-   you turn the listener on with `enterprise-manager.grpc.tls.enabled` instead.
-   See [When the gateway resolves callers](#when-the-gateway-resolves-callers).
+   account workloads need. See
+   [When the gateway resolves callers](#when-the-gateway-resolves-callers).
 
    Set `directory.groupsResolutionIssuer` to the issuer the directory knows your
    users under, usually your corporate identity provider's issuer. Requests that
@@ -200,8 +176,7 @@ Complete the following sequence before sending production traffic:
    ServiceAccount token issuer. The Enterprise Manager verifies the gateway's
    tokens against it, and while it's empty, refuses the gateway's directory
    calls and connectivity polls. The chart refuses to render without it, or
-   without the gRPC TLS listener, while the directory runs. This command prints
-   the issuer:
+   without the gRPC TLS listener. This command prints the issuer:
 
    ```bash
    kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
@@ -231,8 +206,8 @@ Complete the following sequence before sending production traffic:
    ```
 
    A pod becomes ready after its first successful read of the enabled models
-   from the Enterprise Manager. If pods stay not ready, see
-   [AI Gateway pods stay not ready](../../ai-gateway/migrate-to-model-catalog.mdx#troubleshooting).
+   from the Enterprise Manager. If pods never become ready, see
+   [AI Gateway pods never become ready](../../ai-gateway/migrate-to-model-catalog.mdx#troubleshooting).
 
    Then confirm that the gateway reaches the budgets service. At startup, the
    gateway pings the budgets service until it answers. While pings fail, it logs
@@ -247,39 +222,68 @@ Complete the following sequence before sending production traffic:
 
    A failing ping usually means the token audience doesn't match the receiver's.
 
+## Trust the gRPC listener's certificate
+
+The gateway verifies the Enterprise Manager's gRPC TLS listener with the CA in
+`global.webhooks.caBundleSecret` or, if that isn't set, the CA in the listener's
+certificate Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. This
+works when the issuer in `global.webhooks.issuerRef` signs the listener's
+certificate. Otherwise, set `directory.caBundle.secretName` to a Secret that
+holds the listener's CA under `ca.crt`:
+
+| How you issue the listener's certificate                                             | Set `directory.caBundle.secretName` to            | Without it                            |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------- |
+| Your own certificate, in `enterprise-manager.grpc.tls.existingSecret`                | A Secret you create from your CA file             | The chart refuses to render           |
+| An `enterprise-manager.grpc.tls.issuerRef` other than the issuer of `caBundleSecret` | `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` | The chart refuses to render           |
+| A SelfSigned issuer, which signs each certificate with its own key                   | `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` | The gateway can't verify the listener |
+
+The chart can't detect the SelfSigned case, so it renders without an error, and
+new gateway pods never become ready.
+
+To create the Secret from your own CA file, run this command in the gateway's
+namespace:
+
+```bash
+kubectl create secret generic <CA_SECRET_NAME> \
+  --namespace <NAMESPACE> \
+  --from-file=ca.crt=<CA_FILE>
+```
+
+The gateway mounts only the `ca.crt` key of the Secret, never the private key,
+and reads it again at every reconnect.
+
+With the global `global.stacklok.enterpriseManager.grpcTls.enabled` switch, the
+Connector Gateway and Workspace connect to the listener too. In the first two
+cases, the chart also refuses to render until you name the CA Secret for each of
+them that's installed: `connector-gateway.directoryTLS.caBundle.secretName` and
+`workspace.sep.caSecret.name`.
+
 ## When the gateway resolves callers
 
-While the Enterprise Manager runs its directory, the gateway always connects to
-it to read the enabled models. When the gateway also _resolves callers_ through
-that connection, it looks up every verified caller in the directory for their
-identity and groups, and refuses a JWT caller the directory doesn't know with
-`403`. Virtual API keys, group labels, model access, and service account
-workloads need caller resolution.
+The gateway always connects to the Enterprise Manager to read the enabled
+models. When it also _resolves callers_ through that connection, it looks up
+every verified caller in the directory for their identity and groups, and
+refuses a JWT caller the directory doesn't know with `403`. Virtual API keys,
+group labels, model access, and service account workloads need caller
+resolution.
 
 The gateway resolves callers in either of these cases:
 
 - You set `ai-gateway-v2.directory.endpoint` to the directory's TLS listener.
-  The chart refuses to render `directory.insecure: true` while the directory
-  runs.
 - The chart derives the connection, and you set any of
   `global.stacklok.enterpriseManager.grpcTls.enabled: true`,
-  `ai-gateway-v2.directory.enabled: true`,
   `ai-gateway-v2.directory.groupLabels`, or
   `ai-gateway-v2.modelAccess.enabled: true`.
 
-The derived connection only reads the models, and the gateway resolves no
-caller, when the gRPC TLS listener is on only through
-`enterprise-manager.grpc.tls.enabled` and you set none of the three gateway
-values above. `directory.groupsResolutionIssuer` and
-`directory.workloadTrust.pollInterval` don't turn caller resolution on.
+When the gRPC TLS listener is on only through
+`enterprise-manager.grpc.tls.enabled`, and you set neither
+`directory.groupLabels` nor `modelAccess.enabled`, the derived connection only
+reads the models, and the gateway resolves no caller.
+`directory.groupsResolutionIssuer` and `directory.workloadTrust.pollInterval`
+don't turn caller resolution on.
 
-While the directory runs, the chart refuses to render
-`ai-gateway-v2.directory.enabled: false`, because the gateway reads its models
-from the directory.
-
-Without the Enterprise Manager's directory, the chart derives no connection,
-even with `global.stacklok.enterpriseManager.grpcTls.enabled: true`. To resolve
-callers then, set `ai-gateway-v2.directory.endpoint`.
+`ai-gateway-v2.directory.enabled` isn't a setting. The chart refuses to render
+it at any value.
 
 ## Publish the endpoint
 

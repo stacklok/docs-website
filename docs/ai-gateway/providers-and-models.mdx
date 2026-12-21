@@ -34,11 +34,12 @@ request format and requires `region`. `bedrock-openai` calls Bedrock's
 OpenAI-compatible API with the OpenAI request format and requires `region`.
 `vertex` uses the Vertex Gemini API and requires `project` and `region`.
 
-Each provider needs `kind` and `baseUrl`. The Bedrock kinds derive `baseUrl`
-from `region`, so set it only for a non-default endpoint, such as a VPC or FIPS
-endpoint. The chart refuses to render a provider that is missing one of them or
-uses an unknown `kind`, and it accepts one provider entry for each `kind`, apart
-from mock providers.
+Each provider needs `kind` and `baseUrl`, except the Bedrock kinds, where
+`baseUrl` is optional. They derive it from `region`, so set it only to override
+the endpoint, such as with a VPC or FIPS endpoint, or in an isolated AWS Region,
+where the chart requires it. The chart refuses to render a provider that is
+missing a required value or uses an unknown `kind`. It accepts one provider
+entry for each `kind`, apart from mock providers.
 
 Audit events identify a provider by its `kind`.
 
@@ -65,12 +66,11 @@ Audit events identify a provider by its `kind`.
            key: api-key
    ```
 
-   Without the directory, the provider also needs a `models` list, or the chart
-   refuses to render. See [Without the directory](#without-the-directory).
+   The provider needs no `models` list. You choose its models in the Model
+   Catalog.
 
-3. Upgrade the Helm release and wait for the rollout to finish. The Enterprise
-   Manager reads the provider list when it starts, so restart it too, then wait
-   for both rollouts:
+3. Upgrade the Helm release. The Enterprise Manager reads the provider list when
+   it starts, so restart it too, then wait for both rollouts to finish:
 
    ```bash
    helm upgrade <RELEASE_NAME> <CHART> -n <NAMESPACE> -f values.yaml
@@ -104,49 +104,9 @@ Audit events identify a provider by its `kind`.
    caller has no budget with capacity, and a `403` means the caller has no grant
    for the model.
 
-### Without the directory
-
-When the Enterprise Manager doesn't run its directory, the platform has no Model
-Catalog, and the gateway serves the models listed in each provider's `models`
-field. The chart then refuses to render a provider without models:
-
-```yaml title="values.yaml"
-ai-gateway-v2:
-  providers:
-    - kind: openai
-      baseUrl: https://api.openai.com
-      models: ['gpt-5', 'gpt-5-mini']
-      credentialSecretRef:
-        name: ai-gateway-v2-openai
-        key: api-key
-```
-
-A `models` entry is a model name, or an `id` with `dialects` to narrow that
-model to some of the client APIs its provider serves. A model without `dialects`
-is served on every client API its `kind` speaks. Valid values are the client
-APIs the provider's `kind` serves: `openai-chat` and `openai-responses` for
-`openai`, `openrouter`, and `bedrock-openai`, `anthropic-messages` for
-`anthropic` and `bedrock-anthropic`, and `gemini-generate` and `gemini-stream`
-for `gemini-aistudio` and `vertex`. For example, Bedrock serves open-weight
-models on Chat Completions only:
-
-```yaml title="values.yaml"
-ai-gateway-v2:
-  providers:
-    - kind: bedrock-openai
-      baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai
-      region: us-east-1
-      models:
-        - us.openai.gpt-6.1-sol
-        - id: nvidia.nemotron-super-3-120b
-          dialects: ['openai-chat']
-        - id: qwen.qwen3-coder-next
-          dialects: ['openai-chat']
-```
-
-With the directory, the Enterprise Manager imports these lists into the Model
-Catalog once, at its first start with the directory, and ignores later changes
-to them. See
+A provider's `models` list is deprecated, apart from mock providers. On a
+platform that served Helm model lists before the Model Catalog, the Enterprise
+Manager imported those lists once and ignores later changes to them. See
 [Move model lists to the Model Catalog](./migrate-to-model-catalog.mdx).
 
 ## Provider specifics
@@ -173,7 +133,6 @@ models with the gateway's ServiceAccount through EKS Pod Identity.
 ai-gateway-v2:
   providers:
     - kind: bedrock-anthropic
-      baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com
       region: us-east-1
 ```
 
@@ -191,7 +150,6 @@ kubectl create secret generic ai-gateway-v2-bedrock \
 ai-gateway-v2:
   providers:
     - kind: bedrock-anthropic
-      baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com
       region: us-east-1
       credentialSecretRef:
         name: ai-gateway-v2-bedrock
@@ -207,14 +165,13 @@ credentials and takes the same credential options as
 [Claude on AWS Bedrock](#claude-on-aws-bedrock): EKS Pod Identity by default, or
 a credentials file in `credentialSecretRef` with an optional `awsProfile`.
 
-A `baseUrl` you set is the `bedrock-runtime` endpoint with the `/openai` prefix.
-The gateway appends the OpenAI API path, such as `/v1/chat/completions`.
+If you set `baseUrl`, use the `bedrock-runtime` endpoint with the `/openai`
+prefix. The gateway appends the OpenAI API path, such as `/v1/chat/completions`.
 
 ```yaml
 ai-gateway-v2:
   providers:
     - kind: bedrock-openai
-      baseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai
       region: us-east-1
 ```
 
@@ -224,14 +181,11 @@ models, such as gpt-oss, Nemotron, Qwen, and DeepSeek, have no inference
 profile, so use the in-region model ID, such as `qwen.qwen3-coder-next`, and a
 `region` that offers the model.
 
-Bedrock serves open-weight models on Chat Completions only. With the directory,
-the Model Catalog includes Bedrock's open-weight models, such as Qwen, Nemotron,
-and gpt-oss, disabled. After you enable or add one, set its dialects to
-`openai-chat` through the API, as shown in
-[Automate with the API](./manage-models.mdx#automate-with-the-api). Valid values
-are `openai-chat` and `openai-responses`. Without the directory, set dialects in
-the provider's `models` list instead, as shown in
-[Without the directory](#without-the-directory).
+Bedrock serves open-weight models on Chat Completions only. The Model Catalog
+includes Bedrock's open-weight models, such as Qwen, Nemotron, and gpt-oss,
+disabled. After you enable or add one, set its dialects to `openai-chat` through
+the API, as shown in
+[Automate with the API](./manage-models.mdx#automate-with-the-api).
 
 `GET /v1/models` still lists Chat-only models, because the endpoint can't tell a
 Chat Completions client from a Responses client. A Responses client, such as
@@ -366,8 +320,9 @@ If the removed provider had a `models` list, the Enterprise Manager reads the
 change as an edit to the imported lists. Each later start logs the
 `providers[].models changed` warning and sets the
 `stacklok.enterprise_manager.directory.model_catalog.helm_models_changed` gauge
-to `1`, as described in
-[The one-time import](./migrate-to-model-catalog.mdx#the-one-time-import).
+to `1`, and the gauge stays at `1`. See
+[After the upgrade](./migrate-to-model-catalog.mdx#after-the-upgrade) for how to
+alert on it.
 
 ## Next steps
 
