@@ -149,6 +149,8 @@ Not every section needs every phase. Once a section has more than a handful of h
 
 ### Stacklok Enterprise docs
 
+The enterprise docs are written for the people who evaluate, install, administer, and operate Stacklok Enterprise: platform teams and AI and IT administrators. End users inside a customer organization are not an audience. Their admins provide internal guidance, and the product's UI and in-product help cover the rest, so don't add pages, routes, or sections aimed at them.
+
 The enterprise sidebar (`enterpriseSidebar`) is organized by the job the reader is doing, and folders under `docs/enterprise/` match its sections, the same way ToolHive's do:
 
 | Folder | Contents |
@@ -335,7 +337,7 @@ Three constructs are available for presenting Stacklok Enterprise content inline
 
 Stacklok Enterprise includes turnkey integrations for common identity providers. Instead of manually configuring OIDC, use the built-in Okta or Entra ID integration to map IdP groups directly to ToolHive roles and policy sets.
 
-[Learn more about Stacklok Enterprise](/toolhive/enterprise).
+[Learn more about Stacklok Enterprise](/enterprise).
 
 :::
 ```

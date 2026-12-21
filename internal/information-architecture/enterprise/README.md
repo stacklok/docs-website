@@ -7,6 +7,11 @@ what changed, and what's still open. The plan it started from is in
 
 ## The model
 
+- **Written for the people who run the platform.** The audience is evaluators,
+  platform teams, and AI and IT administrators. End users inside a customer
+  organization are out of scope: their admins give them internal guidance, and
+  the console's UI and in-product help cover the rest. Pages describe what users
+  see only so administrators can prepare access and point users to it.
 - **One sidebar, organized by job.** Everything about Stacklok Enterprise is in
   one sidebar: Overview, Architecture, and Compare editions at the top, then Get
   started, Install, Manage users and access, Platform capabilities (AI Gateway,
@@ -19,7 +24,9 @@ what changed, and what's still open. The plan it started from is in
 - **One home per explanation.** Architecture is the canonical explanation of the
   components and the Enterprise Manager's roles. Each gateway's overview
   explains that gateway. Platform-wide concerns (telemetry, audit logs) get one
-  page each, starting from the global settings.
+  page each, starting from the global settings. The legacy AI Gateway is
+  configured separately, so it keeps its own telemetry and audit pages under
+  `ai-gateway/legacy/` for as long as it's documented.
 - **The docs own the journey; the reference architectures own the mechanics.**
   The `kind-keycloak` reference architecture is revalidated against every
   release. The docs explain what you're building and walk the path to a working

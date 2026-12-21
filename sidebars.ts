@@ -586,6 +586,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
       'enterprise/install/suse-rancher',
       'enterprise/install/distributed-deployments',
       'enterprise/install/verify-artifacts',
+      'enterprise/install/legacy/configure-ai-gateway',
     ],
   },
   'enterprise/install/advanced-configuration',
@@ -729,6 +730,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
   'enterprise/operate/telemetry',
   'enterprise/operate/audit-logs',
   'enterprise/operate/rotate-encryption-key',
+  'enterprise/operate/rotate-directory-key',
 
   {
     type: 'html',

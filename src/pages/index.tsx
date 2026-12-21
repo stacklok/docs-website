@@ -191,8 +191,8 @@ export default function Home(): ReactNode {
             }}
           >
             Stand up Stacklok Enterprise on Kubernetes and run its platform
-            services, the Enterprise Manager, Cloud UI, and managed clients, in
-            production.
+            services, the Enterprise Manager, the console, and managed clients,
+            in production.
           </ProductCard>
           <ProductCard
             contentType='text'
