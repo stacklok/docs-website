@@ -28,8 +28,8 @@ const GENERATED_DIRS = [
   'docs/toolhive/reference/cli/',
   'docs/toolhive/reference/crds/',
   'docs/toolhive/reference/helm/',
-  'docs/platform/reference/crds/',
-  'docs/platform/reference/helm/',
+  'docs/enterprise/reference/crds/',
+  'docs/enterprise/reference/helm/',
 ];
 
 /** True for pages generated from upstream sources. */
