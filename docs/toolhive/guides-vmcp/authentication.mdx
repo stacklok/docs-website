@@ -1,5 +1,6 @@
 ---
-title: Authentication and authorization
+title: Authentication and authorization for vMCP
+sidebar_label: Authentication and authorization
 description:
   Configure client authentication, authorization, and backend authentication for
   vMCP.
@@ -10,6 +11,11 @@ separates client and backend authentication, giving you centralized control over
 access while supporting diverse backend requirements. This page covers incoming
 authentication (how clients reach vMCP), authorization (which requests are
 allowed), and backend authentication (how vMCP reaches each backend).
+
+This guide configures a VirtualMCPServer resource in Kubernetes. For
+[local vMCP](./local-cli.mdx) with `thv vmcp serve`, the same two boundaries
+live under the top-level `incomingAuth` and `outgoingAuth` keys of `vmcp.yaml`,
+which take inline settings instead of resource references.
 
 ## Two-boundary authentication model
 
@@ -138,7 +144,7 @@ configure an incoming authentication source:
 ### OIDC authentication
 
 Validate tokens from an external identity provider. Create an `MCPOIDCConfig`
-resource, then reference it from `incomingAuth`:
+resource with your provider's issuer:
 
 ```yaml title="MCPOIDCConfig resource"
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -150,29 +156,12 @@ spec:
   type: inline
   inline:
     issuer: https://auth.example.com
-    clientId: <YOUR_CLIENT_ID>
 ```
 
-```yaml title="VirtualMCPServer resource"
-spec:
-  incomingAuth:
-    type: oidc
-    oidcConfigRef:
-      name: vmcp-oidc
-      audience: https://mcp.example.com/mcp
-```
-
-The `oidcConfigRef` carries per-server overrides on top of the shared
-`MCPOIDCConfig`:
-
-- **`audience`** is the expected token audience. It must be unique per server to
-  prevent token replay across vMCP instances. When using shared OIDC
-  configuration via `oidcConfigRef`, set it explicitly.
-- **`resourceUrl`** is the public URL advertised in OAuth protected resource
-  metadata ([RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)). Set it
-  to the vMCP's externally reachable `/mcp` URL so spec-compliant clients can
-  discover the authorization server.
-- **`scopes`** lists the OAuth scopes advertised in the well-known endpoint.
+Then reference it from `incomingAuth`. Set `audience` to a value unique to this
+vMCP, so tokens issued for another server aren't accepted here, and set
+`resourceUrl` to the vMCP's externally reachable `/mcp` URL so spec-compliant
+clients can discover the authorization server:
 
 ```yaml title="VirtualMCPServer resource"
 spec:
@@ -184,43 +173,17 @@ spec:
       resourceUrl: https://mcp.example.com/mcp
 ```
 
-When an identity provider issues opaque OAuth tokens, add a `clientSecretRef` to
-the `MCPOIDCConfig` to enable token introspection:
-
-```yaml title="MCPOIDCConfig resource"
-apiVersion: toolhive.stacklok.dev/v1beta1
-kind: MCPOIDCConfig
-metadata:
-  name: vmcp-oidc
-  namespace: toolhive-system
-spec:
-  type: inline
-  inline:
-    issuer: https://auth.example.com
-    clientId: <YOUR_CLIENT_ID>
-    clientSecretRef:
-      name: oidc-client-secret
-      key: clientSecret
-```
-
-Create the Secret:
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: oidc-client-secret
-  namespace: toolhive-system
-type: Opaque
-stringData:
-  clientSecret: <YOUR_CLIENT_SECRET>
-```
+The `MCPOIDCConfig` resource and the other `oidcConfigRef` fields work the same
+way as for an MCPServer, including `scopes`, a custom CA bundle, and the
+`clientId` and `clientSecretRef` that token introspection needs for providers
+that issue opaque tokens. See
+[Authenticate with OIDC](../guides-k8s/auth-k8s.mdx#authenticate-with-oidc).
 
 :::tip
 
 For step-by-step walkthroughs with Microsoft Entra ID or Okta, including app
 registration, group/role configuration, and deployment YAML, see
-[Connect ToolHive to an enterprise identity provider](../integrations/vmcp-idp-overview.mdx).
+[Connect vMCP to an identity provider](./identity-providers.mdx).
 
 :::
 
@@ -367,10 +330,18 @@ vMCP reads group and role claims from the validated token. With the
 [embedded authorization server](./embedded-auth-server-vmcp.mdx), claims come
 from the
 [primary upstream provider](./embedded-auth-server-vmcp.mdx#select-the-primary-upstream-provider).
-For Cedar policy syntax, entity types, and worked examples, see
-[Cedar policies](../concepts/cedar-policies.mdx). The Kubernetes how-to at
-[Authorization in Kubernetes](../guides-k8s/authorization-k8s.mdx) covers the
-`MCPAuthzConfig` resource in more depth.
+If your identity provider uses a custom group claim, or puts roles in a separate
+claim such as Microsoft Entra ID `roles`, set `groupClaimName` or
+`roleClaimName` under `incomingAuth.authzConfig`; see
+[How groups are resolved](../reference/authz-policy-reference.mdx#how-groups-are-resolved).
+
+For policy patterns and testing, see
+[Write Cedar policies](../concepts/cedar-policies.mdx). For entity types and
+attributes, see the
+[Authorization policy reference](../reference/authz-policy-reference.mdx). The
+Kubernetes how-to at
+[Set up Cedar authorization in Kubernetes](../guides-k8s/authorization-k8s.mdx)
+covers the `MCPAuthzConfig` resource in more depth.
 
 ## Backend authentication
 
@@ -554,12 +525,12 @@ the Secret, then restarting the vMCP deployment/pods to pick up the new value.
 
 The `tokenExchange` strategy performs an
 [RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693) token exchange,
-minting a backend-scoped token from the vMCP-issued JWT. Use it when the backend
-trusts your identity provider but wants a token scoped to itself, carrying the
-real user's identity.
+exchanging the client's incoming token for a backend-scoped token. Use it when
+the backend trusts your identity provider but wants a token scoped to itself,
+carrying the real user's identity.
 
 Configuration mirrors the MCPServer setup. See
-[Configure token exchange for backend authentication](../guides-k8s/token-exchange-k8s.mdx)
+[Configure token exchange for backend authentication in Kubernetes](../guides-k8s/token-exchange-k8s.mdx)
 for the full walkthrough. On vMCP, reference the resulting
 `MCPExternalAuthConfig` the same way as other strategies:
 
@@ -574,8 +545,9 @@ spec:
           name: exchange-jira
 ```
 
-When vMCP runs the embedded auth server, you can exchange a stored upstream
-token instead of the vMCP JWT by adding `subjectProviderName`. See
+When vMCP runs the embedded auth server, the exchange uses a stored upstream
+token instead, from the first upstream provider unless you set
+`subjectProviderName`. See
 [Exchange a stored upstream token](./embedded-auth-server-vmcp.mdx#exchange-a-stored-upstream-token-token-exchange).
 
 ### Federate with Microsoft Entra ID (on-behalf-of)
@@ -639,9 +611,9 @@ The `awsSts` strategy exchanges the user's identity for temporary AWS
 credentials via STS with SigV4 request signing, so an AWS-backed MCP server acts
 with per-user IAM identity. For the full walkthrough, including creating the IAM
 OIDC identity provider, roles, and trust policies, see
-[AWS STS authentication for the AWS MCP Server](../integrations/aws-sts.mdx).
-Map JWT claims to IAM roles with `roleMappings`, and provide a `fallbackRoleArn`
-for requests that match no rule:
+[AWS STS authentication for the AWS MCP Server](../guides-k8s/aws-sts.mdx). Map
+JWT claims to IAM roles with `roleMappings`, and provide a `fallbackRoleArn` for
+requests that match no rule:
 
 ```yaml title="MCPExternalAuthConfig resource"
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -661,9 +633,10 @@ spec:
     fallbackRoleArn: arn:aws:iam::123456789012:role/mcp-readonly
 ```
 
-Reference it from a backend the same way as other strategies. When vMCP runs the
-embedded auth server, set `subjectProviderName` to exchange a stored upstream
-token instead of the vMCP JWT. For the field reference, see the
+Reference it from a backend the same way as other strategies. Without the
+embedded auth server, vMCP presents the client's incoming token to STS. With it,
+vMCP presents a stored upstream access token, from the first upstream provider
+unless you set `subjectProviderName`. For the field reference, see the
 [MCPExternalAuthConfig reference](../reference/crds/mcpexternalauthconfig.mdx).
 
 ## Embedded authorization server
@@ -694,8 +667,8 @@ it bridges both authentication boundaries in one deployment.
 - [Backend authentication](../concepts/backend-auth.mdx)
 - [Embedded authorization server](../concepts/embedded-auth-server.mdx) for
   conceptual background
-- [Cedar policies](../concepts/cedar-policies.mdx) for detailed policy syntax
+- [Write Cedar policies](../concepts/cedar-policies.mdx) for policy patterns
 - [VirtualMCPServer configuration](./configuration.mdx)
 - [Backend discovery modes](./backend-discovery.mdx)
 - [Token exchange in Kubernetes](../guides-k8s/token-exchange-k8s.mdx)
-- [AWS STS authentication for the AWS MCP Server](../integrations/aws-sts.mdx)
+- [AWS STS authentication for the AWS MCP Server](../guides-k8s/aws-sts.mdx)

@@ -1,5 +1,6 @@
 ---
-title: Audit logging
+title: Audit logging for vMCP
+sidebar_label: Audit logging
 description:
   Configure audit logging for Virtual MCP Server to meet security compliance
   requirements and track MCP operations.
@@ -46,7 +47,7 @@ spec:
 | Field                 | Description                                      | Default       |
 | --------------------- | ------------------------------------------------ | ------------- |
 | `enabled`             | Enable audit logging                             | `false`       |
-| `component`           | Component name in audit events                   | `vmcp-server` |
+| `component`           | Component name in audit events                   | Resource name |
 | `eventTypes`          | Specific event types to log (empty = all events) | `[]` (all)    |
 | `excludeEventTypes`   | Event types to exclude from logging              | `[]`          |
 | `includeRequestData`  | Include request payloads in audit logs           | `false`       |
@@ -54,70 +55,17 @@ spec:
 | `maxDataSize`         | Maximum payload size in bytes                    | `1024`        |
 | `logFile`             | File path for audit logs (empty = stdout)        | `""` (stdout) |
 
+The `component` default is the VirtualMCPServer resource name. For local vMCP
+started with `thv vmcp serve --enable-audit`, it's `vmcp-server`.
+
 ## Audit event types
 
-vMCP logs several categories of events:
-
-### MCP protocol operations
-
-Standard MCP protocol interactions are logged with these event types:
-
-- `mcp_initialize`: MCP connection initialization
-- `mcp_tool_call`: Tool invocation
-- `mcp_tools_list`: List available tools
-- `mcp_resource_read`: Read a resource
-- `mcp_resources_list`: List available resources
-- `mcp_prompt_get`: Get a prompt
-- `mcp_prompts_list`: List available prompts
-- `mcp_notification`: MCP notifications
-- `mcp_completion`: Completion requests
-- `mcp_roots_list_changed`: Root list changed notifications
-
-### Connection and transport events
-
-Connection establishment events:
-
-- `sse_connection`: SSE transport connection established (SSE connections are
-  logged separately due to their long-lived nature; other transports like
-  streamable HTTP use standard MCP protocol events)
-- `mcp_ping`: Health check pings
-
-### Logging events
-
-MCP logging protocol events:
-
-- `mcp_logging`: Logging messages from MCP servers
-
-### Composite workflow operations
-
-Composite tools (multi-step workflows) generate additional audit events:
-
-- `vmcp_workflow_started`: Workflow execution begins
-- `vmcp_workflow_completed`: Workflow completes successfully
-- `vmcp_workflow_failed`: Workflow fails
-- `vmcp_workflow_timed_out`: Workflow exceeds timeout
-- `vmcp_workflow_step_started`: Individual step begins
-- `vmcp_workflow_step_completed`: Individual step completes
-- `vmcp_workflow_step_failed`: Individual step fails
-- `vmcp_workflow_step_skipped`: Conditional step is skipped
-
-### Token exchange events
-
-When a backend uses the Microsoft Entra ID on-behalf-of (OBO) flow and Entra ID
-requires a conditional access or multifactor authentication step, vMCP logs:
-
-- `obo_token_exchange`: The OBO exchange was denied. The event names the user by
-  their Entra object ID in `subjects.user_id`, with the tenant's issuer in
-  `subjects.issuer`. See
-  [Use the Microsoft Entra ID on-behalf-of flow](../guides-k8s/token-exchange-k8s.mdx#use-the-microsoft-entra-id-on-behalf-of-flow)
-  for the event's fields.
-
-### Fallback event types
-
-Generic event types for unrecognized requests:
-
-- `mcp_request`: Generic MCP request when specific type cannot be determined
-- `http_request`: Generic HTTP request (non-MCP)
+vMCP writes the same MCP operation event types as the ToolHive proxy, such as
+`mcp_initialize`, `mcp_tool_call`, and `mcp_resource_read`. Composite tools add
+workflow events, such as `vmcp_workflow_started`, `vmcp_workflow_failed`, and
+`vmcp_workflow_step_completed`, for each workflow and step. The
+[Audit event reference](../reference/audit-events.mdx#event-types) lists every
+event type.
 
 ## Filter audit events
 
@@ -183,7 +131,8 @@ production environments.
 
 ## Audit log format
 
-Each audit event is a structured JSON object with these fields:
+Each audit event is a structured JSON object. For requests routed to a backend,
+`metadata.extra.backend_name` identifies the backend that handled the request:
 
 ```json
 {
@@ -230,62 +179,17 @@ Each audit event is a structured JSON object with these fields:
 }
 ```
 
-### Field descriptions
-
-| Field                                               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `time`                                              | Timestamp when the log was generated                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `level`                                             | Log level (`AUDIT` for audit events)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `msg`                                               | Always "audit_event" for audit logs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `audit_id`                                          | Unique identifier for this audit event                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `type`                                              | Event classification (what happened)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `logged_at`                                         | UTC timestamp when the event occurred                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `outcome`                                           | Result (`success`, `failure`, `error`, `denied`, `application_error`). A response cut short because the client disconnected is recorded as `failure`, even if it began with a `200` status.                                                                                                                                                                                                                                                                                                                                                       |
-| `component`                                         | System component that generated the event                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `source`                                            | Request origin. `value` is the remote address of the connection, which is the proxy's address when vMCP runs behind a proxy. `extra` holds client-supplied values: `user_agent`, `request_id` (from `X-Request-ID`), and `forwarded_for` (from `X-Forwarded-For`).                                                                                                                                                                                                                                                                                |
-| `subjects`                                          | Identity information (user, client)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `target`                                            | Resource or operation targeted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `metadata`                                          | Additional context (duration_ms, transport, backend_name)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `metadata.extra.trace_id`, `metadata.extra.span_id` | W3C trace and span IDs of the request, present when the request carries a valid trace context (OpenTelemetry tracing enabled or an inbound `traceparent` header). Use them to jump from an audit event to its trace.                                                                                                                                                                                                                                                                                                                              |
-| `metadata.extra.denial_reason`                      | Why vMCP refused a request, on `denied` events only. `invalid_token` means token validation answered `401` (missing, rejected, or unusable token). `policy_denied` means the authorization check refused the request with `403`. Call binding, which ties a token to a single tool call, records its own reasons, such as `token_reused`, `token_expired`, and `arguments_mismatch`. The field is absent for an insufficient-scope challenge, and for a `401` or `403` that a backend MCP server returned, because that call reached the backend. |
-| `data`                                              | Optional request and response payloads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-
-:::note[Audit events use a custom log level]
-
-Audit events are logged at a custom `AUDIT` level (`"level": "AUDIT"` in the
-JSON output), which sits between `INFO` and `WARN` so audit events stay distinct
-from regular application logs.
-
-Because `AUDIT` is not one of the standard level names that log aggregators
-detect automatically (`debug`, `info`, `warn`, `error`, and so on), audit events
-appear with an undetected or `unknown` level in views like Grafana's Explore
-Logs. To filter for them, match the `level` field value `AUDIT` or the `msg`
-value `audit_event` directly. Matching `level` as a label or indexed field works
-only if your collector promotes that field from the JSON log line first.
-
-:::
+The [Audit event reference](../reference/audit-events.mdx) describes every
+field, outcome, and metadata key, and the custom `AUDIT` log level.
 
 ## User identity in audit logs
 
-The audit system extracts user identity from OIDC authentication tokens into the
-subjects field (shown in the audit log format above).
-
-The user field is populated using this fallback order from token claims:
-
-1. `name` claim (full name)
-2. `preferred_username` claim (username)
-3. `email` claim (email address)
-4. `"anonymous"` (when authentication is disabled)
-
-The `user_id` field contains the OIDC `sub` claim (subject identifier).
-
-:::note
-
-When using anonymous authentication (not recommended for production), audit logs
-show `"user": "anonymous"` with no `user_id`. This may not meet compliance
-requirements for user identification.
-
-:::
+vMCP fills in the `subjects` field from the caller's OIDC token: `user` comes
+from the `name`, `preferred_username`, or `email` claim, and `user_id` from the
+`sub` claim. With `anonymous` incoming authentication, every event shows
+`"user": "Anonymous User"` and `"user_id": "anonymous"`, which may not meet
+compliance requirements for user identification. See
+[User identity](../reference/audit-events.mdx#user-identity) for all cases.
 
 ## Configure output destination
 
@@ -448,6 +352,8 @@ containers, see the
 
 - [Authentication](./authentication.mdx) - configure client and backend
   authentication for user identity in audit logs
+- [Audit event reference](../reference/audit-events.mdx) - audit schema and
+  event types
 - [Telemetry and metrics](./telemetry-and-metrics.mdx) - monitor vMCP
   performance with OpenTelemetry
 - [Kubernetes logging guide](../guides-k8s/logging.mdx) - configure logging for

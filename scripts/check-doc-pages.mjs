@@ -28,8 +28,8 @@ const GENERATED_DIRS = [
   'docs/toolhive/reference/cli/',
   'docs/toolhive/reference/crds/',
   'docs/toolhive/reference/helm/',
-  'docs/platform/reference/crds/',
-  'docs/platform/reference/helm/',
+  'docs/enterprise/reference/crds/',
+  'docs/enterprise/reference/helm/',
 ];
 
 /** True for pages generated from upstream sources. */
@@ -94,6 +94,8 @@ function readGroup(source, start) {
 
 /** Converts a vercel.json redirect `source` pattern to a RegExp. */
 export function redirectSourceToRegExp(source) {
+  // A terminal `{/}?` is covered by the optional trailing slash added below.
+  source = source.replace(/\{\/\}\?$/, '');
   let pattern = '';
   for (let i = 0; i < source.length;) {
     const name = source.slice(i).match(/^:[A-Za-z0-9_]+/);

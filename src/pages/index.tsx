@@ -99,7 +99,7 @@ export default function Home(): ReactNode {
         <ProductGrid layout='fixed-1'>
           <ProductCard
             contentType='logo'
-            href='/platform'
+            href='/enterprise'
             logo='/img/logos/stacklok-default-black.svg'
             logoDark='/img/logos/stacklok-default-white.svg'
             logoAlt='Stacklok logo'
@@ -158,7 +158,7 @@ export default function Home(): ReactNode {
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/ai-gateway'
+            href='/enterprise/ai-gateway'
             title='AI Gateway'
             linkText='Control LLM access'
             icon={{
@@ -178,7 +178,7 @@ export default function Home(): ReactNode {
         <ProductGrid layout='fixed-2'>
           <ProductCard
             contentType='text'
-            href='/platform/enterprise-platform'
+            href='/enterprise/install'
             title='Deploy & operate'
             linkText='Set up the platform'
             icon={{
@@ -191,12 +191,12 @@ export default function Home(): ReactNode {
             }}
           >
             Stand up Stacklok Enterprise on Kubernetes and run its platform
-            services, the Enterprise Manager, Cloud UI, and managed clients, in
-            production.
+            services, the Enterprise Manager, the console, and managed clients,
+            in production.
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/platform/enterprise-authz'
+            href='/enterprise/toolhive/authorization'
             title='Govern & secure'
             linkText='Set policy'
             icon={{
@@ -323,7 +323,7 @@ export default function Home(): ReactNode {
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/toolhive/tutorials/mcp-optimizer'
+            href='/toolhive/guides-vmcp/optimizer-tutorial'
             title='MCP Optimizer'
             linkText='Read the docs'
             icon={{

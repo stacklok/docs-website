@@ -1,21 +1,15 @@
 ---
-title: Telemetry and metrics
+title: Telemetry and metrics in Kubernetes
+sidebar_label: Telemetry and metrics
 description:
   Enable OpenTelemetry and Prometheus metrics for ToolHive MCP servers running
   in Kubernetes.
 ---
 
-ToolHive includes built-in instrumentation using OpenTelemetry, providing
-comprehensive observability for your MCP server interactions. Export traces and
-metrics to popular observability backends like Jaeger, Honeycomb, Datadog, and
-Grafana Cloud, or expose Prometheus metrics directly.
-
-## What you can monitor
-
-ToolHive's telemetry captures detailed information about MCP interactions
-including traces, metrics, and performance data. For a comprehensive overview of
-the telemetry architecture, metrics collection, and monitoring capabilities, see
-the [observability overview](../concepts/observability.mdx).
+The ToolHive proxy records OpenTelemetry traces and metrics for every MCPServer
+and MCPRemoteProxy. You can export them to an OTLP backend such as Honeycomb,
+Datadog, or Grafana Cloud, or expose Prometheus metrics for scraping. For how
+ToolHive telemetry works, see [Observability](../concepts/observability.mdx).
 
 ## Enable telemetry
 
@@ -92,7 +86,8 @@ spec:
 :::tip[Service name]
 
 Set `serviceName` to a meaningful name for each MCP server. This helps identify
-the server in your observability backend. The default is `toolhive-mcp-proxy`.
+the server in your observability backend. The default is the name of the
+MCPServer or MCPRemoteProxy resource.
 
 :::
 
@@ -124,16 +119,27 @@ simultaneously, as shown in the example above.
 
 :::note
 
-Specify the endpoint as a hostname and optional port, without a scheme or path
-(for example, `api.honeycomb.io` or `api.honeycomb.io:443`, not
-`https://api.honeycomb.io`). ToolHive uses HTTPS by default; set
-`insecure: true` to disable TLS.
+Specify the endpoint as a host and optional port, such as
+`api.honeycomb.io:443`, with an optional base path. The operator strips any
+`http://` or `https://` prefix, and ToolHive appends the OTLP signal paths
+itself. ToolHive uses HTTPS unless you set `insecure: true`.
 
 :::
 
 Set `spec.openTelemetry.tracing.samplingRate` to control the percentage of
 requests traced, as a quoted string between `'0'` and `'1.0'`. The default is
-`'0.05'` (5%).
+`'0.05'` (5%). Set `'1.0'` while you develop or debug, and lower it for
+high-traffic servers in production. See
+[Sampling and cost](../concepts/observability.mdx#sampling-and-cost) for the
+trade-offs.
+
+To add attributes such as `deployment.environment` to every span and metric, set
+them in `spec.openTelemetry.resourceAttributes`. ToolHive also emits legacy
+attribute names alongside the current ones; set
+`spec.openTelemetry.useLegacyAttributes: false` to emit only the current names.
+The [MCPTelemetryConfig reference](../reference/crds/mcptelemetryconfig.mdx)
+lists every field, and the [Telemetry reference](../reference/telemetry.mdx)
+lists the attributes and metrics.
 
 To expose a Prometheus-compatible `/metrics` endpoint for pull-based scraping,
 enable `spec.prometheus.enabled`. Prometheus metrics are served on a dedicated
@@ -255,65 +261,12 @@ from your MCPServer resources using `telemetryConfigRef` as shown in the
 
 :::
 
-### OpenTelemetry Collector (recommended)
+### OpenTelemetry Collector
 
-The OpenTelemetry Collector is a vendor-agnostic way to receive, process and
-export telemetry data. It supports many backend services, scalable deployment
-options, and advanced processing capabilities.
-
-```mermaid
-graph LR
-    A[ToolHive] -->|traces & metrics| B[OpenTelemetry Collector]
-    B --> C[AWS CloudWatch]
-    B --> D[Splunk]
-    B --> E[New Relic]
-    F[Prometheus] -->|scrapes| B
-    B --> G[Other OTLP backends]
-```
-
-To deploy the OpenTelemetry Collector in a Kubernetes cluster, see the
-[OpenTelemetry Collector documentation](https://opentelemetry.io/docs/collector/).
-The following minimal configuration receives OTLP data and exports traces and
-metrics:
-
-```yaml title="otel-collector.yaml"
-apiVersion: opentelemetry.io/v1beta1
-kind: OpenTelemetryCollector
-metadata:
-  name: otel-collector
-  namespace: monitoring
-spec:
-  config:
-    receivers:
-      otlp:
-        protocols:
-          http:
-            endpoint: 0.0.0.0:4318
-    processors:
-      batch:
-        send_batch_size: 1024
-        timeout: 5s
-    exporters:
-      otlp/traces:
-        endpoint: <TRACE_BACKEND>:4317
-        tls:
-          insecure: true
-      prometheus:
-        endpoint: 0.0.0.0:8889
-    service:
-      pipelines:
-        traces:
-          receivers: [otlp]
-          processors: [batch]
-          exporters: [otlp/traces]
-        metrics:
-          receivers: [otlp]
-          processors: [batch]
-          exporters: [prometheus]
-```
-
-Then point your `MCPTelemetryConfig` at the collector's OTLP HTTP receiver port
-(default `4318`):
+An [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) between
+ToolHive and your backends lets you route data to several backends and change
+them without reconfiguring your MCP servers. Point your `MCPTelemetryConfig` at
+the collector's OTLP HTTP receiver port (default `4318`):
 
 ```yaml
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -332,12 +285,17 @@ spec:
       enabled: true
 ```
 
+Jaeger accepts OTLP on the same port, so you can also point the endpoint at a
+Jaeger collector Service and enable only `tracing`. To deploy a collector,
+Jaeger, Prometheus, and Grafana in a local cluster, follow the
+[Collect telemetry for MCP workloads](../concepts/opentelemetry.mdx) tutorial.
+
 ### Prometheus
 
 This example scrapes the `/metrics` endpoint exposed by each MCP server directly
 on the diagnostics port. To aggregate metrics through an OpenTelemetry Collector
 instead (ToolHive pushes to the collector, Prometheus scrapes the collector),
-see the [OpenTelemetry Collector](#opentelemetry-collector-recommended) section.
+see the [OpenTelemetry Collector](#opentelemetry-collector) section.
 
 To enable scraping, [enable Prometheus](#configuration-details) in your
 telemetry configuration and add the following to your Prometheus configuration:
@@ -365,33 +323,12 @@ port, so `ServiceMonitor` and named-port `PodMonitor` discovery cannot find it.
 Use pod-based service discovery as shown, or scrape the transport port directly
 while `metricsOnTransportPort` is enabled.
 
-### Jaeger
-
-[Jaeger](https://www.jaegertracing.io) is a popular open source distributed
-tracing system that natively supports OTLP. Point your telemetry configuration
-directly at Jaeger's OTLP HTTP port (default `4318`):
-
-```yaml
-apiVersion: toolhive.stacklok.dev/v1beta1
-kind: MCPTelemetryConfig
-metadata:
-  name: jaeger-tracing
-  namespace: toolhive-system
-spec:
-  openTelemetry:
-    enabled: true
-    endpoint: jaeger-collector.monitoring.svc.cluster.local:4318
-    insecure: true
-    tracing:
-      enabled: true
-```
-
 ### Honeycomb
 
 Send OpenTelemetry data directly to
 [Honeycomb's OTLP endpoint](https://docs.honeycomb.io/send-data/opentelemetry/#using-the-honeycomb-opentelemetry-endpoint),
-or use the [OpenTelemetry Collector](#opentelemetry-collector-recommended) to
-forward data to Honeycomb. This example sends data directly:
+or use the [OpenTelemetry Collector](#opentelemetry-collector) to forward data
+to Honeycomb. This example sends data directly:
 
 ```yaml
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -467,23 +404,6 @@ portal (for example, `otlp-gateway-prod-us-central-0.grafana.net:443`). Store
 the full `Authorization` header value in the referenced Kubernetes Secret:
 `Basic <base64(instanceID:apiToken)>`.
 
-## Performance considerations
-
-### Sampling rates
-
-Adjust sampling rates based on your environment:
-
-- **Development**: `samplingRate: '1.0'` (100% sampling)
-- **Production**: `samplingRate: '0.01'` (1% sampling for high-traffic systems)
-- **Default**: `samplingRate: '0.05'` (5% sampling)
-
-### Network overhead
-
-Telemetry adds minimal overhead when properly configured:
-
-- Use appropriate sampling rates for your traffic volume
-- Monitor your observability backend costs and adjust sampling accordingly
-
 ## Next steps
 
 - [Set up audit logging](./logging.mdx) for structured request and authorization
@@ -493,10 +413,12 @@ Telemetry adds minimal overhead when properly configured:
 ## Related information
 
 - Tutorial:
-  [Collect telemetry for MCP workloads](../integrations/opentelemetry.mdx) -
+  [Collect telemetry for MCP workloads](../concepts/opentelemetry.mdx) -
   step-by-step guide to set up a local observability stack
 - [Telemetry and monitoring concepts](../concepts/observability.mdx) - overview
   of ToolHive's observability architecture
+- [Telemetry reference](../reference/telemetry.mdx) - span attributes and
+  metrics
 - [Kubernetes CRD reference](../reference/crds/mcpserver.mdx) - reference for
   the `MCPServer` Custom Resource Definition (CRD)
 - [Deploy the operator](./deploy-operator.mdx) - install the ToolHive operator

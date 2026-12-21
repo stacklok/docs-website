@@ -1,0 +1,142 @@
+---
+title: Stacklok Enterprise architecture
+sidebar_label: Architecture
+description:
+  How the Stacklok Enterprise components fit together in your cluster, and the
+  role the Enterprise Manager plays for the console, gateways, and clients.
+---
+
+import useBaseUrl from '@docusaurus/useBaseUrl';
+import ThemedImage from '@theme/ThemedImage';
+
+Stacklok Enterprise runs in your Kubernetes cluster as one Helm release. A
+control plane holds configuration and identity, two gateways govern the traffic
+your AI clients send, and the ToolHive runtime runs MCP servers in the cluster.
+
+<ThemedImage
+  alt='Stacklok Enterprise architecture showing the control plane, gateways, and MCP runtime in Kubernetes, connected to users, an identity provider, AI clients, LLM providers, and remote MCP servers.'
+  sources={{
+    light: useBaseUrl('/img/enterprise/platform-overview-light.svg'),
+    dark: useBaseUrl('/img/enterprise/platform-overview-dark.svg'),
+  }}
+/>
+
+Green arrows show runtime traffic, and gray arrows show configuration and
+identity connections. Dashed component borders mark optional components.
+
+## Control plane
+
+The control plane is where administrators configure the platform and where every
+other component looks up who a caller is.
+
+- **The Enterprise Manager** is the platform's central service. It always runs,
+  and the other components depend on it. See
+  [The Enterprise Manager](#the-enterprise-manager).
+- **The console** is the web interface. Administrators use its administration
+  experience to manage users, connectors, budgets, and models, and everyone uses
+  its user experience to find their endpoints, connectors, and API keys. See
+  [The console](./users-and-access/console.mdx).
+- **The Registry Server** is optional. It holds the approved MCP server catalog
+  and the skills the Stacklok CLI installs, a separate catalog from the skills
+  users browse in the console. See
+  [When to deploy the Registry Server](./install/registry-server-and-connector-catalog.mdx).
+- **Your identity provider** authenticates users and provisions users and groups
+  into the directory.
+
+## Gateways
+
+Two gateways govern what AI clients reach. Each one is optional, and each one
+uses the Enterprise Manager's directory to resolve callers and look up what
+they're allowed to do.
+
+- **The [AI Gateway](./ai-gateway/index.mdx)** sits between AI clients and large
+  language model (LLM) providers. It enforces budgets and model access, screens
+  prompts, and records audit events for model traffic.
+- **The [Connector Gateway](./connector-gateway/index.mdx)** gives every user
+  one MCP endpoint that serves only the connectors they're granted, and brokers
+  each connector's credentials on their behalf.
+
+A connector can be a remote MCP server or one the ToolHive Operator runs in your
+cluster, including a Virtual MCP Server (vMCP) that aggregates several servers.
+
+## MCP runtime
+
+The platform bundles the enterprise build of the ToolHive Operator, which runs
+MCP servers, remote proxies, and vMCP gateways in the cluster from custom
+resources. See [ToolHive in Stacklok Enterprise](./toolhive/index.mdx) for what
+the bundled runtime gives you and the enterprise layers on top of it.
+
+## The Enterprise Manager
+
+The Enterprise Manager does several jobs for the rest of the platform:
+
+| Role                     | What it serves                                                                                                    | Who uses it                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Directory                | Users, groups, service accounts, connectors, managed secrets, and virtual API keys                                | Both gateways, the console  |
+| Budgets and model access | Budgets, recorded spend, the pricing catalog, and model grants                                                    | The AI Gateway, the console |
+| Client configuration     | Signed [client policies](./toolhive/client-policies/index.mdx) for registry access, telemetry, and other settings | The Stacklok CLI            |
+| Skills catalog           | The [skills](./skills.mdx) users browse in the console                                                            | The console                 |
+
+The directory, budgets, and model access need a PostgreSQL database. The client
+configuration server needs only a signing key, so an install that runs neither
+gateway can run the Enterprise Manager without a database.
+
+```mermaid
+flowchart LR
+  Admin["Administrator"]
+  Console["Console"]
+  EM["Enterprise Manager"]
+  AIGW["AI Gateway"]
+  CGW["Connector Gateway"]
+  CLI["Stacklok CLI"]
+
+  Admin --> Console
+  Console -->|"users, groups, connectors, budgets"| EM
+  AIGW -->|"caller identity, budgets, model access"| EM
+  CGW -->|"caller identity, connector grants"| EM
+  EM -->|"signed client policies"| CLI
+```
+
+### How identity is resolved
+
+Both gateways and the console send each caller's token to the directory, which
+maps the token's issuer and the issuer's binding claim to a user record and
+returns the user's direct and inherited groups. For your corporate identity
+provider, the binding claim is `global.stacklok.primaryIdp.subjectClaim`, such
+as `uid` for Okta, or `oid` for Microsoft Entra ID. A Kubernetes workload's
+ServiceAccount token maps to a
+[service account](./users-and-access/service-accounts.mdx) instead. Controls
+that require a directory identity refuse callers without a matching record. In
+the standard install, both gateways resolve callers this way, so users must be
+in the directory before they can use either one. Most organizations provision
+them from their identity provider with
+[SCIM](./users-and-access/scim-provisioning.mdx).
+
+### How clients receive policy
+
+The Stacklok CLI bootstraps from one well-known URL on the Enterprise Manager:
+
+```text
+GET /.well-known/toolhive-configuration
+```
+
+That document returns the configuration endpoint, the JSON Web Key Set (JWKS)
+URI the client uses to verify signatures, and the OIDC issuer, client ID, and
+scopes for sign-in. After the user signs in, the client fetches a configuration
+envelope signed with the Enterprise Manager's EC P-256 key. Each envelope
+carries validity timestamps and the refresh interval that tells the client when
+to poll again, so policy changes reach every client without manual updates, and
+a cached envelope stays trustworthy while the Enterprise Manager is unreachable.
+
+## Next steps
+
+- [Try Stacklok Enterprise locally](./get-started/try-locally.mdx) to see the
+  whole platform running on your workstation
+- [Install the platform](./install/index.mdx) in your cluster
+- [Compare editions](./compare-editions.mdx) to see what Stacklok Enterprise
+  adds to ToolHive Community
+
+## Related information
+
+- [Directory groups and OIDC claim groups](./users-and-access/users-and-groups.mdx#directory-groups-and-oidc-claim-groups)
+- [When to deploy the Registry Server](./install/registry-server-and-connector-catalog.mdx)

@@ -1,0 +1,317 @@
+---
+title: Advanced configuration
+description:
+  Platform settings most installs don't need, including shared database
+  defaults, GitOps-managed keys, Redis access control, and renamed components.
+---
+
+These settings apply to some installs only. Each one is a change to the values
+file from [Install with Helm](./install-with-helm.mdx), applied with
+`helm upgrade`. Merge `global` keys into your existing `global` block rather
+than adding a second one; YAML keeps only the last of two top-level keys with
+the same name.
+
+## Manage generated secrets with GitOps
+
+On a live `helm install` or `helm upgrade`, the chart creates some secrets
+itself and reuses them on later upgrades. Argo CD, `helm template`, and other
+tools that render without cluster access can't look up the existing Secret, so
+they would generate new values on every sync. A new value signs every user out
+of the console or, for an encryption key, makes stored credentials permanently
+unreadable. Create these Secrets yourself and reference them instead:
+
+| Secret                       | Value to set                                                                                 | Contents                                                                                  |
+| ---------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Console session secret       | `toolhive-cloud-ui.betterAuth.existingSecret`                                                | At least 32 random characters under the key `secret`                                      |
+| Directory key-encryption key | `enterprise-manager.directory.kek.existingSecret`                                            | A JSON map from version number to a base64-encoded 32-byte key, under the key `kek`       |
+| Connector Gateway keys       | `connector-gateway.kek.existingSecret` and `connector-gateway.authServerKeys.existingSecret` | See [Prepare the gateway's secrets](./connector-gateway.mdx#prepare-the-gateways-secrets) |
+
+```bash
+kubectl create secret generic stacklok-console-session \
+  --namespace stacklok-system \
+  --from-literal=secret="$(openssl rand -base64 32)"
+```
+
+If you created the directory key-encryption key as described in
+[Prepare the gateway's secrets](./connector-gateway.mdx#prepare-the-gateways-secrets),
+it's already a Secret you manage. If your install ran with
+`enterprise-manager.directory.kek.generate: true` instead, copy the current key
+out of the chart-created Secret rather than generating a new one, because a new
+key makes every stored credential unreadable:
+
+```bash
+kubectl get secret stacklok-enterprise-enterprise-manager-directory-kek \
+  --namespace stacklok-system -o jsonpath='{.data.kek}' | base64 -d > kek.json
+kubectl create secret generic stacklok-directory-kek \
+  --namespace stacklok-system \
+  --from-file=kek=./kek.json
+```
+
+Then point the release at the new Secret and upgrade it. The chart accepts
+exactly one key source, so turn off `generate` in the same change:
+
+```yaml title="values.yaml"
+enterprise-manager:
+  directory:
+    kek:
+      enabled: true
+      generate: false
+      existingSecret: 'stacklok-directory-kek'
+```
+
+To rotate either key later, see
+[Rotate the directory encryption key](../operate/rotate-directory-key.mdx) and
+[Rotate the Connector Gateway encryption key](../operate/rotate-encryption-key.mdx).
+
+## Restrict network access to the directory
+
+With the directory enabled, the chart renders a
+`<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy that limits which
+pods reach the Enterprise Manager's gRPC ports. It admits these pods, all from
+the release namespace:
+
+- Connector Gateway pods, on both gRPC ports
+- AI Gateway pods, on both gRPC ports, and on the webhook port when
+  `webhookTLS.enabled` is `true`
+- The legacy AI Gateway's API key service and main processor, on the cleartext
+  port
+- The legacy AI Gateway main processor and operator, on the webhook port, when
+  `webhookTLS.enabled` is `true`
+
+NetworkPolicies are additive, so `enterprise-manager.grpc.networkPolicy` can
+only admit more pods. It admits pods in the release namespace that match
+`allowedClientSelector`, on both gRPC ports, and the selector defaults to the
+Connector Gateway's labels. With the directory key-encryption key on, the chart
+requires either `grpc.networkPolicy.enabled: true` or, when a service mesh or
+cluster-wide policy already restricts the gRPC ports,
+`directory.kek.externallyManagedNetworkPolicy: true` to acknowledge it.
+
+## Redis or Valkey
+
+### Configure Redis or Valkey
+
+If your instance requires authentication, create a Secret holding the password
+and name it in values. Components read the name from configuration rather than
+looking for one by convention, so a Secret you create but never reference has no
+effect:
+
+```bash
+kubectl create secret generic stacklok-redis \
+  --namespace stacklok-system \
+  --from-literal=redis-password="<YOUR_REDIS_PASSWORD>"
+```
+
+```yaml title="values.yaml (inside the existing global block)"
+global:
+  redis:
+    host: 'redis.example.com'
+    existingSecret: 'stacklok-redis'
+    # Defaults to redis-password when omitted.
+    existingSecretKey: 'redis-password'
+    # Optional ACL username. Omit it to authenticate with the password only.
+    username: '<REDIS_USERNAME>'
+```
+
+The chart refuses to render when `username` is set without `existingSecret`.
+
+The ToolHive operator also accepts
+`toolhive-operator.upstream.operator.defaultRedis.existingSecret` and
+`existingSecretKey` for a component-specific credential, which take precedence
+over the global pair.
+
+A passwordless instance needs no Secret at all: leave `existingSecret` unset and
+the components connect without credentials.
+
+The following components inherit `global.redis`:
+
+| Enable flag                                | How it uses the global default                                                                                                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `toolhiveOperator`                         | Default session storage for `MCPServer`, `MCPRemoteProxy`, and `VirtualMCPServer` (vMCP) workloads that have no explicit `spec.sessionStorage`. The per-resource setting always overrides. |
+| `global.stacklok.aiGatewayV2.enabled`      | NER scan-result caching when `scanning.resultCache.enabled` is `true`                                                                                                                      |
+| `global.stacklok.aiGateway.enabled`        | Legacy AI Gateway NER scan-result caching when an `AIGateway` enables the cache                                                                                                            |
+| `global.stacklok.connectorGateway.enabled` | Required session storage for the gateway's embedded authorization server. See [Configure the Connector Gateway](./connector-gateway.mdx)                                                   |
+
+The embedded auth server's token storage is configured separately through
+`MCPExternalAuthConfig`. See
+[Configure session storage](../../toolhive/guides-k8s/embedded-auth-server-options.mdx#configure-session-storage)
+in the operator guide.
+
+:::note
+
+The operator subchart also exposes
+`toolhive-operator.upstream.operator.defaultRedis.addr` for an operator-specific
+override. When set, it takes precedence over `global.redis.host` and
+`global.redis.port`; when empty, the operator falls back to the global block.
+
+:::
+
+### Restrict the Redis user
+
+If the Connector Gateway is the only component that uses `global.redis`, you can
+connect as a least-privilege ACL user. Set `global.redis.username` to that user,
+and apply this reference ACL to your Redis or Valkey instance with your own
+password. `global.redis.username` applies to every component that inherits
+`global.redis`, so don't restrict the user this way while other components share
+it.
+
+```text title="users.acl"
+user default reset off
+user cgw reset on ><REDIS_PASSWORD> resetchannels ~thv:auth:* ~connector-gateway:* +@read +@write +@connection +@transaction -@admin -@dangerous -@scripting -script -function -fcall -fcall_ro +eval +evalsha -config -acl -flushall -flushdb -swapdb -replicaof -slaveof -cluster -failover -save -bgsave -bgrewriteaof -debug -shutdown -monitor -client|tracking -keys -randomkey -dbsize -scan
+```
+
+The `thv:auth:*` keys hold authorization server sessions, and the
+`connector-gateway:*` keys hold the tool call recording queue, a check for the
+gateway's encryption key, client registration locks, short-lived records that
+confirm the user finishing a connect link is the one who started it, and records
+of stored credentials that an upstream provider has refused. The first line
+disables the built-in `default` user, which otherwise grants full access to any
+connection that falls back to it.
+
+## PostgreSQL
+
+### Use separate PostgreSQL instances
+
+The install guide sets `global.postgres.host`, which both the directory and the
+Registry Server inherit along with `port` and `sslMode`. To put a component on a
+different instance, set its own host, which always wins over the global one:
+
+```yaml title="values.yaml"
+enterprise-manager:
+  database:
+    host: 'em-postgres.example.com'
+
+toolhive-registry-server:
+  upstream:
+    config:
+      database:
+        host: 'registry-postgres.example.com'
+```
+
+Database names and users have no global equivalent and stay on each component,
+under `enterprise-manager.database` and
+`toolhive-registry-server.upstream.config.database`. The directory's application
+password Secret, `enterprise-manager.database.existingSecret`, falls back to
+`global.postgres.existingSecret`. Its migration and admin credentials, and the
+Registry Server's passwords, are always set on the component.
+
+## Enforce preflight checks in the cluster
+
+Set `preflight.enforce: true` to run the same checks in a pre-install and
+pre-upgrade Helm hook. A `fail` result blocks the Helm operation.
+
+The Job uses a dedicated ServiceAccount with cluster-scoped read access to
+nodes, namespaces, storage classes, and CRDs. When Enterprise Manager is
+enabled, it also reads the signing-key Secret. The Replicated integration
+supplies `global.replicated.dockerconfigjson` so the Job can pull the licensed
+runner image. If the pull fails, copy this value from the install portal's
+**Existing cluster with Helm** instructions.
+
+Pass `toolhive-registry-server.preflightDatabaseUri` as a one-time `--set` value
+to avoid retaining the password in the preflight Secret.
+
+Enabling this on the [air-gapped path](./airgap-install.mdx) takes extra setup,
+since the Job's image defaults to a Stacklok-hosted registry. See
+[Run preflight checks against the mirrored chart](./airgap-install.mdx#run-preflight-checks-against-the-mirrored-chart).
+
+If enforcement blocks an install, read the Job's log to see why:
+
+```bash
+kubectl logs job/stacklok-enterprise-preflight-check -n stacklok-system
+```
+
+Replace `stacklok-enterprise` when you use a different Helm release name.
+
+To bypass a known false positive for one run, re-run the same `helm` command
+with `--set preflight.enforce=false`.
+
+## Connector Gateway settings
+
+### Use a cleartext connection for development
+
+For a development cluster without TLS, set
+`connector-gateway.enterpriseConfig.directory.insecure: true` in place of
+`directoryTLS`, point `addr` at the cleartext port (`9091`), and set
+`enterprise-manager.grpc.insecure: true`. The chart requires both settings
+together. This transport carries credentials in cleartext with no caller
+authentication, so reserve it for local testing. The Enterprise Manager refuses
+to start with `grpc.insecure: true` while `directory.kek` is configured, so this
+transport works only on an install without the key-encryption key.
+[Service account workloads](./connector-gateway.mdx#accept-service-account-workloads)
+need the TLS transport.
+
+### Override the gateway's name
+
+The umbrella chart computes several Enterprise Manager and console values from
+the gateway's name, `<RELEASE_NAME>-connector-gateway` by default. To rename the
+gateway, set `global.stacklok.connectorGateway.fullnameOverride`. Every computed
+value follows it, including the Enterprise Manager's caller allowlists and the
+console's gateway URL, and a different `connector-gateway.fullnameOverride`
+fails the render.
+
+If you set `connector-gateway.nameOverride`, `serviceAccount.name`, or
+`serviceAccount.create: false`, or change the control-plane Service, update
+these values to match. The allowlists add to the callers the chart admits, so
+list only the gateway's actual subject:
+
+| Setting                                                                                                                                                | Replacement value                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `enterprise-manager.grpc.callerAuth.saSubjectAllowlist`, `gatewaySaSubjectAllowlist`, `credentialSaSubjectAllowlist`, and `meteringSaSubjectAllowlist` | `system:serviceaccount:<NAMESPACE>:<SERVICE_ACCOUNT_NAME>`        |
+| `enterprise-manager.grpc.callerAuth.httpSaSubjectAllowlist`, unless connectivity enforcement is turned off                                             | The same subject                                                  |
+| `enterprise-manager.grpc.callerAuth.workloadTrustSaSubjectAllowlist`, unless workload tokens are turned off                                            | The same subject                                                  |
+| `toolhive-cloud-ui.connectorGatewayUrl`, which enables the console's **Connectors** pages                                                              | `http://<CONTROL_PLANE_SERVICE>.<NAMESPACE>:<CONTROL_PLANE_PORT>` |
+| `enterprise-manager.grpc.networkPolicy.allowedClientSelector`, only with `nameOverride`                                                                | `app.kubernetes.io/name: <NAME_OVERRIDE>`                         |
+
+To read the names, render the chart with `helm template` and find the gateway's
+ServiceAccount and its `-control-plane` Service. With `nameOverride`, they
+become `<RELEASE_NAME>-<NAME_OVERRIDE>`.
+
+`nameOverride` also changes the pods' `app.kubernetes.io/name` label. The
+Enterprise Manager's directory NetworkPolicy admits only pods labeled
+`connector-gateway`, so renamed pods reach the gRPC ports only through
+`grpc.networkPolicy`. If you don't enable that policy, rename the gateway with
+`global.stacklok.connectorGateway.fullnameOverride`, which keeps the label.
+
+### Keep the legacy AI Gateway's access
+
+Caller authentication covers both the TLS and cleartext gRPC ports, so turning
+it on also gates the legacy AI Gateway. Its API key service checks every virtual
+API key against the Enterprise Manager. If your platform also runs the legacy
+gateway with virtual API keys:
+
+- Create the `AIGateway` resource in the release namespace. The Enterprise
+  Manager's directory NetworkPolicy admits the API key service only from that
+  namespace.
+- Add the API key service's subject to `saSubjectAllowlist`:
+  `system:serviceaccount:stacklok-system:<AIGATEWAY_NAME>-api-key-service`,
+  where `<AIGATEWAY_NAME>` is the name of your `AIGateway` resource.
+- Keep `spec.auth.virtualAPIKeys.directory.insecure` on the `AIGateway` at its
+  default, `false`, so the API key service presents its ServiceAccount token.
+- Unset `enterprise-manager.grpc.insecure` if you set it for the legacy gateway.
+  It skips caller authentication, and the Enterprise Manager refuses to start
+  with it alongside a directory key-encryption key.
+
+The chart refuses to render while the legacy gateway is enabled and no subject
+ending in `-api-key-service` is on the list, even if you don't use virtual API
+keys. In that case, set
+`enterprise-manager.grpc.callerAuth.acknowledgeNoApiKeyServiceCaller: true`
+instead of adding a subject.
+
+If you set `global.stacklok.directoryGrpcEndpoint` to add group labels to legacy
+gateway telemetry, also add
+`system:serviceaccount:stacklok-system:<AIGATEWAY_NAME>-main-processor` to
+`saSubjectAllowlist`.
+
+Missing subjects fail quietly. Every virtual-key request to the legacy gateway
+fails with `503` and `key store temporarily unavailable` when the API key
+service is refused, and legacy telemetry loses its group labels with no error
+when the main processor is.
+
+## Next steps
+
+- [Install with Helm](./install-with-helm.mdx#step-6-install-the-chart) to apply
+  your values
+- [Add components](./index.mdx) such as the gateways and Registry Server
+
+## Related information
+
+- [Platform Helm values reference](../reference/helm/index.mdx)

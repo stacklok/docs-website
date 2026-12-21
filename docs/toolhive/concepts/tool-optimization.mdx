@@ -1,16 +1,17 @@
 ---
-title: Optimizing LLM context with tool filtering and overrides
-sidebar_label: Optimizing LLM context
+title: Optimizing LLM context
 description:
-  Tool filtering and overrides reduce context window pollution and improve AI
-  tool selection accuracy.
+  Compare tool filtering, overrides, the vMCP optimizer, code mode, and
+  composite tools for cutting token usage and improving AI tool selection.
 ---
 
 When AI assistants interact with MCP servers, they receive information about
 every available tool. While having many tools provides flexibility, it can also
-create problems. This guide explains how tool filtering and overrides help you
-optimize your AI's context window for better performance and more focused
-results.
+create problems. ToolHive offers several techniques for keeping your AI's
+context focused: static tool filtering and overrides, which work everywhere you
+run MCP servers, and the optimizer, code mode, and composite tools, which
+Virtual MCP Server (vMCP) provides. This page explains what each technique does,
+when to choose it, and how filtering and overrides work in detail.
 
 ## The context pollution problem
 
@@ -45,8 +46,39 @@ interaction.
 choose incorrectly. A client might use a production database tool when it should
 use a development one, or select a write operation when a read would suffice.
 
-The solution is selective tool exposure - showing your AI only the tools it
-actually needs.
+The solution is selective tool exposure: showing your AI only the tools it
+actually needs, or reducing how much tool traffic passes through the model.
+
+## Choose a technique
+
+Each technique solves a different part of the problem, and they compose. Tool
+filtering and overrides are static: you decide ahead of time which tools a
+server exposes and how they're named. The vMCP techniques act at request time or
+change how the agent calls tools.
+
+| If you want to...                                                    | Use                                                   | Available in                    |
+| -------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------- |
+| Expose a fixed subset of a server's tools                            | [Tool filtering](#tool-filtering)                     | CLI, UI, Kubernetes, and vMCP   |
+| Rename tools or rewrite their descriptions                           | [Tool overrides](#tool-overrides)                     | CLI, UI, Kubernetes, and vMCP   |
+| Filter the advertised tool set per request to save context tokens    | [Optimizer](../guides-vmcp/optimizer.mdx)             | vMCP, locally and on Kubernetes |
+| Let agents script ad-hoc multi-tool calls at request time            | [Code mode](../guides-vmcp/code-mode.mdx)             | vMCP, locally and on Kubernetes |
+| Define a fixed, reusable workflow with parameters and approval gates | [Composite tools](../guides-vmcp/composite-tools.mdx) | vMCP                            |
+
+Start with filtering when you know which tools a task needs. It costs nothing at
+request time and also limits what the agent can do. When you aggregate many
+backends through vMCP and can't predict which tools a request needs, the
+optimizer replaces the full tool list with `find_tool` and `call_tool`, so the
+model only sees the most relevant tools for each prompt.
+
+Code mode and composite tools address a different cost: the round-trips and
+intermediate model reasoning in multi-step workflows. Code mode is
+agent-authored, so the agent decides at request time which tools to call and how
+to combine them in a script. Composite tools are operator-authored and have a
+fixed structure. Both can coexist on the same vMCP, and code mode composes with
+the optimizer for very large tool catalogs.
+
+The rest of this page covers filtering and overrides. For the vMCP techniques,
+see the linked guides.
 
 ## Tool filtering
 
@@ -57,8 +89,8 @@ use cases.
 ### How filtering works
 
 ToolHive uses an allow-list approach. When you specify a filter, only the tools
-you explicitly list become available. The filtering happens at the HTTP proxy
-level, so:
+you explicitly list become available. The filtering happens in the ToolHive
+proxy in front of each server, or in vMCP for aggregated backends, so:
 
 - The AI only sees allowed tools in its tool list
 - Attempts to call filtered tools result in errors
@@ -144,11 +176,12 @@ auto-rollback enabled."
 
 ## Combining filters and overrides
 
-Filtering and overrides work together, but understanding their interaction is
-important: **filters apply to user-facing names after overrides**.
-
-This means when you override a tool name, you must use the new name in your
-filter list, not the original name.
+Filtering and overrides work together. A filter matches the user-facing name
+after overrides, so when you override a tool name, list the new name in the
+filter. This works the same in the CLI, on an MCPServer or MCPRemoteProxy, and
+on a vMCP workload, so an MCPToolConfig exposes the same tools wherever you
+reference it. On vMCP, the filter matches names before conflict-resolution
+prefixes are added.
 
 ### Pattern: Secure subset with clear names
 
@@ -170,7 +203,8 @@ safe operations.
 }
 ```
 
-Then filter using the new names:
+Then filter using the new names. This example uses the CLI, so the filter lists
+the overridden name:
 
 ```bash
 thv run --tools-override overrides.json --tools run_database_query my-db-server
@@ -211,7 +245,8 @@ overrides prevent conflicts and improve clarity:
 
 You can override the `search` tool from different servers to `github_search`,
 `jira_search`, and `confluence_search`. Then filter each server to its relevant
-tools, creating a clean, conflict-free tool set.
+tools, creating a clean, conflict-free tool set. In vMCP, list the original tool
+names in each workload's filter.
 
 **Why this works**: Prefixes eliminate ambiguity about which server a tool
 targets, while filtering prevents context overload from aggregating many
@@ -224,8 +259,9 @@ introduce complexity:
 
 **Configuration and maintenance overhead**: Filters and overrides require
 ongoing maintenance. When MCP servers update their tools, you'll need to adjust
-your configurations. When using both features together, remember that filters
-apply to overridden names, not original names.
+your configurations. When using both features together, check which name your
+filter matches, as described in
+[Combining filters and overrides](#combining-filters-and-overrides).
 
 **Flexibility vs. safety**: Aggressive filtering makes it harder to access tools
 you occasionally need. You may find yourself creating exceptions or
@@ -249,12 +285,11 @@ context-specific information that helps the AI understand when to use each tool.
 
 ## Related information
 
-Now that you understand when and why to use tool filtering and overrides, learn
-how to configure them:
-
 - [Customize tools (CLI)](../guides-cli/configure-mcp-servers.mdx#run-a-server-exposing-only-selected-tools)
 - [Customize tools (UI)](../guides-ui/customize-tools.mdx)
 - [Customize tools (Kubernetes)](../guides-k8s/customize-tools.mdx)
 - [MCPToolConfig CRD reference](../reference/crds/index.mdx)
 - [Virtual MCP Server tool aggregation](../guides-vmcp/tool-aggregation.mdx)
 - [Optimize tool discovery in vMCP](../guides-vmcp/optimizer.mdx)
+- [Run tool calls server-side with code mode](../guides-vmcp/code-mode.mdx)
+- [Create composite tools](../guides-vmcp/composite-tools.mdx)

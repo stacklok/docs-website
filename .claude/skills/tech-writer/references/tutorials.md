@@ -2,7 +2,7 @@
 
 A tutorial is a lesson. The reader is a learner who wants to acquire skill by doing something under your guidance. They don't yet know what they need to know, so you, the teacher, carry all responsibility for their success. If a learner follows the steps exactly and something fails, the tutorial failed, not the learner.
 
-In this site, tutorials are the quickstarts inside each product section and the end-to-end pages under `tutorials/`. Quickstarts must deliver a working result in under 10 minutes.
+In this site, tutorials are the quickstarts inside each product section and longer end-to-end lessons, which live in the section they belong to (for example `guides-vmcp/optimizer-tutorial.mdx` and `concepts/opentelemetry.mdx`). Quickstarts must deliver a working result in under 10 minutes.
 
 ## Principles
 

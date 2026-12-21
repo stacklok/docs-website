@@ -25,7 +25,7 @@ test('isPagePath skips partials and non-page files', () => {
 
 test('isGeneratedPage matches generated reference folders', () => {
   assert.equal(isGeneratedPage('docs/toolhive/reference/cli/thv.md'), true);
-  assert.equal(isGeneratedPage('docs/platform/reference/helm/x.mdx'), true);
+  assert.equal(isGeneratedPage('docs/enterprise/reference/helm/x.mdx'), true);
   assert.equal(isGeneratedPage('docs/toolhive/reference/index.mdx'), false);
 });
 
@@ -45,7 +45,7 @@ test('urlForPage follows Docusaurus routing conventions', () => {
     urlForPage('docs/toolhive/guides-cli/auth.mdx'),
     '/toolhive/guides-cli/auth'
   );
-  assert.equal(urlForPage('docs/platform/index.mdx'), '/platform');
+  assert.equal(urlForPage('docs/enterprise/index.mdx'), '/enterprise');
   assert.equal(urlForPage('docs/a/b/README.md'), '/a/b');
   assert.equal(urlForPage('docs/a/b/b.mdx'), '/a/b');
   assert.equal(urlForPage('docs/theme-preview.mdx'), '/theme-preview');
@@ -73,6 +73,11 @@ test('redirectSourceToRegExp handles exact and parameterized sources', () => {
   assert.equal(exact.test('/toolhive/enterprise/'), true);
   assert.equal(exact.test('/toolhive/enterprise/more'), false);
   assert.equal(exact.test('/toolhive/enterpriseX'), false);
+
+  const optionalSlash = redirectSourceToRegExp('/toolhive/old-page{/}?');
+  assert.equal(optionalSlash.test('/toolhive/old-page'), true);
+  assert.equal(optionalSlash.test('/toolhive/old-page/'), true);
+  assert.equal(optionalSlash.test('/toolhive/old-page/child'), false);
 
   const wildcard = redirectSourceToRegExp('/old/:path*');
   assert.equal(wildcard.test('/old'), true);

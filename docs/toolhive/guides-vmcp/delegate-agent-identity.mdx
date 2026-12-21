@@ -22,8 +22,8 @@ on a plain `MCPServer` through `MCPExternalAuthConfig`'s `embeddedAuthServer`
 block, using the same configuration structure shown below under
 `authServerConfig`. This page focuses on VirtualMCPServer because delegation is
 primarily useful when an agent orchestrates calls across multiple backends on a
-user's behalf. For the MCPServer field reference, see
-[Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx).
+user's behalf. For the MCPServer wiring, see
+[Configure delegation on an MCPServer](#configure-delegation-on-an-mcpserver).
 
 :::
 
@@ -31,7 +31,7 @@ user's behalf. For the MCPServer field reference, see
 
 If you're deciding which of ToolHive's ways to get a token fits your case, see
 the comparison in
-[Choose a way to get a token](./embedded-auth-server-vmcp.mdx#choose-a-way-to-get-a-token).
+[Ways to get a ToolHive-issued token](../concepts/embedded-auth-server.mdx#ways-to-get-a-toolhive-issued-token).
 
 This page covers how ToolHive **mints** a delegated token. If you're looking for
 how ToolHive **reads** an `act` claim on an incoming token, for example because
@@ -46,9 +46,53 @@ perform the exchange, and an `inboundGrants.tokenExchange.issuerPolicies` entry
 that tells ToolHive which external issuer's tokens it will accept as a subject
 token, and which actors are allowed to act on behalf of the tokens it issues.
 
-For how to create the `delegateClients` entry itself (the client ID, secret,
-audiences, and scopes), see
-[Pre-provision confidential clients for token exchange](./embedded-auth-server-vmcp.mdx#pre-provision-confidential-clients-for-token-exchange).
+### Declare a delegate client
+
+A delegate client is a confidential client that you control and declare in
+advance, typically the agent or backend service that performs the exchange.
+Store its client secret in a Secret, then add an
+`inboundGrants.tokenExchange.delegateClients` entry:
+
+```bash
+kubectl create secret generic coding-agent-secret \
+  --namespace toolhive-system \
+  --from-literal=client-secret='<CLIENT_SECRET>'
+```
+
+```yaml title="VirtualMCPServer: delegate client"
+spec:
+  authServerConfig:
+    inboundGrants:
+      tokenExchange:
+        delegateClients:
+          - clientId: coding-agent
+            clientSecretRef:
+              name: coding-agent-secret
+              key: client-secret
+            audiences:
+              - https://vmcp.example.com/mcp-resource
+            scopes:
+              - openid
+```
+
+`clientId`, `clientSecretRef`, `audiences`, and `scopes` are all required.
+`audiences` and `scopes` narrow what the client can request at the token
+endpoint, so a declared client never receives every allowed audience or scope by
+default. Use an `https://` issuer to protect the client secret. For local
+development, a plain-HTTP loopback issuer also works when you set
+`insecureAllowConfidentialOverLoopbackHTTP: true`; ToolHive rejects a plain-HTTP
+non-loopback issuer.
+
+To revoke a delegate client, remove its entry from `delegateClients`. Each
+replica serves only the delegate clients its own configuration declares, and
+answers requests from any other delegate client in storage with
+`invalid_client`, as if the client were unknown. Access tokens already issued to
+the removed client stay valid until they expire. With Redis storage, the
+client's record stays in Redis; to delete it, remove the
+`<KEY_PREFIX>client:<CLIENT_ID>` key. During a rolling update, replicas still
+running the previous configuration answer a newly added delegate client with
+`invalid_client` until they're replaced.
+
 `delegateClients` is separate from Dynamic Client Registration (plain,
 confidential, or
 [`private_key_jwt`](#secretless-delegate-clients-with-private_key_jwt)). A
@@ -58,12 +102,14 @@ path or the other; `issuerPolicies[].allowedDelegateClients` (below) is what
 authorizes either kind of `client_id` to actually perform an exchange, once it
 has one.
 
-Both entries are required. The issuer policy grants a delegate client permission
-to accept a subject token from the external issuer; on its own it doesn't create
-a usable exchange path, because RFC 8693 requires authenticated access to
-`/oauth/token` and the delegate client is what authenticates.
+### Add an issuer policy
 
-This section focuses on the issuer-policy side, which authorizes delegation:
+The issuer policy grants a delegate client permission to accept a subject token
+from the external issuer. Both entries are required: on its own, an issuer
+policy doesn't create a usable exchange path, because RFC 8693 requires
+authenticated access to `/oauth/token` and the delegate client is what
+authenticates. This example accepts Entra ID subject tokens and lets the
+`coding-agent` delegate client exchange them:
 
 ```yaml title="VirtualMCPServer: delegation configuration"
 spec:
@@ -186,6 +232,58 @@ asserted by the subject token itself, the application the user actually signed
 in through. This nested shape is how ToolHive represents a two-hop delegation
 chain: an external application acting for a user, and a ToolHive client acting
 on top of that.
+
+### Configure delegation on an MCPServer
+
+The same fields work on an `MCPServer` or `MCPRemoteProxy`, under
+`spec.embeddedAuthServer` in the `MCPExternalAuthConfig` that its
+`authServerRef` references. This example uses `disableUpstreamTokenInjection`
+because the backend is public: ToolHive validates the delegated token, then
+forwards the request without a credential.
+
+```yaml title="MCPExternalAuthConfig: external-user delegation"
+spec:
+  type: embeddedAuthServer
+  embeddedAuthServer:
+    issuer: 'https://<MCP_SERVER_PROXY_HOST>:<PROXY_PORT>'
+    disableUpstreamTokenInjection: true
+    trustedIssuers:
+      - name: entra-issuer
+        issuerUrl: 'https://sts.windows.net/<TENANT_ID>/'
+        jwksUrl: 'https://login.windows.net/<TENANT_ID>/discovery/v2.0/keys'
+    inboundGrants:
+      tokenExchange:
+        delegateClients:
+          - clientId: coding-agent
+            clientSecretRef:
+              name: coding-agent-secret
+              key: client-secret
+            audiences:
+              - 'https://<RESOURCE_IDENTIFIER>'
+            scopes:
+              - openid
+        issuerPolicies:
+          - issuerRef: entra-issuer
+            expectedAudience: 'https://<RESOURCE_IDENTIFIER>'
+            actorClaim: appid
+            allowedActors:
+              - '<EXTERNAL_CLIENT_ID>'
+            allowedDelegateClients:
+              - coding-agent
+```
+
+Set `issuer` to the `MCPServer` proxy URL, and set the same URL on the
+`MCPOIDCConfig` that validates its tokens. Reference the `MCPExternalAuthConfig`
+from the `MCPServer` with `authServerRef`, as shown in
+[Create the MCPOIDCConfig and MCPServer resources](../guides-k8s/embedded-auth-server-k8s.mdx#step-3-create-the-mcpoidcconfig-and-mcpserver-resources).
+The `expectedAudience` and the delegate client's `audiences` must match the
+resource identifier in the external user's access token.
+
+Because this configuration only exchanges tokens, it doesn't need an
+`upstreamProviders` entry. Add an upstream provider only when clients must also
+sign in through the embedded authorization server. For other public backend
+details, see
+[Skip token injection for public backends](../guides-k8s/embedded-auth-server-options.mdx#skip-token-injection-for-public-mcpserver-and-mcpremoteproxy-backends).
 
 ## Choosing a consent policy
 
@@ -621,7 +719,7 @@ exchange that issuer's tokens whose actor passes `allowedActors` or
   to let a workload authenticate with no registered client at all
 - [Read the `act` claim in Cedar policies](../concepts/embedded-auth-server.mdx#reading-the-act-claim-in-cedar-policies)
   to authorize on the delegation chain you just configured
-- [Configure the vMCP embedded authorization server](./embedded-auth-server-vmcp.mdx)
+- [Set up the embedded authorization server for vMCP](./embedded-auth-server-vmcp.mdx)
   for the rest of the `authServerConfig` surface
 
 ## Related information

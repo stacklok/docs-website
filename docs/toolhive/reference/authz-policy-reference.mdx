@@ -5,13 +5,82 @@ description:
   annotations available when writing ToolHive authorization policies.
 ---
 
-This page lists the Cedar entity types, actions, attributes, and annotations
-available when writing authorization policies for ToolHive MCP servers. It also
-covers group membership and the HTTP PDP model for external policy decision
-points.
+This page lists the configuration file fields, Cedar entity types, actions,
+attributes, and annotations available when writing authorization policies for
+ToolHive MCP servers. It also covers group membership, request requirements, and
+the HTTP PDP model for external policy decision points.
 
-For conceptual guidance and practical examples, see
-[Cedar policies](../concepts/cedar-policies.mdx).
+For policy patterns and testing, see
+[Write Cedar policies](../concepts/cedar-policies.mdx). The Registry Server uses
+its own Cedar entities and actions, described in
+[Cedar authorization](../guides-registry/authorization-cedar.mdx).
+
+## Configuration file
+
+The Cedar authorization configuration is a JSON or YAML document. The CLI reads
+it from the file you pass to `--authz-config`, and in Kubernetes it lives in a
+ConfigMap, an `MCPAuthzConfig` resource, or inline on the workload.
+
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  policies:
+    - 'permit(principal, action == Action::"call_tool", resource ==
+      Tool::"weather");'
+  entities_json: '[]'
+```
+
+| Field                       | Description                                                                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                   | Configuration format version. Use `'1.0'`.                                                                                                                                                                            |
+| `type`                      | Authorizer type: `cedarv1` for Cedar, or `httpv1` for an [external policy decision point](#http-pdp-porc-mapping).                                                                                                    |
+| `cedar.policies`            | List of Cedar policy strings. Each entry must hold exactly one `permit` or `forbid` statement; ToolHive rejects an entry with more than one.                                                                          |
+| `cedar.entities_json`       | JSON string of [custom static entities](#custom-static-entities). Defaults to `"[]"`. Required when policies use transitive `in` checks against a static entity hierarchy.                                            |
+| `cedar.group_claim_name`    | Claim that holds the caller's groups, such as `https://example.com/groups` or the nested path `realm_access.roles`. See [How groups are resolved](#how-groups-are-resolved).                                          |
+| `cedar.role_claim_name`     | Claim that holds the caller's roles, read in addition to the group claim, such as Entra ID `roles`. See [How groups are resolved](#how-groups-are-resolved).                                                          |
+| `cedar.group_entity_type`   | Cedar entity type for the group and role parents of the principal. Defaults to `THVGroup`. Set it to match the type your `entities_json` hierarchy uses. Namespaced types such as `Platform::Group` aren't supported. |
+| `cedar.multi_valued_claims` | Claims to normalize into both a string and a set. See [Multi-valued claim normalization](#multi-valued-claim-normalization).                                                                                          |
+
+When the embedded authorization server is active, ToolHive also sets
+`cedar.primary_upstream_provider` to the upstream provider whose tokens supply
+the `claim_` attributes. You don't set it in the file. On a VirtualMCPServer,
+choose the provider with
+[`primaryUpstreamProvider`](../guides-vmcp/embedded-auth-server-vmcp.mdx#select-the-primary-upstream-provider).
+
+### Kubernetes field names
+
+On MCPServer, MCPRemoteProxy, and VirtualMCPServer resources, the `authzConfig`
+block carries the claim settings in camelCase, and inline policies as
+`inline.policies` and `inline.entitiesJson`:
+
+| Configuration file field    | `authzConfig` field |
+| --------------------------- | ------------------- |
+| `cedar.group_claim_name`    | `groupClaimName`    |
+| `cedar.role_claim_name`     | `roleClaimName`     |
+| `cedar.group_entity_type`   | `groupEntityType`   |
+| `cedar.multi_valued_claims` | `multiValuedClaims` |
+
+For example, this MCPServer reads groups from a namespaced claim and roles from
+Entra ID's `roles` claim:
+
+```yaml title="MCPServer resource"
+spec:
+  authzConfig:
+    type: inline
+    groupClaimName: https://example.com/groups
+    roleClaimName: roles
+    inline:
+      policies:
+        - 'permit(principal in THVGroup::"mcp-developers", action, resource);'
+```
+
+With `type: configMap`, a `groupClaimName`, `roleClaimName`, or
+`groupEntityType` value set on `authzConfig` overrides the same setting in the
+ConfigMap. `multiValuedClaims` overrides the ConfigMap's `multi_valued_claims`
+only when the list is non-empty, so an empty list keeps the ConfigMap's value.
+For the full field list, see the
+[MCPServer CRD reference](./crds/mcpserver.mdx).
 
 ## Cedar entity types
 
@@ -30,6 +99,7 @@ automatically.
 | `FeatureType` | `FeatureType::"<feature>"`    | A feature category entity. Values: `tool`, `prompt`, `resource`. Not currently used for authorization; list operations are handled via [response filtering](#list-operation-filtering) |
 | `THVGroup`    | `THVGroup::"<group_name>"`    | A group membership entity. Used with Cedar's `in` operator for [group-based policies](#group-membership)                                                                               |
 | `Backend`     | `Backend::"<backend_id>"`     | The backend a tool came from on a VirtualMCPServer. Used with Cedar's `in` operator for [backend-scoped policies](#backend-scoped-tools-on-a-virtualmcpserver)                         |
+| `MCP`         | `MCP::"<server_name>"`        | The MCP server that owns the tool, prompt, or resource. Used with Cedar's `in` operator for [server-scoped policies](#server-scoped-resources)                                         |
 
 ## Cedar actions
 
@@ -107,17 +177,6 @@ completion or subscription request supplies no arguments to the operation being
 authorized, so a rule like `when { context.arg_env == "dev" }` denies these
 methods rather than matching them. Grant them with a rule that does not test
 arguments.
-
-:::info[Changed in v0.51.0]
-
-Before v0.51.0, `completion/complete` and `subscriptions/listen` were
-always-allowed and bypassed the authorizer entirely. Existing `get_prompt` and
-`read_resource` policies now govern completion and subscription access as well.
-If your deployment relied on the previous behavior, review policies for prompts
-and resources whose completions or subscriptions should stay reachable, and add
-a rule for each resource-template URI that clients complete against.
-
-:::
 
 ### List operations
 
@@ -248,7 +307,7 @@ attribute is normalized to a canonical space-delimited string:
 | `claim_<name>`    | String         | Canonical space-delimited form, for `like` or `==`                    |
 
 ```yaml title="cedar-config.yaml"
-version: 1
+version: '1.0'
 type: cedarv1
 cedar:
   # highlight-next-line
@@ -507,16 +566,46 @@ Cedar's `in` operator. The parent entity type is `THVGroup`.
 
 ### How groups are resolved
 
-ToolHive checks the following JWT claim names in order and uses the first one
-found:
+ToolHive builds the principal's groups from two sources and merges them.
 
-1. Custom claim name (if configured via `group_claim_name` in Cedar config)
-2. `groups` -- Microsoft Entra ID, Okta, Auth0, PingIdentity
-3. `roles` -- Keycloak
-4. `cognito:groups` -- AWS Cognito
+The group claim is the first of these that the token carries:
 
-The claim value must be an array of strings. Each string becomes a `THVGroup`
-entity, and the principal is added as a child of each group.
+1. The claim named in `group_claim_name`, if set
+2. `groups` (Microsoft Entra ID, Okta, Auth0, PingIdentity)
+3. `roles` (Keycloak)
+4. `cognito:groups` (AWS Cognito)
+
+A configured `group_claim_name` takes priority over the defaults but doesn't
+replace them: when the token lacks that claim, ToolHive checks the defaults in
+order. A claim that's present with an empty list counts as found and stops the
+search.
+
+The role claim is read only when `role_claim_name` is set. Its values are added
+to the groups from the group claim, and duplicates are removed. Without
+`role_claim_name`, a `roles` claim contributes groups only when it's the first
+default claim found, so a token that carries both `groups` and `roles` yields
+only the `groups` values. Set `role_claim_name: roles` to use both, as Microsoft
+Entra ID app roles require when the tenant also emits group claims. Roles and
+groups share the same entity type, so `principal in THVGroup::"<ROLE>"` matches
+either:
+
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  group_claim_name: groups
+  role_claim_name: roles
+  policies:
+    - 'permit(principal in THVGroup::"mcp-developers", action, resource);'
+  entities_json: '[]'
+```
+
+A claim name matches a top-level claim first, so URI-style names such as
+`https://example.com/groups` work as written. Otherwise, a dot-separated name
+such as `realm_access.roles` reads a nested claim. The claim value must be an
+array of strings; a claim of any other type is ignored. Each value becomes a
+`THVGroup` entity (or the type set in `group_entity_type`), and the principal is
+added as a child of each.
 
 With the embedded authorization server, group and role claims come from one
 token. If the upstream access token carries a list, even an empty one, under any
@@ -546,34 +635,6 @@ permit(
   resource
 );
 ```
-
-### Configuring a custom group claim
-
-If your identity provider uses a non-standard claim name for groups (for
-example, Auth0 namespaced claims), configure it in the Cedar authorization
-config:
-
-```yaml title="authz-config.yaml"
-version: '1.0'
-type: cedarv1
-cedar:
-  group_claim_name: 'https://example.com/groups'
-  policies:
-    - 'permit(principal in THVGroup::"admins", action, resource);'
-  entities_json: '[]'
-```
-
-### How roles are resolved
-
-In addition to group claims, ToolHive can extract role claims from a separate
-JWT field when `role_claim_name` is configured. This is useful when your
-identity provider separates group membership from application roles (for
-example, Microsoft Entra ID uses `groups` for directory groups and `roles` for
-app roles).
-
-When `role_claim_name` is set, ToolHive extracts the claim value and creates
-`THVGroup` parent entities for the principal, following the same pattern as
-group claims. Both groups and roles use the `THVGroup` entity type.
 
 ### Server-scoped resources
 
@@ -834,6 +895,40 @@ a name ToolHive also sets, such as a
 [tool annotation](#tool-annotation-attributes) hint, pins its value for every
 request. The context record isn't affected.
 
+## Request requirements
+
+When Cedar authorization is enabled, every MCP `POST` request must identify its
+body as JSON. Use `Content-Type: application/json`; media type matching is
+case-insensitive, and parameters such as `charset=utf-8` are accepted. A missing
+header, a non-JSON media type, or a near match such as `application/json-rpc`
+returns `400 Invalid or malformed MCP request` before ToolHive forwards the
+request.
+
+ToolHive reads MCP request bodies as UTF-8. It returns `400` for a `POST` that
+declares a charset other than UTF-8 or US-ASCII, declares an empty or ambiguous
+charset, or carries a `Content-Encoding` such as `gzip`. It rejects a body that
+isn't valid UTF-8 as malformed.
+
+This requirement applies to the transparent proxy and standard MCP endpoints. If
+a backend also exposes non-MCP form or upload endpoints, route those endpoints
+outside a Cedar-enabled transparent proxy.
+
+## Optimizer meta-tools
+
+When the [optimizer](../guides-vmcp/optimizer.mdx) is enabled on a
+VirtualMCPServer with Cedar authorization, your `call_tool` policies on backend
+tools also govern the optimizer's `find_tool` and `call_tool` meta-tools. You
+don't write policies for the meta-tools themselves.
+
+| Request                              | How Cedar applies                                                                             |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `tools/list`                         | The meta-tools pass through filtering; backend tools are filtered as usual                    |
+| `tools/call` of the `call_tool` tool | Cedar reads the inner `tool_name` argument and authorizes that backend tool before running it |
+| `tools/call` of the `find_tool` tool | Cedar filters the search results, so callers can't discover tools they aren't allowed to call |
+
+Because default deny applies to every backend tool routed through `call_tool`,
+make sure your policies permit each backend tool that optimizer users need.
+
 ## HTTP PDP PORC mapping
 
 The HTTP PDP authorizer (`httpv1`) maps MCP requests to a PORC
@@ -892,12 +987,12 @@ checked when the deadline passes and logs a warning.
 
 ## Next steps
 
-- Learn practical policy patterns and profiles in
-  [Cedar policies](../concepts/cedar-policies.mdx)
+- Learn policy patterns and how to test them in
+  [Write Cedar policies](../concepts/cedar-policies.mdx)
 - Set up authorization for [CLI-managed MCP servers](../guides-cli/auth.mdx) or
   [Kubernetes-deployed MCP servers](../guides-k8s/authorization-k8s.mdx)
 - Follow the end-to-end
-  [Role-based authorization with Okta](../integrations/okta.mdx) tutorial
+  [Role-based authorization with Okta](../guides-k8s/okta.mdx) tutorial
 
 ## Related information
 

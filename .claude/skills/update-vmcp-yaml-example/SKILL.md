@@ -35,7 +35,7 @@ Find all files containing vMCP YAML examples:
 **In docs-website:**
 
 - `docs/toolhive/guides-vmcp/*.mdx` - vMCP how-to guides
-- `docs/toolhive/tutorials/quickstart-vmcp.mdx` - vMCP tutorial
+- `docs/toolhive/guides-vmcp/quickstart.mdx` - vMCP tutorial
 - `docs/toolhive/concepts/vmcp.mdx` - vMCP concepts
 
 **In ToolHive (source of truth):**
