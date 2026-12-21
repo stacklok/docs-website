@@ -3,7 +3,7 @@ title: Configure the AI Gateway
 sidebar_label: AI Gateway
 description:
   Enable the AI Gateway on the platform release, trust your identity provider,
-  and publish its inference endpoint behind a Gateway API Gateway.
+  and publish its inference endpoint through your ingress.
 ---
 
 The AI Gateway sits between AI clients and large language model (LLM) providers.
@@ -22,8 +22,9 @@ running, see the [AI Gateway overview](../ai-gateway/index.mdx).
   in `global.webhooks.issuerRef`. The chart uses them to connect the gateway to
   the directory and to the Enterprise Manager's budget receiver, so you don't
   configure either connection yourself.
-- **A Gateway API `Gateway`** served by Envoy Gateway, with an HTTPS listener
-  for the gateway's hostname. The AI Gateway attaches to it with an `HTTPRoute`.
+- **An ingress or Gateway API controller** that serves HTTPS for the gateway's
+  hostname. The chart can attach the gateway to a Gateway API `Gateway` with an
+  `HTTPRoute`, or you can route to its Service yourself.
 - **An audience for the gateway** in your identity provider, carried in the
   access tokens your users' clients send.
 
@@ -55,8 +56,9 @@ ai-gateway-v2:
         sectionName: <LISTENER_NAME>
 ```
 
-- **`global.stacklok.aiGatewayV2.url`** and **`httpRoute`** publish the gateway;
-  see [Publish the endpoint](#publish-the-endpoint).
+- **`global.stacklok.aiGatewayV2.url`** and **`httpRoute`** publish the gateway.
+  Omit `httpRoute` if you route to the gateway through your own ingress; see
+  [Publish the endpoint](#publish-the-endpoint).
 - **`auth.issuers`** lists the identity providers whose tokens the gateway
   accepts; see [Trust an identity provider](#trust-an-identity-provider).
 - **`directory.groupsResolutionIssuer`** is the issuer the directory knows your
@@ -129,26 +131,36 @@ the directory, so virtual keys need no issuer entry.
 
 ## Publish the endpoint
 
-The AI Gateway serves inference on a `ClusterIP` Service, port `8080`, and the
-`httpRoute` values attach a route for it to your Envoy Gateway `Gateway`.
+The AI Gateway serves inference on a `ClusterIP` Service, port `8080`. Publish
+it with the chart's `HTTPRoute` on a Gateway API `Gateway`, or route to the
+Service from any ingress controller.
 
-`global.stacklok.aiGatewayV2.url` is the AI Gateway's public URL. The route's
-`hostname` defaults to its host, and the console uses the URL to read the model
-list and gateway health and to build the `thv llm setup` command it shows users.
-The URL must use `https://` or `http://` and name its host by a DNS name, with
-an optional port and path. The chart refuses to render a URL with credentials, a
-query, or a fragment.
+`global.stacklok.aiGatewayV2.url` is the AI Gateway's public URL. The console
+uses it to read the model list and gateway health and to build the
+`thv llm setup` command it shows users, so set it to the hostname your ingress
+serves. The URL must use `https://` or `http://` and name its host by a DNS
+name, with an optional port and path. The chart refuses to render a URL with
+credentials, a query, or a fragment. A local `toolhive-cloud-ui.gatewayProxyUrl`
+value wins over it for the console.
 
-A local value wins over the global one: `httpRoute.hostname` for the route, and
-`toolhive-cloud-ui.gatewayProxyUrl` for the console. Without a hostname from
-either, the route matches every hostname the listener accepts. You still
-configure the listener and the DNS record for the host yourself.
+Whichever route you use, the proxy in front of the gateway must preserve the
+request paths and authentication headers, pass streamed responses without
+buffering, and allow a request timeout of at least
+`lifecycle.maxStreamDuration`, 15 minutes by default.
 
-`parentRefs` is required when the route is enabled. The route's request timeout
-equals `lifecycle.maxStreamDuration`, 15 minutes by default. The route starts
-timing when it receives the request, before authentication and budget admission,
-so a stream that runs close to that limit can be cut off at the route before the
-gateway ends it.
+### Use the chart's HTTPRoute
+
+The `httpRoute` values attach a route to the `Gateway` in `parentRefs`, which is
+required when the route is enabled. The route's `hostname` defaults to the host
+of `global.stacklok.aiGatewayV2.url`, and a local `httpRoute.hostname` wins over
+it. Without a hostname from either, the route matches every hostname the
+listener accepts. You still configure the listener and the DNS record for the
+host yourself.
+
+The route's request timeout equals `lifecycle.maxStreamDuration`. The route
+starts timing when it receives the request, before authentication and budget
+admission, so a stream that runs close to that limit can be cut off at the route
+before the gateway ends it.
 
 Check that the route has `Accepted` and `ResolvedRefs` set to `True`:
 
@@ -156,9 +168,18 @@ Check that the route has `Accepted` and `ResolvedRefs` set to `True`:
 kubectl get httproute -n stacklok-system -o yaml
 ```
 
-If you place another proxy in front of the Gateway, preserve the request paths
-and authentication headers, pass streamed responses without buffering, and allow
-your longest model requests.
+### Use your own ingress
+
+Leave `httpRoute.enabled` unset and point your ingress at the gateway's Service
+on port `8080`. Find the Service name with:
+
+```bash
+kubectl get service -n stacklok-system \
+  -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
+```
+
+Set your ingress's request or stream timeout to at least
+`lifecycle.maxStreamDuration`, and turn off response buffering for the route.
 
 ## Verify the gateway
 
@@ -228,10 +249,10 @@ ai-gateway-v2:
 - **Ingress** admits only the pods that match
   `networkPolicy.ingress.gatewayPodSelector` in
   `networkPolicy.ingress.gatewayNamespaces`. Set both to match the proxy pods of
-  the Gateway in `httpRoute.parentRefs`. The example matches Envoy Gateway's
-  proxy pods. `networkPolicy.ingress.gatewayNamespaces` requires at least one
-  namespace. When Prometheus metrics are on, the policy also admits the metrics
-  port from `networkPolicy.ingress.monitoringNamespaces`.
+  your ingress or Gateway API implementation. The example matches Envoy
+  Gateway's proxy pods. `networkPolicy.ingress.gatewayNamespaces` requires at
+  least one namespace. When Prometheus metrics are on, the policy also admits
+  the metrics port from `networkPolicy.ingress.monitoringNamespaces`.
 - **Egress** with `allowExternalEgress: false` admits DNS, outbound `443` for
   providers, the Enterprise Manager, the enabled screening adapters, and the
   OTLP ports in `telemetry.otlp.endpoint` and `telemetry.otlp.tracesEndpoint`.
