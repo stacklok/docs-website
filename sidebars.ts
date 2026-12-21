@@ -536,12 +536,8 @@ const mcpSidebar: SidebarsConfig[string] = [
 
 const enterpriseSidebar: SidebarsConfig[string] = [
   'platform/index',
-  {
-    type: 'category',
-    label: 'Enterprise Manager',
-    link: { type: 'doc', id: 'platform/enterprise-manager/index' },
-    items: ['platform/enterprise-manager/intro'],
-  },
+  'platform/architecture',
+  'platform/compare-editions',
 
   {
     type: 'html',
