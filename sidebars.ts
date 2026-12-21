@@ -546,34 +546,38 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     defaultStyle: false,
   },
 
-  {
-    type: 'category',
-    label: 'Install the platform',
-    link: { type: 'doc', id: 'platform/enterprise-platform/index' },
-    items: [
-      {
-        type: 'category',
-        label: 'Deploy the platform',
-        link: { type: 'doc', id: 'platform/enterprise-platform/deployment' },
-        items: ['platform/enterprise-platform/deploy-suse-rancher'],
-      },
-      'platform/enterprise-platform/distributed-deployments',
-      'platform/enterprise-platform/airgap-install',
-      'platform/enterprise-platform/verify-artifacts',
-      'platform/enterprise-manager/configure',
-    ],
-  },
+  'platform/enterprise-platform/index',
+  'platform/enterprise-platform/plan-deployment',
   'platform/enterprise-platform/configure-identity',
+  'platform/enterprise-platform/deployment',
   {
     type: 'category',
     label: 'Add components',
     items: [
-      'platform/enterprise-platform/configure-registry-server',
-      'platform/concepts/registry-server-and-connector-catalog',
+      {
+        type: 'category',
+        label: 'Registry Server',
+        link: {
+          type: 'doc',
+          id: 'platform/enterprise-platform/configure-registry-server',
+        },
+        items: ['platform/concepts/registry-server-and-connector-catalog'],
+      },
       'platform/enterprise-platform/configure-ai-gateway',
       'platform/enterprise-platform/configure-connector-gateway',
     ],
   },
+  {
+    type: 'category',
+    label: 'Other install options',
+    items: [
+      'platform/enterprise-platform/airgap-install',
+      'platform/enterprise-platform/deploy-suse-rancher',
+      'platform/enterprise-platform/distributed-deployments',
+      'platform/enterprise-platform/verify-artifacts',
+    ],
+  },
+  'platform/enterprise-platform/advanced-configuration',
 
   {
     type: 'html',
