@@ -541,6 +541,17 @@ const enterpriseSidebar: SidebarsConfig[string] = [
 
   {
     type: 'html',
+    value: 'Get started',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'platform/get-started/try-locally',
+  'platform/get-started/first-model-request',
+  'platform/get-started/first-connector',
+
+  {
+    type: 'html',
     value: 'Install',
     className: 'sidebar-title',
     defaultStyle: false,
@@ -655,7 +666,6 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     label: 'Connector Gateway',
     link: { type: 'doc', id: 'connector-gateway/index' },
     items: [
-      'connector-gateway/quickstart',
       {
         type: 'category',
         label: 'Connectors',
