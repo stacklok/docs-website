@@ -14,6 +14,8 @@ import Heading from '@theme/Heading';
 import { useHistory, useLocation } from '@docusaurus/router';
 import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
+import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
+import useIsBrowser from '@docusaurus/useIsBrowser';
 import styles from './styles.module.css';
 
 // The router has usually decoded the pathname already, so a literal "%" can
@@ -40,10 +42,28 @@ function searchTermsFromPath(pathname: string): string {
   return last.replace(/[-_]+/g, ' ').trim();
 }
 
-export default function NotFoundContent({ className }: Props): ReactNode {
+// Docs routes render this component directly for unmatched paths, so key it
+// here to reset the search box when the reader moves to another missing URL.
+export default function NotFoundContent(props: Props): ReactNode {
+  const { pathname } = useLocation();
+  return <NotFoundContentForPath key={pathname} {...props} />;
+}
+
+function NotFoundContentForPath({ className }: Props): ReactNode {
   const location = useLocation();
   const history = useHistory();
   const searchPageUrl = useBaseUrl('/search');
+  const { siteConfig } = useDocusaurusContext();
+  // The static 404.html is rendered at /404.html, so add the missing URL to
+  // the issue form only once the browser knows the real path.
+  const isBrowser = useIsBrowser();
+  const issueUrl = new URL(
+    'https://github.com/stacklok/docs-website/issues/new'
+  );
+  issueUrl.searchParams.set('template', '01-doc-error.yml');
+  if (isBrowser) {
+    issueUrl.searchParams.set('page', siteConfig.url + location.pathname);
+  }
   const [query, setQuery] = useState(() =>
     searchTermsFromPath(location.pathname)
   );
@@ -143,6 +163,7 @@ export default function NotFoundContent({ className }: Props): ReactNode {
           </p>
           <form
             role='search'
+            action={searchPageUrl}
             className={styles.searchForm}
             onSubmit={handleSearch}
           >
@@ -152,11 +173,11 @@ export default function NotFoundContent({ className }: Props): ReactNode {
             <div className={styles.searchRow}>
               <input
                 id='not-found-search'
+                name='q'
                 type='search'
                 className={styles.searchInput}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder='Search the docs'
               />
               <button type='submit' className='button button--primary'>
                 Search
@@ -166,10 +187,8 @@ export default function NotFoundContent({ className }: Props): ReactNode {
           <p className={styles.footnote}>
             Followed a broken link from another site? Let the site owner know.
             If the link was on this site,{' '}
-            <Link to='https://github.com/stacklok/docs-website/issues'>
-              open an issue
-            </Link>{' '}
-            so we can fix it.
+            <Link to={issueUrl.toString()}>open an issue</Link> so we can fix
+            it.
           </p>
         </div>
       </div>
