@@ -12,6 +12,14 @@ The AI Gateway serves the models enabled in the console's
 in the chart values. This guide covers the upgrade of a platform that served its
 Helm model lists to v0.34.0 and later, which run the Model Catalog.
 
+:::note
+
+The steps describe v0.35.0 and later. On v0.34.0, the Enterprise Manager's
+directory is optional, and `ai-gateway-v2.directory.enabled: true` also turns
+caller resolution on.
+
+:::
+
 ## What changes
 
 | Topic                                                | Before the upgrade                       | After the upgrade                                                  |
@@ -68,13 +76,13 @@ Caller resolution looks up each verified caller's directory identity and groups.
 Virtual API keys, group labels, model access, and service account workloads need
 it. With it, a JWT caller the directory doesn't know gets `403`.
 
-| Your values                                                    | Caller resolution after the upgrade                                                  |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `global.stacklok.enterpriseManager.grpcTls.enabled: true`      | On, as before                                                                        |
-| gRPC TLS on only through `enterprise-manager.grpc.tls.enabled` | Off, unless you set `directory.groupLabels` or `modelAccess.enabled`                 |
-| `ai-gateway-v2.directory.endpoint` set to a TLS listener       | On, through that endpoint, as before                                                 |
-| A cleartext directory connection                               | The chart refuses to render. See step 2 of [Before you upgrade](#before-you-upgrade) |
-| `ai-gateway-v2.directory.enabled`, at any value                | The chart refuses to render. See step 4 of [Before you upgrade](#before-you-upgrade) |
+| Your values                                                    | Caller resolution after the upgrade                                                                                          |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `global.stacklok.enterpriseManager.grpcTls.enabled: true`      | On, as before                                                                                                                |
+| gRPC TLS on only through `enterprise-manager.grpc.tls.enabled` | Off, unless you set `directory.groupLabels` or `modelAccess.enabled`                                                         |
+| `ai-gateway-v2.directory.endpoint` set to a TLS listener       | On, through that endpoint, as before                                                                                         |
+| A cleartext directory connection                               | The chart refuses to render, or new gateway pods never become ready. See step 2 of [Before you upgrade](#before-you-upgrade) |
+| `ai-gateway-v2.directory.enabled`, at any value                | The chart refuses to render. See step 4 of [Before you upgrade](#before-you-upgrade)                                         |
 
 For the full rules, see
 [When the gateway resolves callers](../platform/enterprise-platform/configure-ai-gateway.mdx#when-the-gateway-resolves-callers).
@@ -86,8 +94,9 @@ Back up the Enterprise Manager's database first, as described in
 values.
 
 1. **Turn on the Enterprise Manager's gRPC TLS listener and caller
-   authentication.** **Applies when:** your values don't already turn the
-   listener on and set `enterprise-manager.grpc.callerAuth.clusterOidcIssuer`.
+   authentication.** **Applies when:** your values lack
+   `enterprise-manager.grpc.tls.enabled: true` and the global switch below, or
+   lack `enterprise-manager.grpc.callerAuth.clusterOidcIssuer`.
 
    The Enterprise Manager serves the model list only over gRPC TLS, to callers
    whose ServiceAccount token it verifies. Set both:
@@ -125,12 +134,13 @@ values.
    listener on port `9091`.
 
    The Enterprise Manager serves the model list only over TLS. The chart refuses
-   to render `insecure: true`. An endpoint on port `9091` renders without it,
-   but the gateway's TLS handshake with the cleartext listener fails, so new
-   gateway pods never become ready. Delete `directory.endpoint`,
-   `directory.insecure`, and `directory.tokenProjection`. The chart then derives
-   the connection to the TLS listener and always projects a ServiceAccount token
-   for it. Keep the rest of the block:
+   to render `insecure: true`, and an in-cluster endpoint without a CA bundle.
+   An endpoint on port `9091` with a CA bundle renders, but the gateway's TLS
+   handshake with the cleartext listener fails, so new gateway pods never become
+   ready. Delete `directory.endpoint`, `directory.insecure`, and
+   `directory.tokenProjection`. The chart then derives the connection to the TLS
+   listener and always projects a ServiceAccount token for it. Keep the rest of
+   the block:
 
    ```yaml title="values.yaml"
    ai-gateway-v2:
@@ -145,17 +155,14 @@ values.
        groupsResolutionIssuer: '<IDP_ISSUER_URL>'
    ```
 
-   Your cleartext connection resolved callers. Choose whether the derived one
-   does:
+   Your cleartext connection resolved callers. Pick a row of
+   [What changes for callers](#what-changes-for-callers):
    - **Resolve callers:** turn the listener on with the global switch from step
-     1, or set `directory.groupLabels` or `modelAccess.enabled`. Virtual API
-     keys, group labels, model access, and service account workloads work, and a
-     JWT caller the directory doesn't know gets `403`.
+     1, or set `directory.groupLabels` or `modelAccess.enabled`.
    - **Don't resolve callers:** turn the listener on with only
-     `enterprise-manager.grpc.tls.enabled`, and set neither gateway value. JWT
-     callers the directory doesn't know keep being served, and those features
-     don't apply. The keys you keep in the block, such as
-     `directory.groupsResolutionIssuer`, then do nothing.
+     `enterprise-manager.grpc.tls.enabled`, and set neither gateway value. The
+     keys you keep in the block, such as `directory.groupsResolutionIssuer`,
+     then do nothing.
 
 3. **Name the listener's CA when the default doesn't verify it.** **Applies
    when:** you supply the listener's certificate with
@@ -209,8 +216,10 @@ to `1`. The gauge returns to `0` only when the lists match the imported ones
 again. Removing or reordering a provider that has a `models` list changes them
 for good, as described in
 [Remove a provider](./providers-and-models.mdx#remove-a-provider), so the gauge
-then stays at `1`. If you alert on the gauge, alert when it changes to `1`, not
-while it stays there.
+then stays at `1`. Each Enterprise Manager pod reports the gauge when it starts,
+so after such a removal every new pod reports `1`. If you alert on the gauge,
+alert on its maximum across pods rising from `0`, and silence the alert once
+you've reviewed the change.
 
 If the Enterprise Manager logs an error that names a model ID and two providers,
 both providers listed that ID, and only the first one serves it. See
@@ -228,28 +237,34 @@ leaves it failing at startup, so a rollback restores the database from a backup
 taken before the upgrade. Workspace keeps its own database and migrates it the
 same way, so back it up and restore it too when Workspace is installed.
 
-Before you upgrade, scale Workspace to `0`, so no write lands after the backup,
-then back up both databases. After the upgrade, check that Workspace runs again.
+Before you upgrade, back up the Enterprise Manager's database:
+
+```bash
+pg_dump --format=custom <CONNECTION_OPTIONS> \
+  --dbname=<ENTERPRISE_MANAGER_DATABASE> --file=enterprise-manager.dump
+```
+
+When Workspace is installed, scale it to `0` first, so no write lands after the
+backup, and back up its database too. After the upgrade, check that Workspace
+runs again:
 
 ```bash
 kubectl scale deployment/<RELEASE_NAME>-workspace -n <NAMESPACE> --replicas=0
-pg_dump --format=custom <CONNECTION_OPTIONS> \
-  --dbname=<ENTERPRISE_MANAGER_DATABASE> --file=enterprise-manager.dump
 pg_dump --format=custom <CONNECTION_OPTIONS> \
   --dbname=<WORKSPACE_DATABASE> --file=workspace.dump
 ```
 
 To roll back:
 
-1. Stop the Enterprise Manager and Workspace:
+1. Stop the Enterprise Manager and, when it's installed, Workspace:
 
    ```bash
    kubectl scale deployment/<RELEASE_NAME>-enterprise-manager \
      deployment/<RELEASE_NAME>-workspace -n <NAMESPACE> --replicas=0
    ```
 
-2. Restore each backup into a re-created database. Connect to the `postgres`
-   maintenance database as a role that can drop and create databases:
+2. Restore each backup you took into a re-created database. Connect to the
+   `postgres` maintenance database as a role that can drop and create databases:
 
    ```bash
    pg_restore --clean --if-exists --create --exit-on-error <CONNECTION_OPTIONS> \
@@ -267,6 +282,16 @@ To roll back:
    ```bash
    helm rollback <RELEASE_NAME> <REVISION> -n <NAMESPACE>
    ```
+
+4. Check that the Enterprise Manager and Workspace run again:
+
+   ```bash
+   kubectl rollout status deployment/<RELEASE_NAME>-enterprise-manager -n <NAMESPACE>
+   kubectl rollout status deployment/<RELEASE_NAME>-workspace -n <NAMESPACE>
+   ```
+
+   If either stays at `0` replicas, scale it back to the replica count your
+   values set.
 
 The databases return to the moment of the backup, so changes made after the
 upgrade, such as models you enabled, are lost.
