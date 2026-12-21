@@ -55,14 +55,18 @@ function NotFoundContentForPath({ className }: Props): ReactNode {
   const searchPageUrl = useBaseUrl('/search');
   const { siteConfig } = useDocusaurusContext();
   // The static 404.html is rendered at /404.html, so add the missing URL to
-  // the issue form only once the browser knows the real path.
+  // the issue form only once the browser knows the real path. Read it from
+  // window.location, since the router's pathname is already decoded.
   const isBrowser = useIsBrowser();
   const issueUrl = new URL(
     'https://github.com/stacklok/docs-website/issues/new'
   );
   issueUrl.searchParams.set('template', '01-doc-error.yml');
   if (isBrowser) {
-    issueUrl.searchParams.set('page', siteConfig.url + location.pathname);
+    issueUrl.searchParams.set(
+      'page',
+      siteConfig.url + window.location.pathname
+    );
   }
   const [query, setQuery] = useState(() =>
     searchTermsFromPath(location.pathname)
