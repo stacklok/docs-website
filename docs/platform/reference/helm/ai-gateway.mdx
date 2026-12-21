@@ -11,8 +11,8 @@ Configure the AI Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `ai-gateway-v2`. Chart version: `0.32.0`. Generated from the platform
-source at `v0.32.0`.
+Chart: `ai-gateway-v2`. Chart version: `0.34.0`. Generated from the platform
+source at `v0.34.0`.
 
 ## Values
 
@@ -88,7 +88,9 @@ Override the name of the chart.
 
 **Default:** `""`
 
-Override the full name of the resources.
+Override the full name of the resources. In the umbrella, rename AI Gateway v2
+with global.stacklok.aiGatewayV2.fullnameOverride instead, which the other
+charts follow; a value here that differs from it fails the render.
 
 ### `serviceAccount.create`
 
@@ -228,7 +230,7 @@ otlp:
   insecure: false
   tracesEndpoint: ''
 prometheus:
-  enabled: false
+  enabled: null
 spanAttributes: []
 tracing:
   enabled: false
@@ -295,10 +297,12 @@ collector. `key` defaults to `headers`.
 
 **Type:** `bool`
 
-**Default:** `false`
+**Default:** `nil`
 
 Expose a pull-scrapeable `/metrics` route on its own listener, on
-`telemetry.metrics.port`.
+`telemetry.metrics.port`. Unset (null) follows
+`global.stacklok.telemetry.prometheus.enabled`; `true` or `false` here wins over
+it.
 
 ### `telemetry.tracing`
 
@@ -501,9 +505,11 @@ HTTPRoute timeouts all derive from it. Go duration string.
 How long AI Gateway waits for the required `response.completed` hooks, which run
 one after another, so their timeouts must add up to no more than this; the
 render fails when they do not fit. With budgets on, the budgets usage hook takes
-`5s` of it. A longer value holds a streaming client's final frame longer when a
-completion receiver is slow, and adds to the termination grace period.
-Single-unit duration, `1s` to `120s`; above `29s`, raise
+`5s` of it. With `journal.enabled`, it is also how long each journal line has to
+be written, so raise it when large requests go unjournaled with
+`webhook_outcome="failure"`. A longer value holds a streaming client's final
+frame longer when a completion receiver is slow, and adds to the termination
+grace period. Single-unit duration, `1s` to `120s`; above `29s`, raise
 `livenessProbe.failureThreshold` too.
 
 ### `providers`
@@ -541,6 +547,16 @@ served through every dialect its kind serves. Each kind takes one provider block
 (mocks aside): list every model of a kind in that block. The render fails on a
 second non-mock block of a kind.
 
+While Enterprise Manager runs its Directory
+(`global.stacklok.enterpriseManager.directory.enabled`, which the umbrella also
+sets from `enterprise-manager.directory.enabled`), AI Gateway takes its non-mock
+models from Enterprise Manager's model catalog, and `models` on a provider that
+is not a mock is deprecated: Enterprise Manager imports these lists once, at its
+first start with the Directory, and ignores later edits with a warning. Manage
+models in the console's Model Catalog. Such a provider may omit `models`; a mock
+provider keeps its `models`. Without the Directory AI Gateway serves the models
+listed here.
+
 ### `auth.issuers`
 
 **Type:** `list`
@@ -553,7 +569,39 @@ names a Secret (`secretRef`) or ConfigMap (`configMapRef`) holding the CA that
 verifies the JWKS endpoint, with `key` defaulting to `ca.crt`. Write
 `requiredScope` as the token's scope claim holds it (for Entra, `LLM.Invoke`); a
 token without it gets 403. An issuer matching
-`global.stacklok.primaryIdp.issuer` inherits its `caBundleRef`.
+`global.stacklok.primaryIdp.issuer` inherits its `caBundleRef`. `audience` is
+required and the render fails without it. Set it to the value the issuer puts in
+the `aud` claim of the access tokens callers send, such as the audience of an
+Okta custom authorization server. A token with any other audience gets 401.
+Enterprise Manager checks the same claim against its own `idpConfig.audience`,
+so use one value in both when they accept the same tokens.
+
+### `directory.enabled`
+
+**Type:** `string`
+
+**Default:** `nil`
+
+Turn the Directory this chart inherits on or off. Unset (null) inherits one:
+global.stacklok.directoryGrpcEndpoint with insecure: true, else, while
+Enterprise Manager runs its Directory
+(`global.stacklok.enterpriseManager.directory.enabled`) and
+global.stacklok.enterpriseManager.grpcTls.enabled is true, Enterprise Manager's
+TLS listener with the token projected and Enterprise Manager's CA mounted. That
+derived connection resolves callers (virtual keys, groups, workload trust; any
+JWT caller the directory does not resolve gets 403), except when the umbrella
+turned TLS on from Enterprise Manager's own `grpc.tls.enabled` alone: then it
+carries the model catalog poll alone and JWT callers need no Directory record,
+unless `enabled: true`, a `groupLabels` list or `modelAccess.enabled` turns
+caller resolution on. `groupsResolutionIssuer` and `workloadTrust.pollInterval`
+alone do not, and a connection-only gateway ignores them. A set `endpoint`
+always resolves callers. Set false to run without a Directory while Enterprise
+Manager's Directory is off. With it on, AI Gateway reads its models from
+Enterprise Manager's model catalog over the Directory connection, so false fails
+the render; turn TLS on through Enterprise Manager's own `grpc.tls.enabled`
+instead to keep a connection that resolves no caller. False with a set endpoint
+fails the render. Enterprise Manager serves the model list only over TLS, so
+with its Directory on the render also fails on `insecure: true`.
 
 ### `directory.endpoint`
 
@@ -561,11 +609,11 @@ token without it gets 403. An issuer matching
 
 **Default:** `""`
 
-Directory gRPC endpoint (`host:port`), for example
-`enterprise-server.toolhive-system:9091`. Empty with `insecure: true` inherits
-`global.stacklok.directoryGrpcEndpoint`; empty otherwise disables virtual-key
-resolution and group labels. Once one resolves, any JWT caller the directory
-does not resolve gets 403.
+Directory gRPC endpoint (host:port), e.g.
+"enterprise-server.toolhive-system:9091". Empty inherits one, as enabled
+describes; with nothing to inherit it disables virtual-key resolution and group
+labels. A set endpoint resolves callers: any JWT caller the directory does not
+resolve gets 403.
 
 ### `directory.insecure`
 
@@ -588,10 +636,11 @@ set `tokenProjection.enabled: true`.
 Secret holding the PEM bundle that verifies the directory's TLS certificate,
 added to the system roots. Required for a TLS dial to an in-cluster endpoint,
 whose certificate no public root vouches for. Mounted without a subPath and read
-at every reconnect, so a rotated certificate is picked up without restarting AI
-Gateway. Chart-local like `directory.endpoint`, with no `global.stacklok`
-default: the CA vouches for the address this gateway dials, which may differ
-from other charts'.
+at every reconnect, so a rotated certificate is picked up without restarting the
+gateway. With the endpoint derived from Enterprise Manager's TLS listener it
+defaults to global.webhooks.caBundleSecret, else to Enterprise Manager's
+&#60;em&#62;-grpc-tls-cert, of which only the key below is mounted; set it when
+Enterprise Manager's certificate comes from its own existingSecret or issuer.
 
 ### `directory.caBundle.key`
 
@@ -637,7 +686,8 @@ identifiers; a name colliding with a reserved header fails startup.
 **Default:** `false`
 
 Project a ServiceAccount token for the directory. Required when
-`directory.endpoint` is set and `directory.insecure` is `false`.
+directory.endpoint is set and directory.insecure is false. On whenever the
+endpoint is derived from Enterprise Manager's TLS listener.
 
 ### `directory.tokenProjection.mountPath`
 
@@ -672,9 +722,10 @@ server rejects a Pod spec below that floor rather than clamping to it.
 
 How often AI Gateway polls the directory in Enterprise Manager for the workload
 trust snapshot, the set of workload identity issuers it accepts. Applies only
-when a directory endpoint is configured. A Go duration of at least `10s`, for
-example `15s`; a shorter or unparseable value stops AI Gateway at startup. Empty
-keeps the `30s` default.
+while AI Gateway resolves callers through a directory; on a connection-only
+derived connection it is ignored. A Go duration of at least `10s`, for example
+`15s`; a shorter or unparseable value stops AI Gateway at startup. Empty keeps
+the `30s` default.
 
 ### `budgets.endpoint`
 
@@ -683,9 +734,13 @@ keeps the `30s` default.
 **Default:** `""`
 
 Budget webhook receiver base URL, for example
-`https://enterprise-server.toolhive-system:443`. Empty leaves AI Gateway
-ungoverned, with no budget admission and no usage charge, and the render then
-fails unless `budgets.acknowledgeUnmetered` is `true`. Conversation capture
+`https://enterprise-server.toolhive-system:443`. Empty is Enterprise Manager's
+receiver, `https://<em>.<namespace>.svc:443`, with the token projected, while
+`global.stacklok.aiGatewayV2.enabled` is true, `global.webhooks.issuerRef.name`
+is set and the gateway is not acknowledged unmetered; Enterprise Manager then
+serves that receiver and accepts the same audience. Empty otherwise leaves AI
+Gateway ungoverned, with no budget admission and no usage charge, and the render
+then fails unless the gateway is acknowledged unmetered. Conversation capture
 forwards the request content to this receiver while the
 `global.stacklok.experiments.insightsClassification` experiment is on, the
 license includes the `feature_insights` entitlement and the channel is not
@@ -699,7 +754,9 @@ Stable. There is no chart-local switch, and the render fails when
 **Default:** `""`
 
 Secret holding the PEM bundle that verifies the budgets receiver. Required when
-`endpoint` is set; falls back to `global.webhooks.caBundleSecret`.
+`endpoint` is set; falls back to `global.webhooks.caBundleSecret`, then, for the
+derived endpoint, to Enterprise Manager's `<em>-webhook-tls-cert`, of which only
+the key below is mounted.
 
 ### `budgets.caBundle.key`
 
@@ -724,7 +781,7 @@ Directory the CA bundle is mounted into.
 **Default:** `false`
 
 Project a ServiceAccount token presented to the budgets receiver. Required when
-`endpoint` is set.
+`endpoint` is set; on whenever the endpoint is derived.
 
 ### `budgets.tokenProjection.mountPath`
 
@@ -738,10 +795,14 @@ Directory where the projected budgets ServiceAccount token is mounted.
 
 **Type:** `string`
 
-**Default:** `"budgets-webhook"`
+**Default:** The derived endpoint's audience, else `budgets-webhook`.
 
-Audience requested for the projected budgets ServiceAccount token. Match the
-audience accepted by Enterprise Manager's budgets receiver.
+Audience requested for the projected budgets ServiceAccount token, also
+presented for model access. Empty, for the derived endpoint, inherits
+`global.stacklok.enterpriseManager.webhookAudience`, else
+`<em>.<namespace>.budgets`, which Enterprise Manager's receiver also derives, so
+no other receiver is sent a token it accepts; for an endpoint you set, empty is
+`budgets-webhook`. Set it to match a receiver with another audience.
 
 ### `budgets.tokenProjection.expirationSeconds`
 
@@ -767,8 +828,11 @@ Ordered session-correlation headers. Empty inherits
 
 **Default:** `false`
 
-Required: set to `true` to render without `budgets.endpoint`, so an unmetered
-gateway is never an accident.
+Set to `true` to render without `budgets.endpoint`, so an unmetered gateway is
+never an accident. `global.stacklok.aiGatewayV2.acknowledgeUnmetered` `true`
+also acknowledges it, and is the key to set under the umbrella chart with
+Enterprise Manager installed: Enterprise Manager reads only the global, and
+keeps its budgets receiver unarmed while it is `true`.
 
 ### `modelAccess.enabled`
 
@@ -787,7 +851,9 @@ gets 403, and model discovery lists only granted models. Needs
 **Default:** `""`
 
 Receiver base URL, for example `https://enterprise-server.toolhive-system:443`.
-Defaults to `budgets.endpoint`, which is the same listener.
+Defaults to `budgets.endpoint`, which is the same listener. While
+`budgets.endpoint` is derived with its audience, the render fails when this
+names a host other than Enterprise Manager's Service.
 
 ### `failureLogs.level`
 
@@ -821,14 +887,286 @@ deny cause instead of 1 KiB. The chart refuses to render it with
 scanner detected (PII, secrets). Off by default; enable it to tune a screen, on
 an install whose log retention and access can hold that text.
 
-### `audit.enabled`
+### `audit`
+
+**Type:** `object`
+
+**Default:** `{}`
+
+(object) Audit logging for this gateway. Audit is on unless a block turns it
+off. A local `audit` block replaces `global.stacklok.audit` in full. Without a
+local block, `global.stacklok.audit.enabled` decides, and audit is on when
+neither is set. The one key read is `enabled`, a boolean: when `true`, the
+gateway writes its audit events to stdout; when `false`, it writes none. The
+other keys of the global block, such as `component`, `excludeEventTypes` and the
+payload capture keys, do not reach this gateway. A value other than `true` or
+`false`, or any other key in this local block, fails the render. Set
+`enabled: false` to turn audit off for this gateway alone, for example when
+`global.stacklok.audit.enabled` is `true` for the other components. The chart
+rolls the pods when the value changes.
+
+### `journal.enabled`
 
 **Type:** `bool`
 
 **Default:** `false`
 
-Enable audit logging. On if this or `global.stacklok.audit.enabled` is `true`;
-it cannot force audit off while the global is on.
+Write a conversation journal line to the gateway's stdout for every request the
+governance hooks admitted, and with `journal.includeRefused` every request they
+refused too: `{"msg":"journal","logger":"journal","record":{...}}`. The record
+carries `received_at` (when the request arrived) and `logged_at` (when the line
+was written); the caller as `subject` (user and token `issuer`, virtual key,
+client IP, `forwarded_for`, user agent, the token claims `journal.subjectClaims`
+names as `claims`, or service account); `session` (the resolved session `id` and
+every session header the request carried, from the same candidate list as
+budgets); the caller's `directory.groupLabels` values; the provider and model;
+the request, trace and span ids; and `request`. `request.content` is the
+conversation the client sent: messages, reasoning, documents, tool calls and
+tool results as text, each tool call and result with the `tool_call_id` that
+pairs them when the provider's format carries one, and a `media` placeholder for
+each image, audio clip or file that names its media class and position in the
+request body, never its bytes. `request.metadata` holds the caller fields sent
+beside the conversation, such as Anthropic `metadata` or the OpenAI `user`
+field. Tool declarations and fields AI Gateway does not recognize are left out
+and counted by kind in `request.omitted`. With `scanning.enabled` and
+`journal.content` at its `redacted` default, the text is recorded after the
+scanner redacted it; `request.content_stage` says `redacted` or `raw` (see
+`journal.content`). `admission` is `admitted`, or `refused` on a line
+`journal.includeRefused` adds; it is what the governance hooks decided, not how
+the interaction ended. `client_ip` is the TCP peer, which behind a load balancer
+is the balancer; `forwarded_for` is the first `X-Forwarded-For` address, which
+the client asserts unless your edge proxy overwrites the header. No other
+request header is recorded unless `journal.requestHeaders` lists it. Responses
+are journaled only with `journal.includeResponses`; without it a reply appears
+only when the client resends it as history in a later request's line. The
+interaction's final outcome, duration and every hook's audit annotations are on
+the audit record with the same `interaction_id`, so the journal requires audit:
+the render fails when `audit.enabled` (or, with no local `audit` block,
+`global.stacklok.audit.enabled`) is `false`. Delivery is best effort: under load
+a request may go unjournaled rather than slow down. Each line's `record_kind` is
+`request`, or `response` on a line `journal.includeResponses` adds. `sequence`
+orders the lines one pod wrote, starting at 1; it does not count requests. Count
+lost request lines with the metrics labelled `webhook_name="journal"`, and lost
+response lines with `webhook_name="journal-responses"`:
+`stacklok_ai_gateway_webhook_invocations_dropped_total` (shed under load),
+`stacklok_ai_gateway_webhook_invocations_total` with `webhook_outcome="failure"`
+(the call failed or timed out) and
+`stacklok_ai_gateway_webhook_envelope_oversize_total` (request too large to
+send), plus `stacklok_ai_gateway_journal_records_total` with
+`outcome="rejected"` (unreadable) or `outcome="write_error"` (not written, or
+the call timed out first). Find a request whose line was shed by the WARN log
+`observation request fire shed` with `hook="journal"` and its `interaction_id`,
+and a response by `observation response fire shed` with
+`hook="journal-responses"`. The receiver listens only on the pod's loopback and
+accepts only the random token the gateway generates at each start. Every turn
+rewrites the conversation so far, so once sessions reach `maxContentBytes` each
+request writes about that much: at `250000`, about 240 KB per request per active
+user. Building a line for a 1 MB conversation takes about 11 MB of memory, and
+for a 5 MB conversation about 60 MB, with up to four lines built at once, so
+raise `resources.limits.memory` above its 256Mi default when you turn the
+journal on for long agentic sessions. To check it works, send a request and run
+`kubectl logs <pod> | jq 'select(.logger=="journal")'`. The lines hold
+conversation text, so ship them only to a store whose retention and access can
+hold it. Security: the journal redacts only what the scanner redacts. It records
+detected PII unredacted when `journal.content` is `raw`, whatever the scanner
+settings, when `scanning.enabled` is `false`, when `scanning.requestAction` or
+an `entityActions` entry is `log-only` or `mode: shadow` (the match is detected
+but left in place), when `scanning.mutationFailureAction` is `continue`, for
+fields listed in `scanning.skipPaths`, and, for any request whose scan call
+fails or times out, when `scanning.ner.failureAction` is `fail-open` (Presidio
+unreachable or slow) or `scanning.hook.failurePolicy` is `Ignore` (adapter
+unreachable or slow, or a request too large to scan, which any client can send).
+Each request line's `request.unredacted` lists the detected types the scanner
+reported leaving unredacted on that line and why (`log_only`, `shadow`,
+`partial_scan`, `fail_open`, or `raw`); a type list the gateway may have cut at
+its 256-byte annotation bound drops its last name and sets `truncated: true`.
+With `scanning.enabled: false` it is never set. A standalone install's notes
+warn when the journal is on under any of these; helm shows a subchart's notes
+only with `--render-subchart-notes`. Changing it rolls the pods.
+
+### `journal.includeRefused`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Also journal each request a governance hook refused, which no provider saw. Off
+by default, so the journal records only admitted requests. A refused line has
+`admission: refused` and `refused_by` with the refusing hook (`scanning`,
+`guardrails`, `model-access`, a budgets entry), the HTTP status and the reason
+the client was told. It holds the request's content only when the scanner read
+all of it and passed it: the scanner admitted it before a later hook refused, or
+the scanner's own block redacted it, the blocking matches as
+`[REDACTED-<TYPE>]`. Any other refusal (model access, a budget, a scanner that
+failed, did not run or left part of the request unscanned), and every refusal
+while `scanning.enabled` is `false`, is recorded with no content and
+`request.content_withheld: true`. With `journal.content: raw`, every refused
+line holds the content as the client sent it instead. A request refused before
+the hooks run (an unknown model, an unreadable body) is not journaled. With it
+on, a request line also has `detections`, what the scanner and guardrails hooks
+acted on: one entry per hook, action and type list, as
+`{"hook": "scanning", "action": "block", "types": ["US_SSN"]}`. `action` is
+`redact` or `block`, the hook's decision, so on a `journal.content: raw` line
+the text is in the clear while `detections` says `redact`. The scanner reports
+both. Guardrails reports only the categories it blocked, with a `policy`
+(`content`, `word`, `topic`, `sensitive_information`, `grounding`) and, for
+`content`, the prompt-attack `confidence`; it never masks content, and a
+guardrails hook in `Monitor` mode reports nothing here. Entries hold type and
+category names, never matched text. A list the gateway cut at its 256-byte
+annotation bound drops its last name and sets `truncated: true`, and keeps its
+entry with empty `types` when no whole name is left. The line omits `detections`
+when empty. UPGRADE: with this on, the chart writes the gateway config key
+`journal.include_detections`, which an older image refuses to start on. That
+includes a plain chart upgrade of an install already running with this `true`,
+so pin the chart and the image to the same release. Read only while
+`journal.enabled` is `true`. Changing it rolls the pods.
+
+### `journal.includeResponses`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Also journal each response the gateway delivered, as its own line after the
+client has it. Off by default. A response line has `record_kind: response`, the
+same `interaction_id`, caller, session, labels, target and request, trace and
+span ids as its request's line, and `response` with `content_stage: raw`, the
+`outcome` (`delivered`, `upstream_error`, `blocked_downstream` or
+`client_disconnect`), the provider's HTTP `status`, `duration_ms`, and `body`:
+the response as the client got it, one provider payload per line (the whole JSON
+body of a unary response, or the JSON of each streamed event, without the SSE
+framing). It holds none of the request. A body the client was not sent, such as
+one a budgets failure withheld, is not recorded. `body` is cut, and
+`response.truncated` set, past `journal.maxContentBytes` or past 10 MiB, which
+AI Gateway holds in memory for each response while it relays it. Responses are
+never scanned for PII, so `body` holds whatever the model returned, unredacted,
+whatever `scanning` and `journal.content` say; the standalone install's notes
+warn while this is on. A request refused before it reached a provider has no
+response line. Read only while `journal.enabled` is `true`. Changing it rolls
+the pods.
+
+### `journal.includeRawBody`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Also record each request's body as AI Gateway forwards it, compacted JSON, in
+`request.body` beside `request.content`. Off by default. The body is the one the
+provider is sent, after the scanner's redactions, or as the client sent it when
+`journal.content` is `raw`, so it holds what `request.content` leaves out: tool
+declarations, sampling parameters and every field AI Gateway does not classify.
+The scanner does not read the fields it does not classify, so they are recorded
+unredacted. A body is kept whole or left out, never cut: it is left out, and
+`request.body_omitted` set, when it alone is over `journal.maxContentBytes`, or
+when AI Gateway dropped it to fit the journal's request limit. Turning it on
+roughly doubles each line and what AI Gateway sends the journal per request. A
+refused request whose content was withheld has no body either. Read only while
+`journal.enabled` is `true`. Changing it rolls the pods.
+
+### `journal.includeToolDefinitions`
+
+**Type:** `bool`
+
+**Default:** `false`
+
+Also record the full definition of each tool the request declares. Every request
+line lists the declared tools in `request.tools`, each by `name` and `sha256`,
+the SHA-256 of its definition: its description and parameter schema as the
+scanner left them. Tool definitions are where tool-poisoning instructions
+usually sit, so a changed `sha256` for a tool name shows a tool whose
+instructions changed. With this on, each tool also carries its `definition`
+text, which can be large: an agentic client sends every tool's schema on every
+request. When the tools alone are over `journal.maxContentBytes`, the
+definitions are left off and `request.tool_definitions_omitted` is set; names
+and digests are always kept. Off by default. Read only while `journal.enabled`
+is `true`. Changing it rolls the pods.
+
+### `journal.content`
+
+**Type:** `string`
+
+**Default:** `"redacted"`
+
+Which request the journal records: `redacted` (the default) or `raw`. `redacted`
+records the request as the governance hooks left it, so with `scanning.enabled`
+the PII the scanner detected is recorded as `[REDACTED-<TYPE>]`. `raw` records
+the request exactly as the client sent it, before PII scanning: detected PII
+such as card numbers, US Social Security numbers and email addresses is written
+unredacted to the pod's stdout and to every log pipeline and store that collects
+it. The provider still receives the redacted request either way; only the
+journal line changes. Each line's `request.content_stage` says `redacted` or
+`raw`. With `journal.includeRefused`, `raw` also records each refused request's
+content as the client sent it, a scan block included, so no refused line has
+`request.content_withheld`. Choose `raw` only when the log store is cleared to
+hold the PII your users send. The schema accepts only these two values. Read
+only while `journal.enabled` is `true`. Changing it rolls the pods.
+
+### `journal.listenPort`
+
+**Type:** `int`
+
+**Default:** `9470`
+
+Loopback port the gateway serves the journal to itself on. Change it only when
+another container in the pod already uses the port; the journal is never
+reachable from outside the pod. The render fails when it equals
+`service.targetPort` or `telemetry.metrics.port`.
+
+### `journal.requestHeaders`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Further request headers each journal line records in `request_headers`, by
+lower-case name, such as `x-app`, `originator` or `x-stainless-lang`. Set it to
+tell client tools apart when their user agent is a generic SDK string. Each
+value is the client's own, cut to 256 bytes, so it identifies a tool, never a
+caller. Up to 20 lower-case header names. The render fails on a header that
+carries a credential or personal data (the same list `telemetry.spanAttributes`
+refuses, and every `x-stacklok-` header) and on one every line already records:
+`user-agent`, a budgets session header or a `directory.groupLabels` header. Read
+only while `journal.enabled` is `true`. Changing it rolls the pods.
+
+### `journal.maxContentBytes`
+
+**Type:** `int`
+
+**Default:** `nil`
+
+Bound, in bytes, on the record's `request.content` array and `request.metadata`
+object together, as they are written on the line, JSON escaping included. Unset
+or `0` keeps everything; any other value must be at least `1024`, which the
+schema and AI Gateway's startup check enforce. Set it below your log shipper's
+per-event limit, less about 4 KiB for the rest of the record: CloudWatch Logs
+takes 256 KiB per event, so `250000` fits. Over the bound, AI Gateway keeps, in
+order while each fits: the newest message, cut when it alone is over the bound;
+`request.metadata`; a leading system prompt, cut to the room left; then older
+messages, newest first. The record then sets `request.truncated`, counts the
+left-out messages in `request.entries_omitted`, and counts left-out metadata in
+`request.omitted`. On a response line it bounds `response.body`, keeping its
+start, and sets `response.truncated` when it cuts.
+
+### `journal.subjectClaims`
+
+**Type:** `list`
+
+**Default:** `[]`
+
+Token claims to record on every journal line as `subject.claims`, so each line
+names its caller in a form a person can read: for example `email`, `name`,
+`preferred_username`, or `sub` when your identity provider puts a login there.
+`subject.user` stays the claim AI Gateway binds callers on, which is often an
+opaque id. Values come from the caller's verified token, never from a header the
+client sets. A claim the token does not carry, or carries as a number or list,
+is left out of the line; each value is cut to 256 bytes. A caller authenticated
+as a Kubernetes workload has no claims recorded, only `subject.service_account`.
+These are personal data, written to the pod's stdout and to every log pipeline
+and store that collects it. Empty (the default) records none. The schema accepts
+at most 10 distinct names of at most 64 characters, using letters, digits and
+`_ . : / -`, and AI Gateway's startup check enforces the same. Read only while
+`journal.enabled` is `true`. Changing it rolls the pods.
 
 ### `capture`
 
@@ -891,10 +1229,13 @@ this is `true`. Set it when the namespace holds only the data plane.
 
 **Type:** `list`
 
-**Default:** `["monitoring"]`
+**Default:** `nil`
 
 Namespaces whose pods may scrape `/metrics` when `telemetry.prometheus.enabled`
 is `true`. The listener is unauthenticated, so this list bounds who reads it.
+Unset (null) follows
+`global.stacklok.telemetry.prometheus.monitoringNamespaces`, which defaults to
+`monitoring`. An empty list admits no scraper.
 
 ### `networkPolicy.ingress.allowAllSources`
 
@@ -914,7 +1255,9 @@ unauthenticated `/metrics` listener to every pod in the cluster.
 When `allowExternalEgress` is `false`, emit egress rules to the directory,
 budgets receiver and Enterprise Manager services this install dials, scoped by
 `namespaces` and `podSelector`. Without them a locked-down install returns 503
-for every request.
+for every request. A derived Enterprise Manager URL or budgets receiver is this
+release's Enterprise Manager and gets its own rule, scoped to this release,
+whatever this says.
 
 ### `networkPolicy.governanceEgress.namespaces`
 
@@ -973,15 +1316,51 @@ bad entry. For an in-cluster receiver behind a private CA, set
 token) and `caBundle.secretName` (falls back to
 `global.webhooks.caBundleSecret`); the chart mounts both. With neither, the
 receiver must serve public-CA HTTPS and gets no credential. `payload` sets what
-a request.received entry's envelope carries of the request: `body` (the raw
-provider request body), `content` (the provider-neutral content tree, with no
-body) or `both`. `true` reads as `body`; unset or `false` sends no payload.
-`unclassified` (only with a payload) is the entry's unclassified policy, applied
-before the receiver is called when the request's content holds a field the
-gateway does not model, a value cut at the depth bound, or no content at all:
-`refuse` denies the request on a required entry (non-retryable 503) and skips
-the fire on an observation entry; `admit` sends the content as is, unclassified
-field included. Unset, a required entry refuses and an observation entry admits.
+a request.received entry's envelope carries of the request: `content` (the
+provider-neutral content tree, with no body), `body` (the raw provider request
+body) or `both`. Prefer `content`, which the built-in scanning and guardrails
+entries use. `body` and `both` still deliver the body and are deprecated, as is
+`true`, which reads as `body`; unset or `false` sends no payload. Every mode
+names the routed provider kind in `payload.format` (for example `openai`,
+`anthropic` or `gemini-aistudio`), so a receiver knows the request's dialect
+without the body. `unclassified` (only with a payload) is the entry's
+unclassified policy, applied before the receiver is called when the request's
+content holds a field the gateway does not model, a value cut at the depth
+bound, or no content at all: `refuse` denies the request on a required entry
+(non-retryable 503) and skips the fire on an observation entry; `admit` sends
+the content as is, unclassified field included. Unset, a required entry refuses
+and an observation entry admits. `fireOnRefused: true` (observation
+request.received entries only) also sends the entry each request a required
+entry refused, which no provider sees. The envelope's `governance` block says
+`admitted` or `refused`, and on a refusal names the refusing entry, its status
+and the reason the client was told. A refused request's content is sent only
+after a content screen passed it: a `screensContent: true` entry (the built-in
+scanning entry is one while any entry sets `fireOnRefused` or
+`journal.includeRefused` is on) admitted it earlier, or is itself refusing with
+redactions, which are applied first, in each case with a reply whose
+`bodyMutation` says `scanned: true`. Otherwise the content is left off and
+`governance.contentWithheld` is `true`. A request refused before the hooks run
+(an unknown model, an unreadable body) is not sent. `screensContent: true`
+(required request.received entries with a `payload` only) declares the entry
+such a screen; set it only on a receiver that redacts every sensitive value it
+admits and replies `scanned: false` when it did not read all of the request.
+`payloadAsReceived: true` (observation request.received entries with a `payload`
+only) sends the entry the request exactly as the client sent it, before any
+required entry's edits, so a value the scanner redacts for the provider reaches
+this receiver unredacted; the envelope's `governance.contentAsReceived` is then
+`true`. The provider and every other entry still get the edited request. With
+`fireOnRefused`, such an entry also gets each refused request's content as the
+client sent it, whatever the content screens decided, and
+`governance.contentWithheld` is never set. An observation response.completed
+entry is sent each interaction that reached a provider once the client's
+response is delivered, so it never delays the client and may be shed under load.
+`includeResponseBody: true` (observation response.completed entries only) adds
+the response as delivered under `result.body`: a JSON array of the provider's
+payloads, one per streamed event or the whole unary body, with
+`result.bodyComplete` false when AI Gateway cut it at 10 MiB or at the
+receiver's envelope limit. Responses are never scanned, so the body reaches the
+receiver unredacted. The render fails when any of these four keys is set on an
+entry it does not apply to.
 
 ### `builtinHooks.unclassified`
 
@@ -1127,7 +1506,7 @@ adapter:
   maxReplicas: null
   metrics:
     enabled: null
-    port: 9090
+    port: 9464
   nodeSelector: {}
   podAnnotations: {}
   replicas: 2
@@ -1284,7 +1663,8 @@ default, or `shadow`, which only records the detection).
 **Default:** `"block"`
 
 When a match cannot be redacted safely: `block` (403) or `continue`, which
-forwards the match unredacted to the provider.
+forwards that match unredacted. AI Gateway still refuses (403) a redaction it
+cannot apply to its own body, such as one behind a duplicated key.
 
 ### `scanning.skipPaths`
 
@@ -1570,10 +1950,11 @@ Serve the adapter's scan metrics. Unset follows AI Gateway's telemetry settings;
 
 **Type:** `int`
 
-**Default:** `9090`
+**Default:** `9464`
 
 Port for the scanning adapter's Prometheus metrics listener when metrics serving
-is enabled.
+is enabled. The default matches AI Gateway's `telemetry.metrics.port`, so every
+component answers a scrape on one port.
 
 ### `scanning.resultCache.enabled`
 
@@ -2264,10 +2645,11 @@ settings; `false` turns them off; `true` always serves `port`.
 
 **Type:** `int`
 
-**Default:** `9090`
+**Default:** `9464`
 
 Port for the guardrails adapter's Prometheus metrics listener when metrics
-serving is enabled.
+serving is enabled. The default matches AI Gateway's `telemetry.metrics.port`,
+so every component answers a scrape on one port.
 
 ## Related information
 

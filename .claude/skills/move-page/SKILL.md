@@ -47,6 +47,8 @@ Docs are served with `routeBasePath: '/'`, so a page's URL is its file path rela
 
    Use `"permanent": true` for a real move or rename; reserve `"permanent": false` for URLs expected to change again soon. If the old URL already appears as a `destination` in existing redirects, update those entries to point directly at the new URL so readers don't hop through redirect chains. Place the new entry next to related redirects (same section or topic) rather than appending at the end.
 
+   A redirect source matches only the exact path, so `/old-name` doesn't match `/old-name/`. Leaf pages don't need the slash form, because their URLs never carry one. Section indexes (an `index.mdx` page or a `generated-index` category slug) use a trailing slash in their canonical URL, so when the old URL was a section index, append `{/}?` to the source to match both forms, for example `"source": "/toolhive/tutorials{/}?"`.
+
 5. **Check anchors.** Redirects preserve `#fragment` anchors, so any inbound link that targets a heading (`old-page#some-heading`) only works if that heading still exists on the destination page. If headings changed during the move, update the linking pages to the new anchors.
 
 6. **Format and lint the touched files**: `npx prettier --write <files>` and `npx eslint <files>` (`.mdx` needs both; see AGENTS.md's linter mapping). Call the binaries directly with file paths; the repo's `npm run prettier:fix` script formats the entire repo and can't be scoped. Note: a longer filename can push wrapped lines past the 80-character limit, causing Prettier to reflow prose and re-pad table rows around the edited links. That churn is expected; mention it in the PR so reviewers don't puzzle over seemingly unrelated line changes.

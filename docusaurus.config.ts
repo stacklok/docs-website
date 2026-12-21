@@ -63,8 +63,6 @@ const config: Config = {
         includeOrder: [
           '/toolhive/concepts/**',
           '/toolhive/guides-*',
-          '/toolhive/tutorials/**',
-          '/toolhive/integrations/**',
           '/toolhive/reference/**',
         ],
         optionalLinks: [
@@ -303,12 +301,6 @@ const config: Config = {
           type: 'docSidebar',
           sidebarId: 'connectorGatewaySidebar',
           label: 'Connector Gateway',
-          position: 'left',
-        },
-        {
-          type: 'docSidebar',
-          sidebarId: 'resourcesSidebar',
-          label: 'Resources',
           position: 'left',
         },
         /* {

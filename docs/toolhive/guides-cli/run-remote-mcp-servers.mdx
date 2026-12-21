@@ -1,5 +1,6 @@
 ---
-title: Run remote MCP servers
+title: Run remote MCP servers with the ToolHive CLI
+sidebar_label: Run remote MCP servers
 description:
   Connect to remotely hosted MCP servers with the ToolHive CLI, including OAuth,
   OIDC, and bearer token authentication.
@@ -103,6 +104,38 @@ authorization server using one of two mechanisms:
 Either path eliminates the need to pre-configure a client ID and secret for
 authorization servers that support them.
 
+To find the authorization server, ToolHive reads the `WWW-Authenticate` header
+of the server's `401 Unauthorized` response. When the header includes a
+`resource_metadata` URL, ToolHive fetches that Protected Resource Metadata
+(RFC 9728) document and uses the authorization server it lists. It falls back to
+the header's `realm` only when the header has no `resource_metadata` URL or the
+document can't be fetched.
+
+The metadata document must include a `resource` field that matches the remote
+server URL. If the field is missing or doesn't match, authentication fails with
+`resource metadata 'resource' does not match expected resource`. This commonly
+happens when you connect through a port-forward, ingress, or alternate host
+name. To fix it, set [`--remote-auth-resource`](#resource-indicator-rfc-8707) to
+the `resource` value the server publishes, or set `--remote-auth-issuer` to skip
+discovery:
+
+```bash
+thv run https://mcp.local.example:8443/mcp \
+  --name my-server \
+  --remote-auth-resource https://mcp.example.com/mcp
+```
+
+ToolHive requests scopes in this order of precedence:
+
+1. The scopes you set with `--remote-auth-scopes`
+2. The `scope` parameter in the server's `WWW-Authenticate` header
+3. The `scopes_supported` list in the server's Protected Resource Metadata
+
+When it resolves scopes this way, ToolHive also requests `offline_access` on
+sign-in if the authorization server advertises it, so it receives a refresh
+token. It doesn't add `offline_access` when you set `--remote-auth-scopes` or
+provide your own client credentials.
+
 ### Bearer token authentication
 
 Some remote MCP servers accept a static bearer token in the `Authorization`
@@ -165,6 +198,76 @@ thv run https://api.example.com/mcp \
 As with OIDC, use `--remote-auth-client-secret-file` to read the client secret
 from a file instead of passing it on the command line.
 
+You can also pin only one of the two endpoints. ToolHive uses the URL you set
+and discovers the other one from the authorization server's metadata.
+
+### Client secrets require an issuer or token URL
+
+ToolHive sends a static client secret only to a token endpoint that you chose.
+When you provide a secret with `--remote-auth-client-secret`,
+`--remote-auth-client-secret-file`, or (for `thv proxy`) the
+`TOOLHIVE_REMOTE_OAUTH_CLIENT_SECRET` environment variable, also set
+`--remote-auth-issuer` or `--remote-auth-token-url` for the authorization server
+your client is registered with. In a registry entry or the API, set
+`oauth_config.issuer` or `oauth_config.token_url`. Without one, authentication
+fails when the server asks for OAuth, with an error that starts with
+`a remote auth client secret is configured without an issuer or token URL`. The
+error appears in the proxy log (`thv logs <SERVER_NAME> --proxy`).
+
+For example, to use a GitHub OAuth app with the GitHub MCP server, pin GitHub's
+token endpoint:
+
+```bash
+thv run https://api.githubcopilot.com/mcp/ \
+  --name github \
+  --remote-auth-client-id <CLIENT_ID> \
+  --remote-auth-client-secret-file ./github-client-secret.txt \
+  --remote-auth-token-url https://github.com/login/oauth/access_token
+```
+
+Pinning the token URL keeps the scopes that the server advertises in its
+resource metadata. With `--remote-auth-issuer` instead, ToolHive requests only
+the scopes you set with `--remote-auth-scopes`.
+
+You can't add these flags to an existing server. Remove it with `thv rm` and run
+it again with the flag. API clients can update `oauth_config` through the
+workload edit endpoint instead.
+
+Public clients (a client ID without a secret, Dynamic Client Registration, or
+CIMD) don't need an issuer or token URL.
+
+### Remote servers on a private network
+
+During discovery, Dynamic Client Registration, and client secret renewal,
+ToolHive refuses to connect to private, loopback, and link-local addresses that
+the remote server names, unless the remote server itself is internal. ToolHive
+treats a remote server as internal when:
+
+- The remote URL's host is `localhost` or a private, loopback, or link-local IP
+  address, or
+- Every address the host name resolves to is private, and the server answered
+  ToolHive's first request from a private address.
+
+A host name with any public address, including a dual-stack host with a private
+`A` record and a global `AAAA` record, counts as public. For such a host,
+discovery against a private address fails with
+`the provided URL redirects to a private IP address, which is not allowed`.
+
+The token exchange and refresh reach a private token endpoint only when you name
+it with `--remote-auth-issuer` or `--remote-auth-token-url`. If an internal MCP
+server relies on an internal identity provider that ToolHive only discovers, set
+`--remote-auth-issuer` to that provider's issuer.
+
+For an internal server whose host name counts as public, use one of these
+workarounds:
+
+- Use the server's private IP address as the remote URL.
+- Set `--remote-auth-issuer`. If the issuer is on a private, non-loopback
+  address, also set a pre-registered `--remote-auth-client-id`, because Dynamic
+  Client Registration still follows the remote server's classification.
+- With `thv proxy --remote-auth`, pin both `--remote-auth-authorize-url` and
+  `--remote-auth-token-url` with a pre-registered `--remote-auth-client-id`.
+
 ### Automatic token refresh
 
 ToolHive automatically handles OAuth token refresh for remote MCP servers. When
@@ -172,6 +275,12 @@ you authenticate with a remote server, ToolHive stores both the access token and
 refresh token securely. The refresh token is used to automatically obtain new
 access tokens when they expire, ensuring uninterrupted service without requiring
 manual re-authentication.
+
+The authorization server issues a refresh token only when the sign-in requests
+it, which usually means the `offline_access` scope. If you set
+`--remote-auth-scopes` yourself, include `offline_access` (or your provider's
+equivalent) so the server doesn't become `unauthenticated` when its access token
+expires.
 
 ## Advanced remote server configuration
 
@@ -223,6 +332,10 @@ thv run https://api.example.com/mcp \
 The resource parameter must include a scheme and host, and cannot contain
 fragments. If you provide an invalid resource parameter, ToolHive will return an
 error.
+
+ToolHive also accepts this value when it validates the `resource` field of the
+server's Protected Resource Metadata, so set it when you reach the server
+through a different URL than the one it publishes.
 
 ### Custom authentication timeout
 
@@ -325,12 +438,32 @@ requests normally, turn off health checks for it by setting
 TOOLHIVE_REMOTE_HEALTHCHECKS=false thv run https://api.example.com/mcp --name my-server
 ```
 
+## Connect clients
+
+Clients you registered with ToolHive pick up a remote server automatically, the
+same as a local one. To register a client, or to connect one that ToolHive can't
+configure, see [Client configuration](./client-configuration.mdx).
+
+To confirm the connection, check that your client is registered:
+
+```bash
+thv client status
+```
+
+Then list the tools through the local proxy, using the name you gave the server:
+
+```bash
+thv mcp list tools --server <SERVER_NAME>
+```
+
+If the tools appear, ask your client to call one of them.
+
 ## Next steps
 
+- [Client configuration](./client-configuration.mdx) to register more AI clients
+  or connect clients that ToolHive can't configure automatically
 - [Configure MCP servers](./configure-mcp-servers.mdx) to customize names,
   ports, tool filtering, and other shared options
-- [Monitor and manage MCP servers](./manage-mcp-servers.mdx) to control your
-  running servers
 - [Secure your servers](./auth.mdx) with OIDC authentication and Cedar policies
 
 ## Related information
@@ -340,6 +473,7 @@ TOOLHIVE_REMOTE_HEALTHCHECKS=false thv run https://api.example.com/mcp --name my
 - [Enable telemetry and metrics](./telemetry-and-metrics.mdx)
 - [Secrets management](./secrets-management.mdx)
 - [Run remote MCP servers in Kubernetes](../guides-k8s/remote-mcp-proxy.mdx)
+- [Connect to an MCP server your team runs](../connect-to-a-remote-server.mdx)
 
 ## Troubleshooting
 
@@ -376,13 +510,11 @@ If you can't connect to a remote MCP server:
    curl -I https://api.example.com/mcp
    ```
 
-2. Check what the remote server is actually advertising through ToolHive. For
-   remote-backed servers, pass the proxy URL from `thv list` rather than the
-   server name (the `--server` flag currently resolves names only for local
-   servers; see [Test MCP servers](./test-mcp-servers.mdx)):
+2. Check what the remote server is actually advertising through ToolHive (see
+   [Test MCP servers](./test-mcp-servers.mdx) for other checks):
 
    ```bash
-   thv mcp list tools --server <PROXY_URL>
+   thv mcp list tools --server <SERVER_NAME>
    ```
 
 3. Review the server logs for connection or authentication errors:

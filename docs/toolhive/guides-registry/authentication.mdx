@@ -47,7 +47,8 @@ server supports two token formats:
 
 This enables enterprise authentication with providers like Keycloak, Auth0,
 Okta, Microsoft Entra ID, Kubernetes service accounts, or any OAuth-compliant
-service.
+service. For background on how ToolHive validates tokens, see
+[Token validation](../concepts/auth-framework.mdx#token-validation).
 
 ### Basic OAuth configuration
 
@@ -74,18 +75,56 @@ auth:
 
 ### Provider configuration fields
 
-| Field              | Type   | Required | Description                                                             |
-| ------------------ | ------ | -------- | ----------------------------------------------------------------------- |
-| `name`             | string | Yes      | Provider identifier for logging and monitoring                          |
-| `issuerUrl`        | string | Yes      | OAuth/OIDC issuer URL (e.g., `https://keycloak.example.com/realms/mcp`) |
-| `audience`         | string | Yes      | Expected audience claim in the access token                             |
-| `jwksUrl`          | string | No       | JWKS endpoint URL (skips OIDC discovery if specified)                   |
-| `introspectionUrl` | string | No       | Token introspection endpoint URL for opaque token validation            |
-| `clientId`         | string | No       | OAuth client ID (for authenticated introspection requests)              |
-| `clientSecretFile` | string | No       | Path to file containing client secret (for authenticated introspection) |
-| `caCertPath`       | string | No       | Path to CA certificate for TLS verification                             |
-| `authTokenFile`    | string | No       | Path to token file for authenticating JWKS/introspection requests       |
-| `allowPrivateIP`   | bool   | No       | Allow connections to private IP addresses (for in-cluster use)          |
+| Field              | Type   | Required | Description                                                                                                          |
+| ------------------ | ------ | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `name`             | string | Yes      | Provider identifier for logging and monitoring                                                                       |
+| `issuerUrl`        | string | Yes      | OAuth/OIDC issuer URL (e.g., `https://keycloak.example.com/realms/mcp`)                                              |
+| `audience`         | string | Yes      | Expected audience claim in the access token                                                                          |
+| `jwksUrl`          | string | No       | JWKS endpoint URL (skips OIDC discovery if specified)                                                                |
+| `introspectionUrl` | string | No       | Token introspection endpoint URL for opaque token validation                                                         |
+| `clientId`         | string | No       | OAuth client ID (for authenticated introspection requests)                                                           |
+| `clientSecretFile` | string | No       | Path to file containing client secret (for authenticated introspection)                                              |
+| `caCertPath`       | string | No       | Path to CA certificate for TLS verification                                                                          |
+| `authTokenFile`    | string | No       | Path to token file for authenticating JWKS/introspection requests                                                    |
+| `allowPrivateIP`   | bool   | No       | Allow connections to private IP addresses (for in-cluster use)                                                       |
+| `subjectClaim`     | string | No       | Token claim that holds the caller's stable ID for audit events (default `sub`). See [Subject claim](#subject-claim). |
+
+### Subject claim
+
+[Audit events](./audit-logging.mdx) identify the caller by `subjects.user_id`.
+This value should be a stable ID that your identity provider assigns, not a
+value that can change, such as an email address. By default, the server reads it
+from the token's `sub` claim. Some identity providers put the login email in
+`sub`; if your provider's access tokens carry the stable ID in another claim,
+name that claim in `subjectClaim`:
+
+```yaml title="config.yaml"
+auth:
+  mode: oauth
+  oauth:
+    resourceUrl: https://registry.example.com
+    providers:
+      - name: company-sso
+        issuerUrl: https://auth.example.com
+        audience: api://toolhive-registry
+        subjectClaim: uid
+```
+
+The server uses the subject claim only for audit events. Authorization and the
+access log use `sub`. An empty `subjectClaim`, or one with leading or trailing
+whitespace, fails configuration validation.
+
+A valid token whose subject claim is missing, empty, or not a string, such as a
+client credentials token or a Kubernetes service account token, is still
+accepted. Its audit events record the caller as a service account:
+`subjects.principal_kind` is `service_account`, `subjects.user_id` comes from
+the first of the token's `sub`, `azp`, `cid`, and `client_id` claims that's set,
+and `subjects.actor_fallback` names that claim. If every caller shows up this
+way, the provider's `subjectClaim` names a claim its tokens don't carry.
+
+A valid token with none of these claims is also accepted, but its audit events
+can't be written. The server logs a warning for each one and counts it on the
+`stacklok.audit.event.errors` counter with reason `no_actor`.
 
 ### Complete OAuth configuration example
 

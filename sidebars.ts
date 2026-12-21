@@ -128,7 +128,8 @@ const mcpSidebar: SidebarsConfig[string] = [
       {
         type: 'category',
         label: 'Advanced workflows',
-        description: 'Build, test, secure, and automate',
+        description:
+          'Secure, observe, build, test, and automate local MCP servers',
         collapsed: true,
         items: [
           'toolhive/guides-cli/auth',
@@ -138,16 +139,7 @@ const mcpSidebar: SidebarsConfig[string] = [
           'toolhive/guides-cli/test-mcp-servers',
           'toolhive/guides-cli/build-containers',
           'toolhive/guides-cli/advanced-cicd',
-          {
-            type: 'category',
-            label: 'API server',
-            description: 'How to set up and use the ToolHive API server',
-            link: {
-              type: 'doc',
-              id: 'toolhive/guides-cli/api-server',
-            },
-            items: ['toolhive/reference/api'],
-          },
+          'toolhive/guides-cli/api-server',
         ],
       },
       {
@@ -169,14 +161,32 @@ const mcpSidebar: SidebarsConfig[string] = [
       id: 'toolhive/guides-k8s/index',
     },
     items: [
-      'toolhive/guides-k8s/intro',
       'toolhive/guides-k8s/quickstart',
       'toolhive/guides-k8s/deploy-operator',
-      'toolhive/guides-k8s/run-mcp-k8s',
-      'toolhive/guides-k8s/remote-mcp-proxy',
-      'toolhive/guides-k8s/mcp-server-entry',
-      'toolhive/guides-k8s/connect-clients',
-      'toolhive/guides-k8s/customize-tools',
+      {
+        type: 'category',
+        label: 'Run MCP servers',
+        description: 'How to run, proxy, and declare MCP servers in Kubernetes',
+        collapsed: false,
+        items: [
+          'toolhive/guides-k8s/run-mcp-k8s',
+          'toolhive/guides-k8s/remote-mcp-proxy',
+          'toolhive/guides-k8s/mcp-server-entry',
+          'toolhive/guides-k8s/vault',
+          'toolhive/guides-k8s/customize-tools',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Expose MCP servers',
+        description:
+          'How to make MCP servers reachable from inside and outside the cluster',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-k8s/expose-mcp-servers',
+        },
+        items: ['toolhive/guides-k8s/ingress-ngrok'],
+      },
       {
         type: 'category',
         label: 'Authentication and authorization',
@@ -189,16 +199,39 @@ const mcpSidebar: SidebarsConfig[string] = [
           id: 'toolhive/guides-k8s/auth-k8s',
         },
         items: [
-          'toolhive/guides-k8s/embedded-auth-server-k8s',
           'toolhive/guides-k8s/authorization-k8s',
+          {
+            type: 'link',
+            label: 'Write Cedar policies',
+            href: '/toolhive/concepts/cedar-policies',
+            className: 'sidebar-crossref',
+          },
+          'toolhive/guides-k8s/okta',
+          'toolhive/guides-k8s/embedded-auth-server-k8s',
+          'toolhive/guides-k8s/embedded-auth-server-options',
           'toolhive/guides-k8s/token-exchange-k8s',
+          'toolhive/guides-k8s/aws-sts',
         ],
       },
-      'toolhive/guides-k8s/redis-session-storage',
-      'toolhive/guides-k8s/rate-limiting',
-      'toolhive/guides-k8s/telemetry-and-metrics',
-      'toolhive/guides-k8s/logging',
-      'toolhive/guides-k8s/migrate-to-v1beta1',
+      {
+        type: 'category',
+        label: 'Operate',
+        description:
+          'How to observe, scale, and upgrade ToolHive on Kubernetes',
+        items: [
+          'toolhive/guides-k8s/telemetry-and-metrics',
+          {
+            type: 'link',
+            label: 'Collect telemetry (tutorial)',
+            href: '/toolhive/concepts/opentelemetry',
+            className: 'sidebar-crossref',
+          },
+          'toolhive/guides-k8s/logging',
+          'toolhive/guides-k8s/redis-session-storage',
+          'toolhive/guides-k8s/rate-limiting',
+          'toolhive/guides-k8s/migrate-to-v1beta1',
+        ],
+      },
       {
         type: 'category',
         label: 'Helm values reference',
@@ -211,104 +244,8 @@ const mcpSidebar: SidebarsConfig[string] = [
     ],
   },
 
-  {
-    type: 'html',
-    value: 'Platform capabilities',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-
-  {
-    type: 'category',
-    label: 'Virtual MCP Server',
-    description:
-      'How to aggregate multiple MCP servers into a unified endpoint',
-    link: {
-      type: 'doc',
-      id: 'toolhive/guides-vmcp/index',
-    },
-    items: [
-      'toolhive/guides-vmcp/intro',
-      'toolhive/guides-vmcp/quickstart',
-      'toolhive/guides-vmcp/configuration',
-      'toolhive/guides-vmcp/backend-discovery',
-      {
-        type: 'category',
-        label: 'Authentication and authorization',
-        description:
-          'How to secure vMCP with client authentication, authorization, and backend auth',
-        collapsed: false,
-        collapsible: false,
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-vmcp/authentication',
-        },
-        items: [
-          'toolhive/guides-vmcp/embedded-auth-server-vmcp',
-          'toolhive/guides-vmcp/delegate-agent-identity',
-          'toolhive/guides-vmcp/accept-workload-assertions',
-        ],
-      },
-      'toolhive/guides-vmcp/tool-aggregation',
-      'toolhive/guides-vmcp/composite-tools',
-      'toolhive/guides-vmcp/optimizer',
-      'toolhive/guides-vmcp/code-mode',
-      'toolhive/guides-vmcp/failure-handling',
-      'toolhive/guides-vmcp/telemetry-and-metrics',
-      'toolhive/guides-vmcp/audit-logging',
-      'toolhive/guides-vmcp/scaling-and-performance',
-      'toolhive/guides-vmcp/local-cli',
-    ],
-  },
-
-  {
-    type: 'category',
-    label: 'Registry Server',
-    description:
-      'How to deploy and use the ToolHive Registry Server to discover and access MCP servers and skills',
-    link: {
-      type: 'doc',
-      id: 'toolhive/guides-registry/index',
-    },
-    items: [
-      'toolhive/guides-registry/intro',
-      'toolhive/guides-registry/quickstart',
-      {
-        type: 'category',
-        label: 'Deploy the Registry Server',
-        link: {
-          type: 'doc',
-          id: 'toolhive/guides-registry/deployment',
-        },
-        collapsible: false,
-        items: [
-          'toolhive/guides-registry/deploy-helm',
-          'toolhive/guides-registry/deploy-manual',
-          'toolhive/guides-registry/deploy-operator',
-        ],
-      },
-      'toolhive/guides-registry/database',
-      'toolhive/guides-registry/configuration',
-      'toolhive/guides-registry/publish-servers',
-      'toolhive/guides-registry/skills',
-      'toolhive/guides-registry/plugins',
-      'toolhive/guides-registry/authentication',
-      'toolhive/guides-registry/authorization',
-      'toolhive/guides-registry/audit-logging',
-      'toolhive/guides-registry/telemetry-metrics',
-      {
-        type: 'category',
-        label: 'Reference',
-        items: [
-          'toolhive/reference/helm/registry-server',
-          'toolhive/reference/registry-api',
-          'toolhive/reference/registry-schema-upstream',
-        ],
-      },
-    ],
-  },
-
-  'toolhive/guides-cloud-ui/index',
+  'toolhive/connect-to-a-remote-server',
+  'toolhive/custom-registry',
 
   {
     type: 'category',
@@ -326,6 +263,225 @@ const mcpSidebar: SidebarsConfig[string] = [
 
   {
     type: 'html',
+    value: 'Gateway and registry',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  {
+    type: 'category',
+    label: 'Virtual MCP Server',
+    description:
+      'How to aggregate multiple MCP servers into a unified endpoint',
+    link: {
+      type: 'doc',
+      id: 'toolhive/guides-vmcp/index',
+    },
+    items: [
+      'toolhive/guides-vmcp/local-cli',
+      'toolhive/guides-vmcp/quickstart',
+      'toolhive/guides-vmcp/configuration',
+      'toolhive/guides-vmcp/backend-discovery',
+      {
+        type: 'category',
+        label: 'Authentication and authorization',
+        description:
+          'How to secure vMCP with client authentication, authorization, and backend auth',
+        collapsed: false,
+        collapsible: false,
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-vmcp/authentication',
+        },
+        items: [
+          'toolhive/guides-vmcp/embedded-auth-server-vmcp',
+          {
+            type: 'category',
+            label: 'Identity providers',
+            description:
+              'How to connect Microsoft Entra ID or Okta to vMCP through the embedded authorization server',
+            link: {
+              type: 'doc',
+              id: 'toolhive/guides-vmcp/identity-providers',
+            },
+            items: [
+              'toolhive/guides-vmcp/entra-id',
+              'toolhive/guides-vmcp/okta',
+            ],
+          },
+          'toolhive/guides-vmcp/delegate-agent-identity',
+          'toolhive/guides-vmcp/accept-workload-assertions',
+          {
+            type: 'link',
+            label: 'Write Cedar policies',
+            href: '/toolhive/concepts/cedar-policies',
+            className: 'sidebar-crossref',
+          },
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Optimize and compose tools',
+        description:
+          'How to filter, rename, compose, and reduce the tools vMCP exposes',
+        items: [
+          'toolhive/guides-vmcp/tool-aggregation',
+          'toolhive/guides-vmcp/composite-tools',
+          'toolhive/guides-vmcp/optimizer',
+          'toolhive/guides-vmcp/optimizer-tutorial',
+          'toolhive/guides-vmcp/code-mode',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Operate',
+        description:
+          'How to observe, audit, and scale vMCP and handle backend failures',
+        items: [
+          'toolhive/guides-vmcp/failure-handling',
+          'toolhive/guides-vmcp/telemetry-and-metrics',
+          {
+            type: 'link',
+            label: 'Collect telemetry (tutorial)',
+            href: '/toolhive/concepts/opentelemetry',
+            className: 'sidebar-crossref',
+          },
+          'toolhive/guides-vmcp/audit-logging',
+          'toolhive/guides-vmcp/scaling-and-performance',
+        ],
+      },
+    ],
+  },
+
+  {
+    type: 'category',
+    label: 'Registry Server',
+    description:
+      'How to deploy and use the ToolHive Registry Server to discover and access MCP servers and skills',
+    link: {
+      type: 'doc',
+      id: 'toolhive/guides-registry/index',
+    },
+    items: [
+      'toolhive/guides-registry/quickstart',
+      {
+        type: 'category',
+        label: 'Deploy the Registry Server',
+        link: {
+          type: 'doc',
+          id: 'toolhive/guides-registry/deployment',
+        },
+        collapsible: false,
+        items: [
+          'toolhive/guides-registry/deploy-helm',
+          'toolhive/guides-registry/deploy-manual',
+          'toolhive/guides-registry/migrate-to-helm',
+        ],
+      },
+      'toolhive/guides-registry/database',
+      'toolhive/guides-registry/configuration',
+      {
+        type: 'category',
+        label: 'Publish entries',
+        description:
+          'How to publish MCP servers, skills, and plugins to the Registry Server',
+        items: [
+          'toolhive/guides-registry/publish-servers',
+          'toolhive/guides-registry/skills',
+          'toolhive/guides-registry/plugins',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Authentication and authorization',
+        description:
+          'How to control who can read and change Registry Server entries',
+        items: [
+          'toolhive/guides-registry/authentication',
+          'toolhive/guides-registry/authorization',
+          'toolhive/guides-registry/authorization-cedar',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Operate',
+        description: 'How to audit and monitor the Registry Server',
+        items: [
+          'toolhive/guides-registry/audit-logging',
+          'toolhive/guides-registry/telemetry-metrics',
+        ],
+      },
+      {
+        type: 'category',
+        label: 'Reference',
+        items: [
+          'toolhive/reference/helm/registry-server',
+          'toolhive/reference/registry-api',
+          'toolhive/reference/registry-schema-upstream',
+        ],
+      },
+    ],
+  },
+
+  {
+    type: 'html',
+    value: 'Concepts',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  {
+    type: 'category',
+    label: 'Understand ToolHive',
+    description: 'How ToolHive, MCP, and its components work',
+    link: {
+      type: 'generated-index',
+      slug: 'toolhive/concepts',
+      title: 'Understand ToolHive',
+      description:
+        'Explanations of how ToolHive and the Model Context Protocol (MCP) work, and how the ToolHive components fit together.',
+    },
+    items: [
+      'toolhive/concepts/architecture',
+      'toolhive/concepts/mcp-primer',
+      'toolhive/concepts/kubernetes-operator',
+      'toolhive/concepts/vmcp',
+      'toolhive/concepts/registries',
+      'toolhive/concepts/groups',
+      'toolhive/concepts/skills',
+      'toolhive/concepts/tool-optimization',
+    ],
+  },
+
+  {
+    type: 'category',
+    label: 'Security and identity',
+    description:
+      'How client authentication, authorization, and backend identity work across ToolHive',
+    link: {
+      type: 'doc',
+      id: 'toolhive/concepts/auth-framework',
+    },
+    items: [
+      'toolhive/concepts/cedar-policies',
+      'toolhive/concepts/backend-auth',
+      'toolhive/concepts/embedded-auth-server',
+    ],
+  },
+
+  {
+    type: 'category',
+    label: 'Observability',
+    description: 'How ToolHive telemetry, metrics, and audit logs work',
+    link: {
+      type: 'doc',
+      id: 'toolhive/concepts/observability',
+    },
+    items: ['toolhive/concepts/opentelemetry'],
+  },
+
+  {
+    type: 'html',
     value: 'Reference',
     className: 'sidebar-title',
     defaultStyle: false,
@@ -334,23 +490,48 @@ const mcpSidebar: SidebarsConfig[string] = [
   {
     type: 'category',
     label: 'Technical reference',
-    link: {
-      type: 'doc',
-      id: 'toolhive/reference/index',
-    },
     collapsible: false,
     collapsed: false,
     items: [
+      {
+        type: 'doc',
+        id: 'toolhive/reference/index',
+        label: 'All references',
+      },
       'toolhive/reference/client-compatibility',
       {
         type: 'doc',
         id: 'toolhive/reference/authz-policy-reference',
         label: 'Authorization policies',
       },
+      'toolhive/reference/telemetry',
+      'toolhive/reference/audit-events',
+      {
+        type: 'doc',
+        id: 'toolhive/reference/api',
+        label: 'ToolHive API',
+      },
     ],
   },
 
-  'toolhive/contributing',
+  {
+    type: 'html',
+    value: 'Help',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'toolhive/faq',
+  'toolhive/support',
+  {
+    type: 'category',
+    label: 'Contribute',
+    link: {
+      type: 'doc',
+      id: 'toolhive/contributing',
+    },
+    items: ['toolhive/registry-criteria'],
+  },
 ];
 
 const platformSidebar: SidebarsConfig[string] = [
@@ -491,12 +672,13 @@ const platformSidebar: SidebarsConfig[string] = [
 
   {
     type: 'html',
-    value: 'Operate platform clients',
+    value: 'Operate the platform',
     className: 'sidebar-title',
     defaultStyle: false,
   },
 
   'platform/enterprise-cli/index',
+  'platform/reference/metrics',
 
   {
     type: 'html',
@@ -536,6 +718,7 @@ const connectorGatewaySidebar: SidebarsConfig[string] = [
     className: 'sidebar-title',
     defaultStyle: false,
   },
+  'connector-gateway/microsoft-365-copilot',
   'connector-gateway/support-connector-access',
   {
     type: 'doc',
@@ -691,89 +874,6 @@ const aiGatewaySidebar: SidebarsConfig[string] = [
   },
 ];
 
-const resourcesSidebar: SidebarsConfig[string] = [
-  {
-    type: 'category',
-    label: 'Concepts',
-    description: 'Core concepts and architecture of ToolHive and MCP',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/concepts',
-      description:
-        'Learn about the key concepts behind ToolHive and the Model Context Protocol (MCP).',
-    },
-    items: [
-      'toolhive/concepts/mcp-primer',
-      'toolhive/concepts/groups',
-      'toolhive/concepts/tool-optimization',
-      'toolhive/concepts/registry-criteria',
-      'toolhive/concepts/observability',
-      'toolhive/concepts/auth-framework',
-      'toolhive/concepts/cedar-policies',
-      'toolhive/concepts/backend-auth',
-      'toolhive/concepts/embedded-auth-server',
-      'toolhive/concepts/vmcp',
-      'toolhive/concepts/skills',
-    ],
-  },
-
-  {
-    type: 'category',
-    label: 'Integrations',
-    description: 'Connect ToolHive with third-party tools and services',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/integrations',
-      description:
-        'Guides for integrating ToolHive with third-party tools and services like OpenTelemetry, HashiCorp Vault, and ngrok.',
-    },
-    items: [
-      'toolhive/integrations/opentelemetry',
-      'toolhive/integrations/vault',
-      'toolhive/integrations/aws-sts',
-      'toolhive/integrations/ingress-ngrok',
-      'toolhive/integrations/okta',
-      {
-        type: 'category',
-        label: 'Identity provider integration',
-        link: {
-          type: 'doc',
-          id: 'toolhive/integrations/vmcp-idp-overview',
-        },
-        items: [
-          'toolhive/integrations/vmcp-entra-id',
-          'toolhive/integrations/vmcp-okta',
-        ],
-      },
-    ],
-  },
-
-  {
-    type: 'category',
-    label: 'Tutorials',
-    description: 'End-to-end tutorials covering multiple ToolHive components',
-    link: {
-      type: 'generated-index',
-      slug: 'toolhive/tutorials',
-      description:
-        'End-to-end tutorials that span multiple ToolHive components.',
-    },
-    items: [
-      'toolhive/tutorials/custom-registry',
-      'toolhive/tutorials/mcp-optimizer',
-    ],
-  },
-
-  {
-    type: 'html',
-    value: 'Help',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-  'toolhive/faq',
-  'toolhive/support',
-];
-
 // Stable examples rendered by the real sidebar component for visual tests.
 // Product navigation changes should not require screenshot baseline updates.
 const themePreviewSidebar: SidebarsConfig[string] = [
@@ -814,7 +914,6 @@ const sidebars: SidebarsConfig = {
   mcpSidebar,
   aiGatewaySidebar,
   connectorGatewaySidebar,
-  resourcesSidebar,
 };
 
 export default sidebars;

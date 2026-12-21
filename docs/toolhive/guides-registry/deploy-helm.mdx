@@ -8,9 +8,8 @@ description:
 :::info
 
 Helm is the recommended way to deploy the Registry Server. For an alternative
-approach, see [Deploy manually](./deploy-manual.mdx). The
-[ToolHive Operator method](./deploy-operator.mdx) is deprecated; if you're
-currently using it, see
+approach, see [Deploy manually](./deploy-manual.mdx). If you run the Registry
+Server through the deprecated `MCPRegistry` CRD, see
 [Migrate from the operator to Helm](./migrate-to-helm.mdx).
 
 :::
@@ -79,6 +78,12 @@ because libpq matches them field by field when it looks up the password.
 See [Configure sources and registries](./configuration.mdx) for the full field
 reference, and [Set up authentication](./authentication.mdx) to replace
 `mode: anonymous` before exposing the server.
+
+The chart turns [audit logging](./audit-logging.mdx) on by default: unless you
+set `config.audit.enabled: false`, the rendered configuration carries
+`audit.enabled: true`, and any other `config.audit` settings you set are kept.
+In anonymous mode, the server writes only refusal events, so audit events record
+your callers once you configure OAuth authentication.
 
 ## Provide database credentials
 
@@ -252,6 +257,14 @@ working. Only `host`, `port`, and `sslMode` are inherited. The `user`,
 `database`, and credentials still go in the subchart's own `config.database`
 block.
 
+To go further and share a single database with other applications, set
+`config.database.schema` so the Registry Server keeps its tables in a schema of
+its own. See [Use a dedicated schema](./database.mdx#use-a-dedicated-schema).
+
+The chart hashes the configuration it renders into the pod template, so changing
+a `global.postgres` value restarts the Registry Server pods with the new
+settings.
+
 :::enterprise
 
 If you run the full Stacklok Enterprise platform, its canonical umbrella chart
@@ -261,6 +274,78 @@ the umbrella level rather than per subchart. See the
 for the credential Secrets and the other components that read `global.postgres`.
 
 :::
+
+## Derive configuration from parent chart values
+
+The `config` block holds static values. When an umbrella chart needs to compute
+part of the Registry Server configuration from its own values, set
+`configOverrides` to a template string. The chart renders it with Helm's `tpl`
+function in the subchart's context, parses the result as YAML, and deep-merges
+it over `config`. Inside the template, `.Values` is the subchart's values, which
+include the umbrella chart's `global` values:
+
+```yaml title="values.yaml (umbrella excerpt)"
+global:
+  otelCollector:
+    endpoint: 'otel-collector.monitoring.svc:4318'
+
+toolhive-registry-server:
+  configOverrides: |
+    telemetry:
+      enabled: true
+      endpoint: {{ .Values.global.otelCollector.endpoint | quote }}
+```
+
+The merge follows these rules:
+
+- Maps merge key by key, so the override changes only the keys it sets.
+- A list in the override replaces the whole list from `config`.
+- `configOverrides` is a single value, so setting it in your own values replaces
+  any template a parent chart sets.
+- A template error, a result that isn't a YAML map, or a value that isn't a
+  string fails `helm install` or `helm upgrade` with an error naming
+  `configOverrides`.
+
+The audit logging default applies after the merge, so an override can set
+`audit.enabled` either way. A change to `configOverrides`, or to a value the
+template reads, restarts the pods just like a change to `config`.
+
+### Derive pod environment and volumes
+
+The chart also renders `extraEnv`, `extraEnvFrom`, `extraVolumes`, and
+`extraVolumeMounts` with `tpl` in the subchart's context. An umbrella chart can
+use this to pass a Secret or ConfigMap name, a mount path, or an environment
+variable value from its `global` values to the Registry Server pod, instead of
+repeating the same name in each subchart's values. For example, to read the
+database password from a Secret whose name the umbrella chart sets once:
+
+```yaml title="values.yaml (umbrella excerpt)"
+global:
+  postgres:
+    existingSecret: 'platform-postgres-credentials'
+
+toolhive-registry-server:
+  extraEnv:
+    - name: THV_REGISTRY_DATABASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: '{{ .Values.global.postgres.existingSecret }}'
+          key: password
+```
+
+Here, `existingSecret` is a key the umbrella chart defines for its own use. The
+Registry Server chart reads it only through the template; it inherits only
+`host`, `port`, and `sslMode` from `global.postgres` on its own.
+
+Keep these points in mind when you write templated pod values:
+
+- Quote any value that contains a template so the values file stays valid YAML.
+- Values without `{{` render unchanged.
+- To write a literal `{{`, use `{{ "{{" }}` inside a single-quoted value. In a
+  double-quoted YAML value, that escape is a syntax error.
+- The chart renders the list as YAML text before `tpl` runs, so a derived value
+  that contains a quote character can break the surrounding quoting. Keep
+  derived values to names and paths.
 
 ## Next steps
 

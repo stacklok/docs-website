@@ -351,6 +351,29 @@ test('private sources retain provenance without inaccessible repository links', 
   await compile(page.replace(/^---\n[\s\S]*?\n---\n/, ''));
 });
 
+test('in-page anchors resolve to the upstream chart README at the tag', async () => {
+  const rows = [
+    {
+      Key: 'configOverrides',
+      Type: 'string',
+      Default: '`""`',
+      AutoDescription:
+        'See [Config overrides](#config-overrides). Keep `[a](#b)` as code.',
+    },
+  ];
+  const page = render(rows);
+  assert.match(
+    page,
+    /\[Config overrides\]\(https:\/\/github\.com\/stacklok\/toolhive\/blob\/v1\.0\.0\/deploy\/charts\/operator\/README\.md#config-overrides\)/
+  );
+  assert.match(page, /`\[a\]\(#b\)`/);
+  await compile(page.replace(/^---\n[\s\S]*?\n---\n/, ''));
+  assert.throws(
+    () => renderPage(chart, metadata, rows, 'stacklok/private', 'abc', false),
+    /configOverrides links to #config-overrides in a private README/
+  );
+});
+
 test('YAML examples retain unindented parents and leading comments', async () => {
   for (const parent of ['appConfig', 'enterpriseConfig']) {
     const rendered = renderDescription(

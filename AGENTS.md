@@ -83,41 +83,47 @@ The documentation should be accessible to a wide range of technical users, inclu
 
 ## Information architecture
 
-This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. The site is organized by **product area**, with each section self-contained so a reader can complete their journey without leaving it. Cross-cutting content lives in dedicated shared sections.
+This project follows the [Diataxis framework](https://diataxis.fr/) for documentation authoring - each page is a tutorial, how-to guide, reference, or explanation. ToolHive procedures are organized by **product surface** (UI, CLI, Kubernetes Operator, vMCP, Registry Server), because the steps genuinely differ per surface. Shared explanations have **one canonical home** under Concepts, and procedures link to them instead of re-explaining. The rationale and the alternatives considered are in `internal/information-architecture/README.md`.
 
 All documentation lives under `docs/toolhive/`. Folder paths below are relative to that root.
 
 ### Design principles
 
-1. **Route readers to value fast.** The home page helps a reader figure out where to go within 10 seconds.
-2. **Each section is self-contained.** A reader in the CLI section shouldn't need to leave it to complete their task. Quickstarts, guides, and relevant reference material live together.
-3. **Forward momentum on every page.** Every page ends with a "Next steps" section linking to the next logical page.
-4. **Consistent structure across sections.** Each product area follows the same pattern: Introduction, Quickstart, how-to guides.
-5. **Progressive disclosure.** Core workflows first, advanced topics grouped separately.
+1. **Route readers to value fast.** The landing page (`index.mdx`) and each section index are task routers: a reader picks a task and reaches the right procedure in one or two selections.
+2. **Procedures live with their surface.** A reader in the CLI section can complete CLI tasks there. Quickstarts, guides, and surface-specific reference live together.
+3. **One home per explanation.** Each concept (what vMCP is, how the operator works, the auth model, telemetry signals) is explained once, in `concepts/`. Procedures keep a sentence or two of orientation and link to the explanation.
+4. **One home per reference fact.** Metric names, audit event fields, policy attributes, and configuration fields live in `reference/` (or generated reference). Guides link to them rather than copying tables. The Registry Server is the exception: it's a separately deployed service with its own metric and audit dictionaries, which stay in its guides, and the shared references link to them.
+5. **Forward momentum on every page.** Every how-to guide and tutorial ends with a "Next steps" section linking to the next logical page.
+6. **Progressive disclosure.** Core workflows first, advanced topics grouped separately.
 
-### Top-level sections
+### Navigation (ToolHive sidebar)
 
-| Section | Folder | What belongs here |
-| --- | --- | --- |
-| ToolHive UI | `guides-ui/` | Desktop app guides, quickstart, and reference |
-| ToolHive CLI | `guides-cli/` | CLI guides, quickstart, command reference, API reference |
-| Kubernetes Operator | `guides-k8s/` | K8s deployment, operation, auth, telemetry, CRD reference |
-| Virtual MCP Server | `guides-vmcp/` | Gateway/aggregation guides, quickstart, optimizer |
-| Registry Server | `guides-registry/` | Registry Server deployment, config, auth, API reference |
-| Integrations | `integrations/` | Cross-cutting third-party integration guides (ngrok, Vault, OpenTelemetry, Okta, etc.) |
-| Concepts | `concepts/` | Cross-cutting explanations (MCP primer, groups, auth framework, observability, etc.) |
-| MCP server guides | `guides-mcp/` | Per-server usage guides (auto-generated index) |
-| Reference | `reference/` | Client compatibility, CLI commands, API specs, CRD specs, registry schemas |
-| Tutorials | `tutorials/` | End-to-end tutorials that span multiple components (kept small; most tutorials moved to product sections or Integrations) |
+| Sidebar group | What belongs here |
+| --- | --- |
+| Run ToolHive: ToolHive UI, ToolHive CLI, Kubernetes Operator, MCP server guides | Procedures for each runtime surface, including third-party integrations that only work on that surface (for example HashiCorp Vault, ngrok, Okta, and AWS STS sit under Kubernetes Operator), plus per-server usage guides (auto-generated index) |
+| Gateway and registry: Virtual MCP Server, Registry Server | Procedures for the gateway and the registry, including their identity provider pages and tutorials |
+| Concepts: Understand ToolHive, Security and identity, Observability | Canonical explanations, plus the few cross-surface guides (writing Cedar policies, the OpenTelemetry tutorial) |
+| Reference | Client compatibility, authorization policies, telemetry and audit event dictionaries; generated CLI, CRD, and Helm references nest in their sections |
+| Help | FAQ, support, contributing, and contribution criteria |
+
+**Folders match sidebar sections.** A page lives in the folder of the sidebar section it appears in, so its file path and URL tell readers and contributors where it belongs. If a page moves to another section, move the file too, with a redirect (use the `move-page` skill).
+
+| Folder | Contents |
+| --- | --- |
+| `guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/` | Everything in that section: quickstarts, how-to guides, tutorials, and third-party integration guides for that surface (for example `guides-k8s/vault.mdx`, `guides-vmcp/okta.mdx`) |
+| `guides-mcp/` | Per-MCP-server usage guides |
+| `concepts/` | The Concepts section: explanations, one per concept, plus the few cross-surface guides that sit with their concept (`cedar-policies.mdx`, `opentelemetry.mdx`) |
+| `reference/` | Hand-written reference pages and generated references |
+| Root of `docs/toolhive/` | The landing page, cross-surface pages that belong to no single section (`connect-to-a-remote-server.mdx`), and Help pages |
 
 ### Section skeleton
 
 Each product section follows this pattern:
 
 ```text
-[Product Area]           (category label)
-├── Introduction         (what it is, who it's for, where to start)
-├── Quickstart           (hands-on in <10 minutes)
+[Product Area]           (category label, linked to index.mdx)
+├── index.mdx            (task router: short positioning, a "choose your task" table, links to the concept)
+├── Quickstart           (hands-on in <10 minutes, ends with verification and cleanup)
 ├── [How-to guides]      (organized by journey phase)
 │   ├── Install / Deploy
 │   ├── Use
@@ -127,16 +133,18 @@ Each product section follows this pattern:
 └── [Reference]          (inline where relevant)
 ```
 
-Not every section needs every phase. The Introduction is an explicit first sidebar child, not a hidden category-link page.
+Not every section needs every phase. Once a section has more than a handful of how-to guides, group them into phase categories in the sidebar (for example Run MCP servers, Authentication and authorization, Operate) so the section reads as a journey. Features most readers of a surface won't need go in a collapsed Advanced category: for example, authentication and telemetry for the single-user CLI, where multi-user setups belong on Kubernetes. Sections don't have a separate Introduction page: the index routes to tasks, and the component's explanation lives in `concepts/` (see `guides-vmcp/index.mdx` and `concepts/vmcp.mdx` for the pattern).
 
 ### Where to place new content
 
-- **Product-specific content** goes in the relevant product section (`guides-ui/`, `guides-cli/`, `guides-k8s/`, `guides-vmcp/`, `guides-registry/`).
+- **Surface-specific procedures** go in the relevant product section folder and sidebar category.
 - **Quickstarts** live inside their product section, not in a separate top-level section.
-- **Third-party integration guides** (connecting ToolHive with external tools/services) go in `integrations/`.
-- **Cross-cutting concepts** (applicable to multiple product areas) go in `concepts/`.
+- **Third-party integration guides** go in the folder and sidebar section of the surface they apply to. Add them to the landing page's Integrations list.
+- **Explanations** go in `concepts/`. Before writing one, check whether an existing concept page already owns the topic, and extend it instead.
+- **Material shared by several procedures** (for example, embedded authorization server options shared by `MCPServer` and `VirtualMCPServer`) goes on one shared page or in a partial under `_partials/`, and each procedure links to it or imports it.
 - **Per-MCP-server usage guides** go in `guides-mcp/`.
-- **Reference material** (specs, schemas, compatibility matrices) goes in `reference/`, with cross-links from the relevant product section.
+- **Reference material** (specs, schemas, field and metric dictionaries) goes in `reference/`, with cross-links from the relevant procedures.
+- **Remote endpoints:** a procedure that publishes an endpoint ends with a "Connect clients" section that states the endpoint, the credentials it requires, the client support (`_partials/_remote-endpoint-clients.mdx`), and how to verify it.
 - Update `/sidebars.ts` to include any new page in the navigation.
 
 ### Page requirements
@@ -296,6 +304,7 @@ This website is built using Docusaurus, which has some specific requirements and
 - Place images in `static/img` using WebP, PNG, or SVG format.
 - Use the `ThemedImage` component to provide both light and dark mode screenshots for apps/UIs that support both. Typically used with the `useBaseUrl` hook to construct the image paths. Both require import statements.
 - Use the `Tabs` and `TabItem` components to create tabbed content sections. These are in the global scope and do not require imports.
+  - Use tabs for variants within one surface (for example, choosing a secrets backend) or parallel snippets per surface (for example, the UI, CLI, and Kubernetes snippets in MCP server guides). Each panel starts with a hidden "Tab: <label>" line, so agents reading the generated markdown or fetched HTML can tell panels apart. Move content to separate pages when a panel gets too long for a reader to scan comfortably.
 - Use the `EnterpriseBadge` component to label individual features or capabilities as enterprise-only. This is in the global scope and does not require imports. See "Enterprise content constructs" below.
 
 ### Enterprise content constructs

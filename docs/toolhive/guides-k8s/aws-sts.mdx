@@ -17,7 +17,7 @@ for temporary AWS credentials via
 Before starting this tutorial, ensure you have:
 
 - A Kubernetes cluster with the ToolHive Operator installed (see the
-  [Kubernetes quickstart guide](../guides-k8s/quickstart.mdx))
+  [Kubernetes quickstart guide](./quickstart.mdx))
 - `kubectl` configured to access your cluster
 - The
   [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
@@ -443,8 +443,7 @@ To make the proxy accessible to clients outside the cluster, create Gateway and
 HTTPRoute resources. This example uses Kubernetes
 [Gateway API](https://gateway-api.sigs.k8s.io/); if your cluster uses a
 traditional Ingress controller, see
-[Connect clients to MCP servers](../guides-k8s/connect-clients.mdx) for
-alternatives.
+[Expose MCP servers in Kubernetes](./expose-mcp-servers.mdx) for alternatives.
 
 ```yaml title="aws-mcp-gateway.yaml"
 apiVersion: gateway.networking.k8s.io/v1
@@ -494,8 +493,8 @@ kubectl apply -f aws-mcp-gateway.yaml
 ```
 
 For more on exposing MCP servers, see
-[Connect clients to MCP servers](../guides-k8s/connect-clients.mdx). For a
-worked example using ngrok for development, see
+[Expose MCP servers in Kubernetes](./expose-mcp-servers.mdx). For a worked
+example using ngrok for development, see
 [Configure secure ingress for MCP servers on Kubernetes](./ingress-ngrok.mdx).
 
 ## Step 6: Verify the integration
@@ -630,8 +629,77 @@ the same user - look for CloudTrail events with
 On the ToolHive side, the proxy logs role selection and STS exchange events
 (user identity, matched claim, selected role, success or failure). You can also
 enable Prometheus metrics and OpenTelemetry tracing on the MCPRemoteProxy - see
-[Telemetry and metrics](../guides-k8s/telemetry-and-metrics.mdx) and the
-[OpenTelemetry tutorial](./opentelemetry.mdx) for setup instructions.
+[Telemetry and metrics](./telemetry-and-metrics.mdx) and the
+[OpenTelemetry tutorial](../concepts/opentelemetry.mdx) for setup instructions.
+
+## Combine embedded auth with AWS STS
+
+If you want ToolHive to handle the full OAuth flow for incoming client
+authentication (instead of validating tokens from an external OIDC provider),
+you can combine the
+[embedded authorization server](../concepts/embedded-auth-server.mdx) with AWS
+STS on the same `MCPRemoteProxy`. Use `authServerRef` for the embedded auth
+server and `externalAuthConfigRef` for the AWS STS configuration.
+
+This pattern is useful when your MCP clients don't have their own OIDC tokens.
+The embedded auth server redirects users to an upstream identity provider (such
+as Okta), issues its own JWTs to clients, and stores the upstream tokens. On
+each request, the proxy swaps the client's JWT for the stored upstream access
+token, and ToolHive presents that upstream token to STS. The IAM OIDC identity
+provider from [Step 1](#step-1-register-your-identity-provider-with-aws-iam)
+must therefore trust the upstream identity provider, and the upstream access
+token must be a JWT whose `aud` claim matches the trust policy.
+
+First, create the Secrets and the `MCPExternalAuthConfig` for the embedded auth
+server following steps 1 and 2 in
+[Set up the embedded authorization server in Kubernetes](./embedded-auth-server-k8s.mdx).
+That guide's example uses Google as the upstream provider, but Google issues
+opaque access tokens that STS rejects. Configure an upstream that issues JWT
+access tokens instead, such as an Okta custom authorization server. Then deploy
+the `MCPRemoteProxy` with both references:
+
+```yaml title="aws-mcp-remote-proxy-combined.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPRemoteProxy
+metadata:
+  name: aws-mcp-proxy
+  namespace: toolhive-system
+spec:
+  remoteURL: https://aws-mcp.us-east-1.api.aws/mcp
+
+  # Embedded auth server for incoming client authentication
+  # highlight-start
+  authServerRef:
+    kind: MCPExternalAuthConfig
+    name: embedded-auth-server
+  # highlight-end
+
+  # AWS STS for outgoing backend authentication
+  # highlight-start
+  externalAuthConfigRef:
+    name: aws-mcp-sts-auth
+  # highlight-end
+
+  # Validate JWTs issued by the embedded authorization server
+  oidcConfigRef:
+    name: embedded-auth-oidc
+    audience: https://<YOUR_DOMAIN>/mcp
+    resourceUrl: https://<YOUR_DOMAIN>/mcp
+
+  proxyPort: 8080
+  transport: streamable-http
+```
+
+In this configuration:
+
+- `authServerRef` points to the `MCPExternalAuthConfig` with
+  `type: embeddedAuthServer`, which handles the OAuth flow for incoming clients.
+- `externalAuthConfigRef` points to the `MCPExternalAuthConfig` with
+  `type: awsSts`, which exchanges the upstream access token for AWS credentials
+  on outgoing requests.
+- `oidcConfigRef` validates JWTs issued by the embedded auth server. Create an
+  MCPOIDCConfig whose `issuer` matches the embedded auth server's
+  `MCPExternalAuthConfig`.
 
 ## Clean up
 
@@ -661,80 +729,10 @@ aws iam delete-open-id-connect-provider \
   arn:aws:iam::<YOUR_AWS_ACCOUNT_ID>:oidc-provider/<YOUR_OIDC_ISSUER>
 ```
 
-## Combine embedded auth with AWS STS
-
-If you want ToolHive to handle the full OAuth flow for incoming client
-authentication (instead of validating tokens from an external OIDC provider),
-you can combine the
-[embedded authorization server](../concepts/embedded-auth-server.mdx) with AWS
-STS on the same `MCPRemoteProxy`. Use `authServerRef` for the embedded auth
-server and `externalAuthConfigRef` for the AWS STS configuration.
-
-This pattern is useful when your MCP clients don't have their own OIDC tokens.
-The embedded auth server redirects users to an upstream identity provider (such
-as Okta or Google), issues its own JWTs, and ToolHive then exchanges those JWTs
-for temporary AWS credentials via STS.
-
-First, create an `MCPExternalAuthConfig` for the embedded auth server following
-the steps in
-[Set up the embedded authorization server in Kubernetes](../guides-k8s/embedded-auth-server-k8s.mdx)
-(steps 1 through 4). Then deploy the `MCPRemoteProxy` with both references:
-
-```yaml title="aws-mcp-remote-proxy-combined.yaml"
-apiVersion: toolhive.stacklok.dev/v1beta1
-kind: MCPRemoteProxy
-metadata:
-  name: aws-mcp-proxy
-  namespace: toolhive-system
-spec:
-  remoteURL: https://aws-mcp.us-east-1.api.aws/mcp
-
-  # Embedded auth server for incoming client authentication
-  # highlight-start
-  authServerRef:
-    kind: MCPExternalAuthConfig
-    name: embedded-auth-server
-  # highlight-end
-
-  # AWS STS for outgoing backend authentication
-  # highlight-start
-  externalAuthConfigRef:
-    name: aws-mcp-sts-auth
-  # highlight-end
-
-  # Validate JWTs issued by the embedded authorization server
-  oidcConfigRef:
-    name: embedded-auth-oidc
-    resourceUrl: https://<YOUR_DOMAIN>/mcp
-
-  proxyPort: 8080
-  transport: streamable-http
-```
-
-In this configuration:
-
-- `authServerRef` points to the `MCPExternalAuthConfig` with
-  `type: embeddedAuthServer`, which handles the OAuth flow for incoming clients.
-- `externalAuthConfigRef` points to the `MCPExternalAuthConfig` with
-  `type: awsSts`, which exchanges OIDC tokens for AWS credentials on outgoing
-  requests.
-- `oidcConfigRef` validates JWTs issued by the embedded auth server. Create an
-  MCPOIDCConfig whose `issuer` matches the embedded auth server's
-  `MCPExternalAuthConfig`.
-
-:::info[authServerRef vs. externalAuthConfigRef]
-
-The `authServerRef` field separates embedded auth from outgoing auth concerns.
-For more details, see
-[Configuring the embedded auth server with authServerRef](../concepts/embedded-auth-server.mdx#configuring-the-embedded-auth-server-with-authserverref).
-
-:::
-
 ## Next steps
 
 - Learn about the concepts behind
-  [backend authentication](../concepts/backend-auth.mdx) and
-  [token exchange](../guides-cli/token-exchange.mdx).
+  [backend authentication and token exchange](../concepts/backend-auth.mdx).
 - Explore the
   [authentication and authorization framework](../concepts/auth-framework.mdx)
   for securing client-to-MCP-server connections.

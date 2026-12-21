@@ -626,14 +626,14 @@ Check that the MCPServer pod is running:
 
 ```bash
 kubectl get pods -n toolhive-system \
-  -l app.kubernetes.io/name=weather-server-embedded
+  -l app.kubernetes.io/instance=weather-server-embedded
 ```
 
 Check the proxy logs for Redis connection messages:
 
 ```bash
 kubectl logs -n toolhive-system \
-  -l app.kubernetes.io/name=weather-server-embedded \
+  -l app.kubernetes.io/instance=weather-server-embedded \
   | grep -i redis
 ```
 
@@ -647,11 +647,11 @@ without requiring re-authentication:
 ```bash
 # Restart the proxy pod
 kubectl rollout restart deployment \
-  -n toolhive-system weather-server-embedded-proxy
+  -n toolhive-system weather-server-embedded
 
 # Wait for the new pod to be ready
 kubectl rollout status deployment \
-  -n toolhive-system weather-server-embedded-proxy
+  -n toolhive-system weather-server-embedded
 ```
 
 If your MCP client can continue making requests without re-authenticating, Redis
@@ -696,7 +696,7 @@ session storage is working correctly.
 - Check proxy logs for TLS-specific errors:
   ```bash
   kubectl logs -n toolhive-system \
-    -l app.kubernetes.io/name=weather-server-embedded \
+    -l app.kubernetes.io/instance=weather-server-embedded \
     | grep -i "tls\|x509\|certificate"
   ```
 - If using self-signed certificates for testing, you can set
@@ -909,6 +909,33 @@ spec:
     type: anonymous
 ```
 
+### How session keys are scoped
+
+The operator scopes every workload's session keys to that workload, so a session
+opened on one workload can't be used on another, even when they share a Redis
+instance and `keyPrefix`. Replicas of the same workload share the prefix, so any
+replica can serve a session. The operator builds the key prefix from
+`spec.sessionStorage.keyPrefix` (or a default) followed by the workload's kind,
+namespace, and name:
+
+| Workload         | Key prefix                                                               |
+| ---------------- | ------------------------------------------------------------------------ |
+| MCPServer        | `<keyPrefix or thv:proxy:session:>{mcpserver:<NAMESPACE>:<NAME>}:`       |
+| MCPRemoteProxy   | `<keyPrefix or thv:proxy:session:>{mcpremoteproxy:<NAMESPACE>:<NAME>}:`  |
+| VirtualMCPServer | `<keyPrefix or thv:vmcp:session:>{virtualmcpserver:<NAMESPACE>:<NAME>}:` |
+
+For example, the `my-server` MCPServer above stores its sessions under
+`mcp-sessions{mcpserver:toolhive-system:my-server}:`. The braces form a Redis
+Cluster hash tag, so all of one workload's keys land on the same cluster slot.
+The same scoping applies when a workload uses the operator-wide default Redis.
+
+Because of this format, a custom `keyPrefix` can't contain `{` or `}`, and the
+workload's namespace and name can't contain `:`, `{`, or `}`. The scope is the
+kind, namespace, and name rather than the resource's UID, so a resource that's
+deleted and recreated under the same name can resume sessions that haven't
+expired yet. If two clusters share one Redis database, give each cluster its own
+`keyPrefix` or database so that same-named workloads don't share sessions.
+
 ### Enable TLS for session storage
 
 Without TLS, the Redis password and session data travel in plaintext between the
@@ -993,7 +1020,7 @@ configuration is invalid. Check the proxy runner pod logs:
 
 ```bash
 kubectl logs -n toolhive-system \
-  -l app.kubernetes.io/name=my-server \
+  -l app.kubernetes.io/instance=my-server \
   | grep -i "redis\|session"
 ```
 
@@ -1013,16 +1040,24 @@ force traffic to the new replica.
 
 :::
 
+The operator keeps the Deployment at the `VirtualMCPServer`'s `spec.replicas`
+value, so change the replica count on the `VirtualMCPServer` resource:
+
 ```bash
-# Start with 1 replica
-kubectl scale deployment vmcp-my-vmcp -n toolhive-system --replicas=1
+# Start with 1 replica and wait for the rollout to finish
+kubectl patch virtualmcpserver my-vmcp -n toolhive-system \
+  --type merge -p '{"spec":{"replicas":1}}'
+kubectl rollout status deployment my-vmcp -n toolhive-system
 
 # Connect your MCP client and establish a session, then scale up:
-kubectl scale deployment vmcp-my-vmcp -n toolhive-system --replicas=2
+kubectl patch virtualmcpserver my-vmcp -n toolhive-system \
+  --type merge -p '{"spec":{"replicas":2}}'
+kubectl rollout status deployment my-vmcp -n toolhive-system
 
 # Delete the original pod to force routing to the new replica
 kubectl delete pod -n toolhive-system \
-  -l app.kubernetes.io/name=my-vmcp --field-selector='status.podIP=<ORIGINAL_POD_IP>'
+  -l app.kubernetes.io/name=virtualmcpserver,app.kubernetes.io/instance=my-vmcp \
+  --field-selector='status.podIP=<ORIGINAL_POD_IP>'
 
 # Reconnect your MCP client. It should resume the session without reinitializing.
 ```
@@ -1066,12 +1101,14 @@ restrict it to the scaling key patterns. Add this line to the `users.acl` entry
 in the `redis-acl` Secret alongside the existing `toolhive-auth` entry:
 
 ```
-user default on >YOUR_SCALING_PASSWORD ~mcp-sessions:* ~vmcp-sessions:* &* +@all -@dangerous
+user default on >YOUR_SCALING_PASSWORD ~mcp-sessions* ~vmcp-sessions* &* +@all -@dangerous
 ```
 
 Replace `YOUR_SCALING_PASSWORD` with the password you put in the
 `redis-password` Secret, and adjust the key patterns to match your `keyPrefix`
-values.
+values. Each pattern must match the `keyPrefix` followed directly by the
+[workload segment](#how-session-keys-are-scoped), such as
+`mcp-sessions{mcpserver:toolhive-system:my-server}:`.
 
 :::warning
 

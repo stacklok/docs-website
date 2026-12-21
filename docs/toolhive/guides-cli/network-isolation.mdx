@@ -1,5 +1,6 @@
 ---
-title: Network isolation
+title: Network isolation with the ToolHive CLI
+sidebar_label: Network isolation
 description: How to configure network isolation for MCP servers in ToolHive
 ---
 
@@ -21,8 +22,9 @@ come from the first match in this order:
 - The MCP server's default profile from the ToolHive registry (when running a
   registry server by name)
 - The built-in `network` profile (when neither of the above applies), which
-  permits all outbound HTTP/HTTPS but still blocks host-directed access through
-  the container's isolated network
+  permits outbound HTTP/HTTPS to any host except
+  [private destinations](#private-destinations-under-allow-any-host-profiles)
+  such as loopback, cloud metadata addresses, and other containers
 
 Passing `--isolate-network` explicitly is equivalent to the default and is still
 accepted:
@@ -234,6 +236,44 @@ thv run <SERVER>
 Any other value causes ToolHive to exit at startup with an error. Both backends
 enforce the same permission profile semantics, so you don't need to change your
 permission profile to switch backends.
+
+## Private destinations under allow-any-host profiles
+
+A permission profile _allows any host_ when it sets `insecure_allow_all` to
+`true` (as the built-in `network` profile does) or lists ports in `allow_port`
+without any `allow_host` entries. Under such a profile, the egress proxy still
+refuses requests to these destinations:
+
+- Loopback (`127.0.0.0/8`, `::1`) and "this network" (`0.0.0.0/8`) addresses
+- Link-local addresses (`169.254.0.0/16`, `fe80::/10`), which include the
+  instance metadata service at `169.254.169.254`
+- Other cloud metadata addresses, such as `100.100.100.200` (Alibaba Cloud),
+  `168.63.129.16` (Azure), `192.0.0.192` (Oracle Cloud), and `fd00:ec2::254`
+  (AWS over IPv6)
+- The subnets of the container runtime's bridge networks, where other containers
+  run
+
+The same list applies to requests that match a subdomain entry in `allow_host`,
+such as `.example.com`, because anyone who controls a subdomain can point it at
+any address. Exact host names and IP addresses in `allow_host` aren't affected:
+listing a host is the decision to allow it. With the Envoy backend, a profile
+that has any subdomain entry applies the list to its exact host names too, so
+only exact IP addresses in `allow_host` stay exempt.
+
+LAN, VPN, carrier-grade NAT, and IPv6 unique local addresses stay reachable.
+When the proxy refuses a request, Squid returns `403 Forbidden` with the error
+`ERR_TOOLHIVE_PRIVATE_ADDRESS`, and Envoy reports a DNS resolution failure.
+
+To reach a refused destination:
+
+- For other containers and the host, pass
+  [`--allow-docker-gateway`](#outbound-access-mcp-server-to-other-workloads).
+  This lifts the block on bridge subnets in addition to granting gateway access.
+- For other internal services, list their exact host name or IP address in
+  `allow_host` instead of relying on an allow-any-host profile.
+
+Loopback, link-local, and cloud metadata addresses stay blocked under an
+allow-any-host profile regardless of the flags you pass.
 
 ## Interaction with `--network host` and `--network none`
 
@@ -457,42 +497,51 @@ thv run --permission-profile ./internal-access-profile.json <SERVER>
 
 ### Inbound access: Other containers to MCP server
 
-By default, the ingress proxy only allows traffic from the container's own
-hostname, `localhost`, and `127.0.0.1`. If you need to allow other containers or
-workloads to communicate with your MCP server, configure the
-`network.inbound.allow_host` setting in your permission profile.
+The ingress proxy of a network-isolated MCP server admits only that server's own
+ToolHive proxy, which authenticates with a token unique to each deployment.
+Every other request to the ingress, whether from a local process, another
+container, or another workload's egress proxy, gets `403 Forbidden`. With the
+Squid backend, the response body is
+`Internal Error: Missing Template ERR_ACCESS_DENIED`; with Envoy, it's
+`RBAC: access denied`.
 
-This is useful when:
+To let other containers or clients call an MCP server, point them at its proxy
+URL, which `thv list` shows. The proxy applies the server's authentication,
+authorization, tool filtering, and audit logging to every request.
 
-- Other containers need to call your MCP server's API
-- You're running multiple services that need to communicate with each other
-- You need to allow traffic from specific internal hostnames or domains
+The `network.inbound.allow_host` setting in a permission profile has no effect.
+Profiles that include it still load.
 
-Create a permission profile that allows specific inbound hostnames:
+Each workload's egress proxy also admits only that workload, so other containers
+on the `toolhive-external` network can't send traffic through it.
 
-```json title="inbound-access-profile.json"
-{
-  "network": {
-    "inbound": {
-      "allow_host": ["host.docker.internal", "localhost"]
-    }
-  }
-}
-```
+An MCP server that runs without network isolation has no ingress proxy. Its
+container port stays reachable from other containers on the `toolhive-external`
+network.
 
-Run the MCP server with this profile:
+:::info[Changed in v0.78.0]
 
-```bash
-thv run --permission-profile ./inbound-access-profile.json <SERVER>
-```
-
-:::info
-
-If no `network.inbound` configuration is specified, the ingress proxy uses the
-default behavior of allowing traffic only from the container's own hostname,
-`localhost`, and `127.0.0.1`.
+MCP servers that were already running when you upgraded keep their previous
+proxies. For each network-isolated server, run `thv stop <SERVER_NAME>` and then
+`thv start <SERVER_NAME>` to apply the new ingress and egress rules.
+`thv restart` has no effect on a server that is still running.
 
 :::
+
+### Networks ToolHive manages
+
+A workload fails to deploy, with or without network isolation, when its network
+mode (`--network`, or `network.mode` in a permission profile) joins a container
+or network that ToolHive manages:
+
+- `container:<NAME>`, where `<NAME>` is a ToolHive container such as another
+  workload's MCP server container or proxy sidecar
+- `toolhive-external`, a network ToolHive created, or any network whose name
+  starts with `toolhive-`
+
+The error starts with `network mode "<MODE>" is not allowed`. A saved run
+configuration with such a mode fails the same way on its next `thv start`. Use
+`bridge` (the default), or a network or container that ToolHive doesn't manage.
 
 ## Next steps
 

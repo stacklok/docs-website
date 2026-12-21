@@ -1,5 +1,6 @@
 ---
 title: Collect telemetry for MCP workloads
+sidebar_label: Collect telemetry (tutorial)
 description:
   Collect metrics and traces for MCP workloads using OpenTelemetry, Jaeger, and
   Prometheus with the CLI or Kubernetes operator.
@@ -117,6 +118,8 @@ The architecture for each deployment method:
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
 
+This architecture uses the ToolHive CLI with the observability stack in Docker.
+
 ```mermaid
 graph TB
     A[AI client]
@@ -148,6 +151,9 @@ Your setup will include:
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
+
+This architecture uses the ToolHive Kubernetes Operator with the observability
+stack in a kind cluster.
 
 ```mermaid
 graph TB
@@ -188,6 +194,8 @@ First, set up the observability infrastructure for your chosen environment.
 
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
+
+These steps use the ToolHive CLI and Docker Compose.
 
 ### Create Docker Compose configuration
 
@@ -358,6 +366,8 @@ Access the interfaces:
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
 
+These steps use the ToolHive Kubernetes Operator and Helm on a kind cluster.
+
 ### Prerequisite
 
 If you've completed the [Kubernetes quickstart](../guides-k8s/quickstart.mdx),
@@ -448,6 +458,8 @@ stack.
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
 
+These steps use the ToolHive CLI.
+
 ### Set global telemetry configuration
 
 Configure ToolHive CLI with default telemetry settings to send data to the
@@ -486,19 +498,39 @@ Verify the server started and is exporting telemetry:
 # Check server status
 thv list
 
-# Check Prometheus metrics are available on the MCP server
-PORT=$(thv list | grep fetch | awk '{print $5}')
-curl http://localhost:$PORT/metrics
+# Check Prometheus metrics are available on the diagnostics port
+curl http://127.0.0.1:9464/metrics
 ```
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
 
+These steps use the ToolHive Kubernetes Operator.
+
 ### Create an MCP server with telemetry
 
-Create an MCPServer resource with comprehensive telemetry configuration:
+Create an MCPTelemetryConfig resource that points at the collector, and an
+MCPServer resource that references it with `telemetryConfigRef`:
 
-```yaml {18-30} title="fetch-with-telemetry.yml"
+```yaml {1-17,36-38} title="fetch-with-telemetry.yml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPTelemetryConfig
+metadata:
+  name: otel-tutorial
+  namespace: toolhive-system
+spec:
+  openTelemetry:
+    enabled: true
+    endpoint: otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4318
+    insecure: true # Using HTTP collector endpoint
+    metrics:
+      enabled: true
+    tracing:
+      enabled: true
+      samplingRate: '1.0'
+  prometheus:
+    enabled: true
+---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
@@ -516,22 +548,12 @@ spec:
     requests:
       cpu: '50m'
       memory: '64Mi'
-  telemetry:
-    openTelemetry:
-      enabled: true
-      endpoint: otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4318
-      serviceName: mcp-fetch-server
-      insecure: true # Using HTTP collector endpoint
-      metrics:
-        enabled: true
-      tracing:
-        enabled: true
-        samplingRate: '1.0'
-    prometheus:
-      enabled: true
+  telemetryConfigRef:
+    name: otel-tutorial
+    serviceName: mcp-fetch-server
 ```
 
-Deploy the MCP server:
+Deploy the resources:
 
 ```bash
 kubectl apply -f fetch-with-telemetry.yml
@@ -547,6 +569,15 @@ kubectl get mcpserver -n toolhive-system
 kubectl get pods -n toolhive-system -l app.kubernetes.io/instance=fetch-telemetry
 ```
 
+:::tip[Virtual MCP Server]
+
+A VirtualMCPServer can reference the same MCPTelemetryConfig with
+`telemetryConfigRef`. See
+[vMCP telemetry](../guides-vmcp/telemetry-and-metrics.mdx) for the vMCP-specific
+spans and metrics.
+
+:::
+
 </TabItem>
 </Tabs>
 
@@ -557,6 +588,8 @@ Create some MCP interactions to generate traces and metrics for analysis.
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
 
+These steps use the ToolHive CLI.
+
 ### Connect your AI client
 
 Your MCP server is already configured to work with your AI client from the CLI
@@ -565,6 +598,8 @@ data.
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
+
+These steps use the ToolHive Kubernetes Operator.
 
 ### Port-forward to access the MCP server
 
@@ -613,6 +648,8 @@ server performance.
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
 
+These steps use the ToolHive CLI and the Docker observability stack.
+
 ### Access Jaeger for traces
 
 Open Jaeger in your browser at `http://localhost:16686`.
@@ -627,16 +664,19 @@ Look for traces with protocol and MCP-specific attributes like:
 
 ```json
 {
-  "serviceName": "mcp-fetch-server",
-  "http.duration_ms": "307.8",
-  "http.status_code": 200,
-  "mcp.method": "tools/call",
-  "mcp.tool.name": "fetch",
-  "mcp.tool.arguments": "url=https://toolhive.dev",
-  "mcp.transport": "streamable-http",
-  "service.version": "v0.3.6"
+  "service.name": "mcp-fetch-server",
+  "http.response.status_code": 200,
+  "mcp.method.name": "tools/call",
+  "gen_ai.tool.name": "fetch",
+  "gen_ai.operation.name": "execute_tool",
+  "gen_ai.tool.call.arguments": "url=https://toolhive.dev",
+  "network.transport": "tcp"
 }
 ```
+
+By default, spans also carry legacy attribute names such as `mcp.tool.name`. See
+the [Telemetry reference](../reference/telemetry.mdx#span-attributes) for every
+attribute.
 
 ### Access Grafana for visualization
 
@@ -655,12 +695,14 @@ Make some requests to your MCP server again and watch the dashboard update in
 real-time.
 
 You can also explore other metrics in Grafana by creating custom panels and
-queries. See the
-[Observability guide](../concepts/observability.mdx#grafana-dashboard-queries)
-for examples.
+queries. See [Query and alert on metrics](#query-and-alert-on-metrics) for
+examples.
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
+
+These steps use the ToolHive Kubernetes Operator and the in-cluster
+observability stack.
 
 ### Port-forward to Jaeger
 
@@ -683,21 +725,24 @@ attributes like:
 
 ```json
 {
-  "serviceName": "mcp-fetch-server",
-  "http.duration_ms": "307.8",
-  "http.status_code": 200,
-  "mcp.method": "tools/call",
-  "mcp.tool.name": "fetch",
-  "mcp.tool.arguments": "url=https://toolhive.dev",
-  "mcp.transport": "streamable-http",
+  "service.name": "mcp-fetch-server",
+  "http.response.status_code": 200,
+  "mcp.method.name": "tools/call",
+  "gen_ai.tool.name": "fetch",
+  "gen_ai.operation.name": "execute_tool",
+  "gen_ai.tool.call.arguments": "url=https://toolhive.dev",
+  "network.transport": "tcp",
   "k8s.deployment.name": "fetch-telemetry",
   "k8s.namespace.name": "toolhive-system",
   "k8s.node.name": "toolhive-control-plane",
   "k8s.pod.name": "fetch-telemetry-7d7d55687c-glvpz",
-  "service.namespace": "toolhive-system",
-  "service.version": "v0.3.6"
+  "service.namespace": "toolhive-system"
 }
 ```
+
+By default, spans also carry legacy attribute names such as `mcp.tool.name`. See
+the [Telemetry reference](../reference/telemetry.mdx#span-attributes) for every
+attribute.
 
 ### Port-forward to Grafana
 
@@ -722,12 +767,67 @@ Make some requests to your MCP server again and watch the dashboard update in
 real-time.
 
 You can also explore other metrics in Grafana by creating custom panels and
-queries. See the
-[Observability guide](../concepts/observability.mdx#grafana-dashboard-queries)
-for examples.
+queries. See [Query and alert on metrics](#query-and-alert-on-metrics) for
+examples.
 
 </TabItem>
 </Tabs>
+
+### Query and alert on metrics
+
+Use these PromQL queries as starting points for Grafana panels. The
+[Telemetry reference](../reference/telemetry.mdx#proxy-metrics) lists every
+metric and label.
+
+```promql
+# Request rate by server
+sum(rate(toolhive_mcp_requests_total[5m])) by (server)
+
+# Error rate percentage
+sum(rate(toolhive_mcp_requests_total{status="error"}[5m])) by (server) /
+sum(rate(toolhive_mcp_requests_total[5m])) by (server) * 100
+
+# 95th percentile response time
+histogram_quantile(0.95, sum(rate(toolhive_mcp_request_duration_seconds_bucket[5m])) by (le, server))
+
+# Tool usage distribution
+sum(rate(toolhive_mcp_tool_calls_total[5m])) by (tool, server)
+
+# Active connections
+toolhive_mcp_active_connections
+```
+
+To alert on the same signals, add rules like these to Prometheus, as a rule file
+listed under `rule_files` in `prometheus.yml` or, with kube-prometheus-stack, in
+a `PrometheusRule` resource:
+
+```yaml title="toolhive-alerts.yml"
+groups:
+  - name: toolhive-mcp
+    rules:
+      - alert: HighErrorRate
+        expr:
+          sum(rate(toolhive_mcp_requests_total{status="error"}[5m])) by (server)
+          > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'High error rate on MCP server {{ $labels.server }}'
+          description: 'Error rate is {{ $value }} errors per second'
+
+      - alert: HighResponseTime
+        expr:
+          histogram_quantile(0.95,
+          sum(rate(toolhive_mcp_request_duration_seconds_bucket[5m])) by (le,
+          server)) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'High response time on MCP server {{ $labels.server }}'
+          description: '95th percentile response time is {{ $value }}s'
+```
 
 ## Step 5: Cleanup
 
@@ -735,6 +835,8 @@ When you're finished exploring, clean up your resources.
 
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
+
+These steps clean up the ToolHive CLI and Docker Compose setup.
 
 ### Stop MCP servers
 
@@ -766,11 +868,13 @@ rm -rf grafana/
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
 
+These steps clean up the ToolHive Kubernetes Operator setup.
+
 ### Remove MCP servers
 
 ```bash
-# Delete the MCP server
-kubectl delete mcpserver fetch-telemetry -n toolhive-system
+# Delete the MCP server and its telemetry configuration
+kubectl delete -f fetch-with-telemetry.yml
 ```
 
 ### Remove observability stack
@@ -796,64 +900,35 @@ kind delete cluster --name toolhive
 </TabItem>
 </Tabs>
 
-## What's next?
-
-Congratulations! You've successfully set up comprehensive observability for
-ToolHive MCP workloads using Jaeger and Prometheus.
-
-To learn more about ToolHive's telemetry capabilities and best practices, see
-the [Observability concepts guide](../concepts/observability.mdx).
-
-Here are some next steps to explore:
-
-- **Custom dashboards**: Create Grafana dashboards that query both Jaeger and
-  Prometheus
-- **Alerting**: Set up Prometheus AlertManager for performance and error alerts
-- **Performance optimization**: Use telemetry data to optimize MCP server
-  performance
-- **Distributed tracing**: Understand request flows across multiple MCP servers
+## Next steps
 
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
 
-### CLI-specific next steps
-
-- **Review the CLI telemetry guide**: Explore
-  [detailed configuration options](../guides-cli/telemetry-and-metrics.mdx)
-- **Scale to multiple servers**: Run multiple MCP servers with different
-  configurations
-- **Production CLI setup**: Learn about
-  [secrets management](../guides-cli/secrets-management.mdx) and
-  [custom permissions](../guides-cli/custom-permissions.mdx)
-- **Alternative backends**: Try other observability platforms mentioned in the
-  [CLI telemetry guide](../guides-cli/telemetry-and-metrics.mdx)
+- [Configure telemetry with the CLI](../guides-cli/telemetry-and-metrics.mdx) to
+  send data to a vendor backend such as Honeycomb, Datadog, or Grafana Cloud
+- [Learn how ToolHive telemetry works](./observability.mdx), including sampling
+  trade-offs for production
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
 
-### Kubernetes-specific next steps
-
-- **Review the Kubernetes telemetry guide**: Explore
-  [detailed configuration options](../guides-k8s/telemetry-and-metrics.mdx)
-- **Production deployment**: Set up production-grade
-  [Jaeger](https://www.jaegertracing.io/docs/deployment/) and
-  [Prometheus](https://prometheus.io/docs/prometheus/latest/installation/) with
-  persistent storage, or configure an OpenTelemetry Collector to work with your
-  existing observability tools
-- **Advanced MCP configurations**: Explore
-  [Kubernetes MCP deployment patterns](../guides-k8s/run-mcp-k8s.mdx)
-- **Secrets integration**: Learn about
-  [HashiCorp Vault integration](./vault.mdx)
-- **Service mesh observability**: Integrate with Istio or Linkerd for enhanced
-  tracing
+- [Configure telemetry in Kubernetes](../guides-k8s/telemetry-and-metrics.mdx)
+  to secure the metrics port and send data to a vendor backend
+- [Set up audit logging](../guides-k8s/logging.mdx) to collect structured logs
+  alongside traces and metrics
+- [Learn how ToolHive telemetry works](./observability.mdx), including sampling
+  trade-offs for production
 
 </TabItem>
 </Tabs>
 
 ## Related information
 
-- [Observability concepts](../concepts/observability.mdx) - Understanding
-  ToolHive's telemetry architecture
+- [Telemetry reference](../reference/telemetry.mdx) - span attributes and
+  metrics
+- [Observability concepts](./observability.mdx) - Understanding ToolHive's
+  telemetry architecture
 - [CLI telemetry guide](../guides-cli/telemetry-and-metrics.mdx) - Detailed CLI
   configuration options
 - [Kubernetes telemetry guide](../guides-k8s/telemetry-and-metrics.mdx) -
@@ -869,6 +944,8 @@ Here are some next steps to explore:
 
 <Tabs groupId='deployment-method' queryString='deployment-method'>
 <TabItem value='cli' label='ToolHive CLI'>
+
+These troubleshooting steps apply to the ToolHive CLI and Docker setup.
 
 <details>
 <summary>Docker containers won't start</summary>
@@ -932,6 +1009,8 @@ Check the telemetry pipeline:
 
 </TabItem>
 <TabItem value='kubernetes' label='Kubernetes Operator'>
+
+These troubleshooting steps apply to the ToolHive Kubernetes Operator setup.
 
 <details>
 <summary>Pods stuck in pending state</summary>
