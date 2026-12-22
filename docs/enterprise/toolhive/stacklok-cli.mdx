@@ -12,25 +12,189 @@ The Stacklok CLI extends the [ToolHive CLI](../../toolhive/guides-cli/index.mdx)
 For base CLI workflows, see the
 [ToolHive CLI](../../toolhive/guides-cli/index.mdx) guides.
 
-## How you get it
+## Get and distribute the CLI (administrators)
 
-Stacklok provides the CLI as part of your Enterprise subscription as the
-standalone `thv-enterprise` binary. Install it on a workstation, a server, or in
-your continuous integration environment, and authenticate it with `thv login`.
+Stacklok distributes the CLI through a license-gated image proxy, so an
+administrator pulls it once and makes it available to users. Users don't need
+your license ID. The installer and binary files are named `thv-enterprise`, and
+the command users run is `thv`.
 
-This is the enterprise build of `thv`. Command examples on this page use `thv`.
+You need:
 
-## How it connects to the platform
+- The license ID from your Stacklok Enterprise license. Treat it as a secret.
+- The [ORAS](https://oras.land) command-line client, version 1.2 or later.
+- The CLI version to deploy, in `X.Y.Z` format.
 
-The CLI needs your platform URL before it can authenticate. It reads
-`StacklokPlatformUrl` from managed preferences first, from the macOS managed
-preferences property list or the Windows registry, then falls back to the
-`STACKLOK_PLATFORM_URL` environment variable.
+[Authenticate ORAS to the image proxy](../install/verify-artifacts.mdx#step-1-authenticate-to-the-proxy)
+with your license ID, as you do for the platform images.
 
-For fleet deployment, set this value through device management.
+Pull the file for each platform you support. Each pull downloads one file:
 
-The CLI discovers the OIDC issuer, client ID, and scopes from the platform's
-well-known configuration endpoint.
+```bash
+oras pull --platform <PLATFORM> \
+  image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/desktop:v<VERSION>-cli
+```
+
+| `<PLATFORM>`                   | File                 | Installs as                               |
+| ------------------------------ | -------------------- | ----------------------------------------- |
+| `darwin/arm64`, `darwin/amd64` | `thv-enterprise.pkg` | `/usr/local/bin/thv`                      |
+| `windows/amd64`                | `thv-enterprise.msi` | `C:\Program Files\Stacklok\thv\thv.exe`   |
+| `linux/amd64`, `linux/arm64`   | `thv`                | A runnable binary you place on the `PATH` |
+
+Then choose how to get the files to your users.
+
+### Distribute with device management
+
+Upload the macOS `.pkg` or Windows `.msi` to your device management tool, such
+as Jamf Pro or Microsoft Intune, and scope it to the groups that need the CLI.
+Alongside the installer, push the platform URL in the location the CLI reads for
+each operating system. Use the console URL of your deployment, with no trailing
+slash:
+
+| Operating system | Location                                                                                                                                        | Key                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| macOS            | `/Library/Managed Preferences/com.stacklok.toolhive.plist` (a configuration profile with the `com.stacklok.toolhive` domain and `System` scope) | `StacklokPlatformUrl` |
+| Windows          | `HKLM\SOFTWARE\Policies\Stacklok\ToolHive`                                                                                                      | `StacklokPlatformUrl` |
+| Linux            | `/etc/toolhive/managed.json`, a JSON object such as `{"StacklokPlatformUrl": "https://<CONSOLE_HOSTNAME>"}`                                     | `StacklokPlatformUrl` |
+
+The key name is case-sensitive. On Linux, the CLI trusts the file's contents, so
+make `/etc/toolhive` and `managed.json` writable only by `root`.
+
+### Mirror to your own registry
+
+Without device management, and for Linux, copy the CLI into an OCI registry your
+users can already reach, such as Artifactory, GitHub Container Registry, or
+Amazon Elastic Container Registry (ECR). Use the same process as for the
+platform images:
+
+1. [Verify the release](../install/verify-artifacts.mdx#step-3-verify-the-image).
+   For the CLI, use the image
+   `image-proxy.stacklok.com/proxy/stacklok-enterprise/ghcr.io/stacklok/desktop:v<VERSION>-cli`
+   and the signing workflow `_publish-oci-cli.yml` in place of the release
+   workflows in the identity pattern.
+2. [Authenticate to your registry and copy the artifact](../install/airgap-install.mdx#step-3-mirror-the-chart-and-images)
+   with `oras copy --recursive`, using
+   `<REGISTRY>/<REPOSITORY>/thv-enterprise:v<VERSION>-cli` as the destination.
+
+Give users read access to that repository through your normal access controls,
+and tell them the location and your platform URL. They pull the file for their
+platform with ORAS, as described in the next section. If your users don't use
+ORAS, pull each file yourself and publish it to an internal download location
+such as a generic Artifactory repository or an internal package repository, and
+users download it over HTTPS.
+
+## Install and sign in
+
+Use these steps to install the CLI on a workstation, whether you're testing a
+rollout or setting up a machine for a user. If you deployed the CLI with device
+management, `thv` is already installed, so skip to
+[Prepare the workstation](#prepare-the-workstation).
+
+If you mirrored the CLI to an internal registry, pull the file for the
+workstation's platform first. Replace `<PLATFORM>` with `darwin/arm64`,
+`darwin/amd64`, `windows/amd64`, `linux/amd64`, or `linux/arm64`:
+
+```bash
+oras pull --platform <PLATFORM> \
+  <REGISTRY>/<REPOSITORY>/thv-enterprise:v<VERSION>-cli
+```
+
+Then install the file:
+
+<Tabs groupId="os">
+<TabItem value="macos" label="macOS">
+
+Run the `thv-enterprise.pkg` installer. It installs `thv` to `/usr/local/bin`.
+
+```bash
+sudo installer -pkg thv-enterprise.pkg -target /
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows">
+
+Run the `thv-enterprise.msi` installer from an elevated prompt. It adds `thv` to
+the system `PATH`. Open a new terminal after the install so it picks up the
+change.
+
+```bash
+msiexec /i thv-enterprise.msi /quiet
+```
+
+</TabItem>
+<TabItem value="linux" label="Linux">
+
+Make the `thv` binary executable and move it onto the `PATH`.
+
+```bash
+chmod +x thv
+sudo mv thv /usr/local/bin/thv
+```
+
+</TabItem>
+</Tabs>
+
+Confirm the install:
+
+```bash
+thv version
+```
+
+### Prepare the workstation
+
+`thv login` has three requirements:
+
+- **A running container runtime.** The CLI checks for one at startup.
+- **A secrets provider that can store the session.** Run `thv secret setup` and
+  choose `encrypted`. The `environment` and `1password` providers are read-only,
+  so they can't store the session.
+- **The platform URL.** Device management normally sets it. Otherwise, set it as
+  described next.
+
+If device management doesn't set the platform URL, set the
+`STACKLOK_PLATFORM_URL` environment variable to the console URL of your
+deployment, with no trailing slash. The CLI reads the URL on every command and
+loads organization policy only when it has it, so set it permanently rather than
+for one shell:
+
+<Tabs groupId="os">
+<TabItem value="macos" label="macOS and Linux">
+
+Add an `export` line to your shell profile, then open a new terminal:
+
+```bash
+echo 'export STACKLOK_PLATFORM_URL=https://<CONSOLE_HOSTNAME>' >> ~/.zshrc
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows">
+
+Persist the variable with `setx`, then open a new terminal:
+
+```bash
+setx STACKLOK_PLATFORM_URL https://<CONSOLE_HOSTNAME>
+```
+
+</TabItem>
+</Tabs>
+
+Then sign in:
+
+```bash
+thv login
+```
+
+Before the first sign-in the CLI has no cached policy, so it can print
+`[ToolHive Policy Warning] enterprise config server is unreachable`. The warning
+goes away after `thv login` succeeds.
+
+## How the CLI finds the platform
+
+The CLI reads `StacklokPlatformUrl` from managed preferences first, from the
+macOS managed preferences property list, the Windows registry, or the Linux
+`managed.json` file, then falls back to the `STACKLOK_PLATFORM_URL` environment
+variable. It discovers the OIDC issuer, client ID, and scopes from the
+platform's well-known configuration endpoint.
 
 ## Authentication
 
@@ -89,3 +253,117 @@ installations, the CLI blocks creating new MCP servers until it reconnects.
 
 - [Roll out gateway clients](../users-and-access/roll-out.mdx) - bring the same
   users onto the AI Gateway and Connector Gateway
+
+## Troubleshooting
+
+<details>
+<summary>`oras login` or `oras pull` returns 401 or 403 (administrators)</summary>
+
+The license ID is wrong, expired, or not entitled to the CLI. Check the license
+in the [Stacklok install portal](https://install.stacklok.com), or contact
+Stacklok support.
+
+</details>
+
+<details>
+<summary>`thv` is not found after install</summary>
+
+On Windows, the `PATH` change applies only to terminals opened after the
+install, so open a new terminal or sign out and back in. On macOS and Linux,
+confirm `/usr/local/bin` is on your `PATH`.
+
+</details>
+
+<details>
+<summary>`thv login` fails with "could not determine OIDC issuer"</summary>
+
+The full message is
+`could not determine OIDC issuer: config server unreachable and no stored configuration found`.
+The CLI can't find or reach your platform. Check that the platform URL is set on
+the machine, either as the managed preference or as `STACKLOK_PLATFORM_URL`,
+that it matches the console URL of your deployment with no trailing slash, and
+that the machine can reach it. On macOS, confirm the configuration profile
+installed with `System` scope. On Windows, check
+`HKLM\SOFTWARE\Policies\Stacklok\ToolHive`. On Linux, check
+`/etc/toolhive/managed.json`. The key name `StacklokPlatformUrl` is
+case-sensitive.
+
+</details>
+
+<details>
+<summary>`thv login` fails because secrets aren't configured</summary>
+
+`thv login` needs a secrets provider that can store the session. Run
+`thv secret setup` and choose `encrypted`. The `environment` and `1password`
+providers are read-only.
+
+</details>
+
+<details>
+<summary>"non-registry servers are disabled by organization policy"</summary>
+
+The full message is
+`[ToolHive Policy] non-registry servers are disabled by organization policy; use 'thv search' to find approved MCP servers`.
+
+A user tried to run an MCP server that isn't in your organization's approved
+registry. The
+[non-registry servers policy](./client-policies/non-registry-servers.mdx) is
+enforced with `value: false`. Users can run `thv search` to find an approved
+server and run that one instead. To allow a server, add it to your registry, or
+relax the policy by setting its enforcement level to `default`.
+
+</details>
+
+<details>
+<summary>"Registry configuration is managed by organization policy"</summary>
+
+The full message is
+`[ToolHive Policy] Registry configuration is managed by organization policy; use 'thv search' to browse approved MCP servers`.
+
+A user ran `thv config set-registry` or `thv config unset-registry` while the
+[registry policy](./client-policies/registry.mdx) is enforced. The CLI uses the
+registry you configured, which users can browse with `thv search`. To let users
+choose a different registry, set the policy's enforcement level to `default`.
+
+</details>
+
+<details>
+<summary>"New MCP servers are currently blocked"</summary>
+
+The CLI blocks new servers when
+[degraded mode](./client-policies/degraded-mode.mdx) applies with the
+`block_new` policy. That happens in three cases:
+
+- The CLI can't reach the Enterprise Manager and its cached policy has expired
+  past the grace period, and your configuration sets `block_new`.
+- The CLI has no cached policy, as on a machine that hasn't completed
+  `thv login`.
+- The cached policy has expired and your configuration sets no degraded mode
+  policy, because `block_new` is the default.
+
+The message ends with your configured degraded mode message, or "enterprise
+config server is unreachable" if none is set. Servers that are already running
+keep running. Check the machine's network or VPN connection to the Enterprise
+Manager, then run `thv login`.
+
+</details>
+
+<details>
+<summary>"[ToolHive Policy Warning]" on standard error</summary>
+
+The CLI can't reach the Enterprise Manager. The text after the prefix tells you
+which state the CLI is in:
+
+- `Enterprise Manager unreachable; operating with cached configuration` means
+  the cached policy is still valid.
+- `Enterprise Manager unreachable (grace period active)` followed by your
+  degraded mode message means the cached policy expired and the grace period is
+  running.
+- Only your degraded mode message, or `enterprise config server is unreachable`,
+  means the grace period has ended. This message also appears before a machine's
+  first `thv login`, when no policy is cached yet.
+
+Restore the machine's connection to the Enterprise Manager to refresh the
+policy.
+
+</details>
