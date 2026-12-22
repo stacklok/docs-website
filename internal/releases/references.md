@@ -1,8 +1,9 @@
 # Refresh generated references
 
-Generated references are release artifacts checked into this repository. Correct
-their upstream inputs or generation configuration, then regenerate the outputs.
-Hand edits to generated pages are overwritten by the next release refresh.
+Release workflows commit CLI, CRD, and Helm references and copy API
+specifications into this repository. The site generates endpoint pages from the
+copied specifications. Make corrections in upstream inputs or generation
+configuration so they survive regeneration.
 
 ## Inputs and generators
 
@@ -32,6 +33,36 @@ Helm generation uses the
 [`helm-values.gotmpl` template](../../scripts/upstream-release/helm-values.gotmpl)
 and `helm-docs` 1.14.2, pinned and checksum-verified in the release workflow.
 `helm-docs` is a generation dependency; the website builds from checked-in MDX.
+
+## OpenAPI pages
+
+`npm run build`, `npm run start`, and `npm run typecheck` generate the API
+pages, schema JSON, and sidebar fragments before running. Git ignores these
+outputs and the normalized spec copies in `.openapi-inputs/`. Run
+`npm run generate:api` to refresh them after changing a spec during a local dev
+session.
+
+Release workflows publish the source specs under `static/api-specs/`. The
+Enterprise Platform publisher calls the docs site's build command, which
+generates the endpoint pages from the refreshed specs in its checkout.
+
+[OpenAPI set configuration](../../scripts/lib/openapi-sets.mjs) maps each spec
+to its output directory. [The generator](../../scripts/generate-openapi.mjs)
+sets the base URL that code examples use on copies of the specs.
+
+The API introduction on each generated page comes from the spec's
+`info.description`. Operation tags control groups within each API sidebar.
+Edit the upstream spec or its annotations to change those descriptions or
+groups. [The site sidebar](../../sidebars.ts) places the generated groups in
+the product navigation.
+
+[Custom CSS](../../src/css/custom.css) hides the **Try it** button because the APIs
+don't support browser requests from the docs site's origin. The form stays
+mounted: code examples get their server and request body from it.
+The production build also emits endpoint Markdown through the site's Markdown
+exporter. When changing the renderer, check an endpoint's server-rendered HTML
+and Markdown output, then verify representative endpoint titles and parameter
+descriptions after a crawl. See [search maintenance](../search/README.md).
 
 ## Choose where to make a correction
 

@@ -1,4 +1,9 @@
 import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
+import toolhiveApiSidebar from './docs/toolhive/reference/api-endpoints/sidebar';
+import registryApiSidebar from './docs/toolhive/reference/registry-api-endpoints/sidebar';
+import enterpriseManagerApiSidebar from './docs/enterprise/reference/apis/enterprise-manager/sidebar';
+import connectorApiSidebar from './docs/enterprise/reference/apis/connector-gateway/sidebar';
+import aiGatewayApiSidebar from './docs/enterprise/ai-gateway/legacy/management-api/sidebar';
 import { buildCliReferenceSidebar } from './src/utils/buildHierarchicalSidebar';
 import { loadCrdSidebar } from './scripts/lib/crd-sets.mjs';
 
@@ -416,7 +421,13 @@ const mcpSidebar: SidebarsConfig[string] = [
         label: 'Reference',
         items: [
           'toolhive/reference/helm/registry-server',
-          'toolhive/reference/registry-api',
+          {
+            type: 'category',
+            label: 'API reference',
+            collapsed: true,
+            link: { type: 'doc', id: 'toolhive/reference/registry-api' },
+            items: registryApiSidebar,
+          },
           'toolhive/reference/registry-schema-upstream',
         ],
       },
@@ -507,9 +518,11 @@ const mcpSidebar: SidebarsConfig[string] = [
       'toolhive/reference/telemetry',
       'toolhive/reference/audit-events',
       {
-        type: 'doc',
-        id: 'toolhive/reference/api',
+        type: 'category',
         label: 'ToolHive API',
+        collapsed: true,
+        link: { type: 'doc', id: 'toolhive/reference/api' },
+        items: toolhiveApiSidebar,
       },
     ],
   },
@@ -656,7 +669,16 @@ const enterpriseSidebar: SidebarsConfig[string] = [
           'enterprise/ai-gateway/legacy/pci-pii-controls',
           'enterprise/ai-gateway/legacy/forward-audit-logs',
           'enterprise/ai-gateway/legacy/telemetry',
-          'enterprise/ai-gateway/legacy/api-reference',
+          {
+            type: 'category',
+            label: 'Management API reference',
+            collapsed: true,
+            link: {
+              type: 'doc',
+              id: 'enterprise/ai-gateway/legacy/api-reference',
+            },
+            items: aiGatewayApiSidebar,
+          },
         ],
       },
     ],
@@ -774,8 +796,35 @@ const enterpriseSidebar: SidebarsConfig[string] = [
     label: 'APIs',
     link: { type: 'doc', id: 'enterprise/reference/apis/index' },
     items: [
-      'enterprise/reference/apis/enterprise-manager',
-      'enterprise/reference/apis/connector-gateway',
+      {
+        type: 'category',
+        label: 'Enterprise Manager API reference',
+        collapsed: true,
+        link: {
+          type: 'doc',
+          id: 'enterprise/reference/apis/enterprise-manager',
+        },
+        items: enterpriseManagerApiSidebar,
+      },
+      {
+        type: 'category',
+        label: 'Connector Gateway API reference',
+        collapsed: true,
+        link: {
+          type: 'doc',
+          id: 'enterprise/reference/apis/connector-gateway',
+        },
+        items: (
+          connectorApiSidebar as Extract<SidebarsConfig[string], unknown[]>
+        ).flatMap((item) =>
+          typeof item === 'object' &&
+          item.type === 'category' &&
+          item.label === 'UNTAGGED' &&
+          Array.isArray(item.items)
+            ? item.items
+            : [item]
+        ),
+      },
       'enterprise/reference/apis/ai-gateway',
     ],
   },

@@ -17,11 +17,6 @@ new Crawler({
         // Algolia editor declarations mix Cheerio and browser DOM node types.
         const dom = /** @type {any} */ ($);
         const pathname = url.pathname.replace(/\/+$/, "");
-        const isApiReference =
-          pathname === "/toolhive/reference/api" ||
-          pathname === "/enterprise/reference/apis/enterprise-manager" ||
-          pathname === "/enterprise/reference/apis/connector-gateway" ||
-          pathname === "/enterprise/ai-gateway/legacy/api-reference";
         const isCrdReference =
           /^\/(?:toolhive|enterprise)\/reference\/crds\/[^/]+$/.test(pathname);
         const lvl0 =
@@ -39,15 +34,11 @@ new Crawler({
               lvl0: { selectors: "", defaultValue: lvl0 },
               lvl1: ["header h1", "article h1"],
               lvl2: "article h2",
-              ...(!isApiReference && {
-                lvl3: "article h3",
-                lvl4: "article h4",
-                lvl5: "article h5, article td:first-child",
-                lvl6: "article h6",
-              }),
-              content: isApiReference
-                ? ""
-                : "article p, article li, article td:last-child",
+              lvl3: "article h3",
+              lvl4: "article h4",
+              lvl5: "article h5, article td:first-child",
+              lvl6: "article h6",
+              content: "article p, article li, article td:last-child",
             },
             aggregateContent: true,
             recordVersion: "v3",
