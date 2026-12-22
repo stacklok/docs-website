@@ -7,7 +7,11 @@ description:
 
 This page describes the audit events that the ToolHive MCP server proxy and
 Virtual MCP Server (vMCP) write. The proxy writes them for `thv run` workloads,
-MCPServer, and MCPRemoteProxy. Both components use the same schema.
+MCPServer, and MCPRemoteProxy. Both components use the same schema. When a
+workload runs the
+[embedded authorization server](../concepts/embedded-auth-server.mdx), the
+authorization server writes its own events to the same audit log (see
+[Embedded authorization server events](#embedded-authorization-server-events)).
 
 To turn on audit logging, see:
 
@@ -115,6 +119,12 @@ The `component` field defaults to the workload name:
 
 Set the `component` field in the audit configuration to override the default.
 
+Events from the embedded authorization server use `toolhive-authserver` unless
+the audit configuration sets `component`. VirtualMCPServer and
+`thv vmcp serve --enable-audit` set it, so on vMCP these events carry the same
+component as the MCP events. To select authorization server events wherever they
+run, match the `auth_server.` prefix of the event `type`.
+
 ### Metadata
 
 | Key                                                           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -185,16 +195,80 @@ and `tool_name`.
 The `eventTypes` and `excludeEventTypes` fields filter `obo_token_exchange` like
 any other event type.
 
+### Embedded authorization server events
+
+When audit logging is on for a workload that runs the embedded authorization
+server (`thv run`, MCPServer, MCPRemoteProxy, local vMCP, or VirtualMCPServer),
+the authorization server records logins, token grants, and upstream token
+refreshes in the same audit log. It needs no extra configuration, and the
+`eventTypes` and `excludeEventTypes` fields filter these events like any other.
+An `eventTypes` allowlist that doesn't list them drops them.
+
+| Event type                                 | Written when                                                                                                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth_server.token.issue`                  | The token endpoint handles an `authorization_code`, `device_code`, `client_credentials`, or JWT-bearer grant (including Workload Authorization Grants)                          |
+| `auth_server.token.refresh`                | The token endpoint handles a `refresh_token` grant                                                                                                                              |
+| `auth_server.token.exchange`               | The token endpoint handles an RFC 8693 token exchange                                                                                                                           |
+| `auth_server.user.create`                  | A login creates a ToolHive user for an upstream identity seen for the first time                                                                                                |
+| `auth_server.upstream_login.complete`      | An upstream login leg completes or fails. `target.leg` is `sign_in` for the first leg of a login, or `connect` for a later leg that connects another upstream provider          |
+| `auth_server.auth_code.issue`              | The server issues an authorization code at the end of a login                                                                                                                   |
+| `auth_server.authorization.request`        | `/oauth/authorize` refuses a request, such as one from an unknown client or with a mismatched redirect URI, or fails to serve it. A request that proceeds writes no event       |
+| `auth_server.device_authorization.approve` | A user approves or declines a device authorization request, or submits a user code that matches no request                                                                      |
+| `auth_server.upstream_token.refresh`       | The server refreshes a session's upstream tokens at the upstream identity provider. Concurrent requests that share one refresh produce one event                                |
+| `auth_server.grant.revoke`                 | The server revokes a grant because its upstream credential can no longer be used: the provider rejected the refresh, or the stored credential has expired with no refresh token |
+
+Identity Assertion JWT Authorization Grant (ID-JAG) redemptions and
+`device_code` polls answered `authorization_pending` or `slow_down` write no
+event.
+
+These events differ from the MCP events in a few ways:
+
+- **Subjects:** `subjects.principal_kind` is `user`, `service_account`, or
+  `anonymous`. For a user, `subjects.user_id` is the `sub` of the tokens the
+  server issues, which is also the `user_id` on the MCP events for calls made
+  with those tokens, so you can join the two. `subjects.issuer` is the
+  authorization server's issuer, and `subjects.client_id` is the OAuth client
+  that acted. A `client_credentials` grant from a SPIFFE workload records a
+  `service_account` whose `user_id` is its SPIFFE ID.
+- **Anonymous refusals:** a request refused before the server verified the
+  caller, such as a bad authorization code or an unknown client, has
+  `principal_kind` `anonymous`. Its `client_id` is the client the request names,
+  which the server didn't authenticate. A refusal after the server verified the
+  caller, such as a confidential client or a valid refresh token, names that
+  caller instead.
+- **Target:** a successful token grant targets the issued `access_token`, with
+  the token's `jti` claim as `target.id` and the `grant_type`, `scope`, and
+  `audience` as extra fields. A refused or failed token request targets
+  `token_endpoint`.
+- **Outcome and reason:** refused and failed events, and
+  `auth_server.grant.revoke`, carry a reason in `metadata.extra.reason`, such as
+  the OAuth error code (`invalid_grant`, `invalid_client`, `invalid_scope`),
+  `state_mismatch` for a callback the browser didn't start, or
+  `upstream_unavailable` when the upstream identity provider couldn't be reached
+  during a refresh. Upstream refresh and login failures for a known user use the
+  `failure` outcome.
+- **Source:** refusals and anonymous events record the server's local address in
+  `source`, and upstream refreshes, which can outlive the request that started
+  them, do the same. `metadata.extra.request_id` is the ID the authorization
+  server assigned to the request.
+- **Volume limit:** anonymous events share one budget of 100 lines a minute per
+  process. ToolHive counts the overflow in one
+  `audit.anonymous_refusal.overflow` summary event. Repeated refusals of one
+  user for one reason are written once a minute and then summarized.
+
+Events never contain a token, authorization code, device or user code, PKCE
+verifier, assertion, or client secret.
+
 ## User identity
 
 The `subjects` object identifies the caller:
 
-| Key              | Value                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------- |
-| `user`           | Display name, from the first non-empty `name`, `preferred_username`, or `email` claim |
-| `user_id`        | The token's `sub` claim                                                               |
-| `client_name`    | The token's `client_name` claim, when present                                         |
-| `client_version` | The token's `client_version` claim, when present                                      |
+| Key              | Value                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `user`           | Display name, from the first non-empty `name`, `preferred_username`, `email`, or `sub` claim |
+| `user_id`        | The token's `sub` claim                                                                      |
+| `client_name`    | The token's `client_name` claim, when present                                                |
+| `client_version` | The token's `client_version` claim, when present                                             |
 
 Without OIDC authentication, the values depend on how the workload handles
 unauthenticated requests:
