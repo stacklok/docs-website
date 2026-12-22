@@ -225,6 +225,7 @@ const config: Config = {
   ],
 
   themeConfig: {
+    api: { layout: 'modern' },
     languageTabs: [
       { language: 'curl' },
       { language: 'javascript', variant: 'Fetch', variants: ['Fetch'] },
