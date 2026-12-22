@@ -38,11 +38,11 @@ role-based access control (RBAC).
 - **`ToolhiveAuthorizationPolicy`**
   ([reference](../../reference/crds/toolhiveauthorizationpolicy.mdx)) defines
   _where_ access applies. It attaches one or more role bindings to a specific
-  MCP target: an `MCPServer` or `MCPRemoteProxy`. It also supports optional
-  `ruleRestrictions` (narrow the bound role to a specific tool, prompt, or
-  resource), a `toolHintFilter` (gate by the `readOnlyHint` or `destructiveHint`
-  annotations the server advertises), and a `deny[]` list that compiles to a
-  Cedar `forbid` rule and overrides every grant. Multiple
+  MCP target: an `MCPServer`, `MCPRemoteProxy`, or `VirtualMCPServer`. It also
+  supports optional `ruleRestrictions` (narrow the bound role to a specific
+  tool, prompt, or resource), a `toolHintFilter` (gate by the `readOnlyHint` or
+  `destructiveHint` annotations the server advertises), and a `deny[]` list that
+  compiles to a Cedar `forbid` rule and overrides every grant. Multiple
   `ToolhiveAuthorizationPolicy` objects can attach to the same target; their
   effective principal sets and deny lists are unioned.
 
@@ -98,6 +98,76 @@ The operator includes two `ClusterPlatformRole` objects.
 You can list them with `kubectl get clusterplatformroles` (or the short form,
 `kubectl get cpr`). Build a custom `ClusterPlatformRole` only when you need a
 narrower action vocabulary than `reader` and `writer` offer.
+
+## Keep hand-written Cedar policies
+
+Enterprise authorization owns the `authzConfig` field on every `MCPServer`,
+`MCPRemoteProxy`, and `VirtualMCPServer` in the cluster: `spec.authzConfig`, or
+`spec.incomingAuth.authzConfig` on a `VirtualMCPServer`. For a resource that a
+`ToolhiveAuthorizationPolicy` targets, it writes the compiled policies to a
+ConfigMap, points `authzConfig` at that ConfigMap, and reverts any manual edit.
+For a resource that no policy targets, it removes `authzConfig` (whether `type`
+is `inline` or `configMap`) and records an `AuthzConfigCleared` event.
+
+:::warning
+
+Removing `authzConfig` also removes hand-written inline or ConfigMap Cedar
+policies, for example in manifests you ran under open source ToolHive. Without
+authorization configuration, an `MCPServer`, `MCPRemoteProxy`, or
+`VirtualMCPServer` allows every authenticated request.
+
+:::
+
+Enterprise authorization doesn't touch `authzConfigRef`, so shared
+`MCPAuthzConfig` references stay in place. A resource can't set both
+`authzConfig` and `authzConfigRef`, so to move a resource to enterprise
+authorization, create its `ToolhiveAuthorizationPolicy` first and then remove
+`authzConfigRef`. After you remove `authzConfigRef`, the resource has no
+authorization configuration until the policy's `Applied` condition is `True`, so
+make the switch when the endpoint isn't serving traffic.
+
+To manage a resource's authorization yourself, annotate it with
+`enterprise.toolhive.stacklok.dev/authz-management: manual`:
+
+```yaml title="mcpserver.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: <SERVER_NAME>
+  annotations:
+    enterprise.toolhive.stacklok.dev/authz-management: manual
+spec:
+  # ...
+  authzConfig:
+    type: inline
+    inline:
+      policies:
+        - |
+          permit(principal, action == Action::"call_tool", resource);
+```
+
+Enterprise authorization then leaves the resource's authorization configuration
+alone. Only the exact value `manual` opts out. Any other non-empty value keeps
+the resource managed and records an `AuthzManagementValueIgnored` warning event.
+
+Adding the annotation doesn't change the configuration already on the resource,
+so a resource that enterprise authorization managed keeps its last compiled
+policies until you replace them. Removing the annotation returns the resource to
+enterprise authorization, which overwrites or removes your policies on its next
+reconcile.
+
+A `ToolhiveAuthorizationPolicy` that targets a manually managed resource isn't
+applied. Its `Applied` condition is `False` with the reason
+`TargetManuallyManaged`, and the target `MCPServer`, `MCPRemoteProxy`, or
+`VirtualMCPServer` records an `AuthzUnmanaged` warning event. Check the
+`APPLIED` column with `kubectl get`, inspect the full condition reason with
+`kubectl describe`, and find the event on the target resource:
+
+```bash
+kubectl get toolhiveauthorizationpolicy -n <NAMESPACE>
+kubectl describe toolhiveauthorizationpolicy <POLICY_NAME> -n <NAMESPACE>
+kubectl describe <RESOURCE_KIND> <RESOURCE_NAME> -n <NAMESPACE>
+```
 
 ## CRD reference
 
