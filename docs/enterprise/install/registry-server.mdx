@@ -36,8 +36,8 @@ configuration.
 Before deploying, ensure you have:
 
 - A Kubernetes cluster (1.30 or later)
-- An external PostgreSQL database (14 or later). The role that runs migrations
-  needs the **`CREATEROLE` attribute**. See [Database roles](#database-roles).
+- An external PostgreSQL database (14 or later), with the roles described in
+  [Database roles](#database-roles)
 - Stacklok Enterprise distribution access, which includes the Helm chart and
   container image registry credentials, provided by Stacklok during onboarding
 
@@ -58,34 +58,37 @@ registries, or claim-scoped access to them; see the
 
 ### Database roles
 
-The first startup migration creates a `toolhive_registry_server` role. Assign
-the `CREATEROLE` attribute to the role that runs migrations.
-
-By default the application user runs the migrations, so it is the one that needs
-the attribute:
+The Registry Server connects with two roles: a migration user that runs schema
+migrations on startup and owns the tables, and an unprivileged application user
+that serves requests. The application user gets its table access through the
+`toolhive_registry_server` group role. Create all three, and the database, as a
+PostgreSQL administrator:
 
 ```sql
-CREATE ROLE thv_user LOGIN PASSWORD '<APP_DB_PASSWORD>' CREATEROLE;
-CREATE DATABASE toolhive_registry OWNER thv_user;
+CREATE ROLE registry_migrator LOGIN PASSWORD '<MIGRATION_DB_PASSWORD>';
+CREATE DATABASE registry OWNER registry_migrator;
+
+CREATE ROLE registry LOGIN PASSWORD '<APP_DB_PASSWORD>';
+CREATE ROLE toolhive_registry_server;
+GRANT toolhive_registry_server TO registry;
 ```
 
-If you configure a separate migration user, put `CREATEROLE` on that one instead
-and leave the application user unprivileged.
+The first migration grants `toolhive_registry_server` access to the tables it
+creates. If you let the migration create the group role instead, the migration
+user needs the `CREATEROLE` attribute, and you grant the group role to the
+application user afterward. For the full list of privileges, see the
+[open source database guide](../../toolhive/guides-registry/database.mdx).
 
 ### Create the database credential Secrets
 
 Supply database passwords from Secrets, never inline in the `config` block.
-Create a Secret for the application user's password. The Registry Server runs
-schema migrations on startup; if you use a separate, more-privileged migration
-user, create a second Secret for it. Otherwise the server reuses the application
-password for migrations and you can skip it.
+Create one Secret for each user's password:
 
 ```bash
 kubectl create secret generic registry-db-credentials \
   --from-literal=password='<APP_DB_PASSWORD>' \
   -n stacklok-system
 
-# Only if you use a separate migration user
 kubectl create secret generic registry-db-migrator-credentials \
   --from-literal=password='<MIGRATION_DB_PASSWORD>' \
   -n stacklok-system
@@ -107,8 +110,6 @@ global:
 toolhive-registry-server:
   upstream:
     config:
-      # sources and registries are required for a working server. See the
-      # configuration reference below.
       database:
         # host, port, and sslMode come from global.postgres
         user: 'registry' # application user
@@ -122,7 +123,7 @@ toolhive-registry-server:
           providers:
             - name: corporate
               issuerUrl: 'https://idp.example.com'
-              audience: '<REGISTRY_AUDIENCE>'
+              audience: '<PLATFORM_AUDIENCE>'
     # Passwords from Secrets, keyed by the env vars the server reads.
     extraEnv:
       - name: THV_REGISTRY_DATABASE_PASSWORD
@@ -130,7 +131,6 @@ toolhive-registry-server:
           secretKeyRef:
             name: registry-db-credentials
             key: password
-      # Only if you use a separate migration user
       - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
         valueFrom:
           secretKeyRef:
@@ -140,9 +140,9 @@ toolhive-registry-server:
 
 The database host, port, and SSL mode come from the `global.postgres` block you
 set during the install. `auth` makes the Registry Server accept only tokens from
-your identity provider, with the audience you registered for it in
-[Connect your identity provider](./identity-provider.mdx); without it, the
-Registry Server serves its catalog to anyone who can reach it.
+your identity provider, with the platform audience from
+[Connect your identity provider](./identity-provider.mdx#choose-the-platform-audience);
+without it, the Registry Server serves its catalog to anyone who can reach it.
 
 ### Configuration reference
 
@@ -193,8 +193,11 @@ your ingress or Gateway API controller. Then point clients at it with the
 <details>
 <summary>Migration reports `Dirty database version 1`</summary>
 
-The first migration failed because its database role lacked `CREATEROLE` and
-left the migration table marked dirty. For a new installation, assign the
-attribute, drop and recreate the database, and restart the Registry Server.
+The first migration failed because the `toolhive_registry_server` role didn't
+exist and the migration user lacked `CREATEROLE`, leaving the migration table
+marked dirty. For a new installation, create `toolhive_registry_server` and
+grant it to the application user (see [Database roles](#database-roles)) or
+assign `CREATEROLE` to the migration user, then drop and recreate the database
+and restart the Registry Server.
 
 </details>

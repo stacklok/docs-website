@@ -126,7 +126,7 @@ export const intros = {
     description:
       'Schema reference for ToolhiveAuthorizationPolicy, which attaches roles and deny rules to a specific MCP target.',
     intro:
-      '`ToolhiveAuthorizationPolicy` attaches one or more [ClusterPlatformRole](./clusterplatformrole.mdx) bindings to a specific MCP target: an `MCPServer` or `MCPRemoteProxy`. Bindings can be narrowed by rule restrictions or tool-hint filters, and hard `deny` rules compile to Cedar `forbid` and override every grant.',
+      '`ToolhiveAuthorizationPolicy` attaches one or more [ClusterPlatformRole](./clusterplatformrole.mdx) bindings to a specific MCP target: an `MCPServer`, `MCPRemoteProxy`, or `VirtualMCPServer`. Bindings can be narrowed by rule restrictions or tool-hint filters, and hard `deny` rules compile to Cedar `forbid` and override every grant.',
   },
 
   // Shared configuration - grouping, then auth, then observability/behavior,
