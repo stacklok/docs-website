@@ -11,8 +11,8 @@ Configure the platform chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `stacklok-enterprise-platform`. Chart version: `0.35.0`. Generated from
-the platform source at `v0.35.0`.
+Chart: `stacklok-enterprise-platform`. Chart version: `0.36.0`. Generated from
+the platform source at `v0.36.0`.
 
 ## Values
 
@@ -32,14 +32,6 @@ reporting.
 **Default:** `"stacklok-license-manager"`
 
 Override the Replicated SDK resource name, including its Service name.
-
-### `cloudUi.enabled`
-
-**Type:** `bool`
-
-**Default:** `false`
-
-Install the console subchart.
 
 ### `toolhiveOperator.enabled`
 
@@ -251,16 +243,17 @@ runs before the Kubernetes checks. With `enforce: true` the check already runs
 on its own, as `enterprise-manager.database.migration.user`, with the password
 from `enterprise-manager.database.migration.existingSecret`, against the
 database host, port, name, `sslMode` and CA bundle Enterprise Manager uses. It
-fails the install or upgrade when any of the three roles is missing or cannot
-log in, the admin role lacks `BYPASSRLS`, the app role has `BYPASSRLS` or
-`SUPERUSER`, the migration role has neither `CREATEROLE` nor `SUPERUSER`, or two
-of the roles share a name. It does not run when
-`enterprise-manager.database.dynamicAuth` or `global.postgres.dynamicAuth` is
-set, or when the migration password has no `existingSecret`; the install notes
-say so. Name a Secret here only to check with a different login role, whose
-Secret holds a PostgreSQL URI. The Secret must exist before the install, and no
-CA bundle is mounted for a URI. Needs `enforce: true` and a database host; the
-render fails otherwise.
+fails the install or upgrade when the migration role is missing, the migration
+role has neither `CREATEROLE` nor `SUPERUSER` while the app or admin role is
+missing or lacks the access it needs, an existing role cannot log in, the app
+role has `BYPASSRLS` or `SUPERUSER`, or two of the roles share a name.
+Enterprise Manager creates a missing app or admin role at boot. It does not run
+when `enterprise-manager.database.dynamicAuth` or `global.postgres.dynamicAuth`
+is set, or when the migration password has no `existingSecret`; the install
+notes say so. Name a Secret here only to check with a different login role,
+whose Secret holds a PostgreSQL URI. The Secret must exist before the install,
+and no CA bundle is mounted for a URI. Needs `enforce: true` and a database
+host; the render fails otherwise.
 
 ### `preflight.enterpriseManagerDatabaseUri.existingSecret`
 
@@ -480,8 +473,43 @@ Connector Gateway's `directory.insecure` setting.
 **Default:** `""`
 
 Cluster OIDC issuer used to verify projected ServiceAccount tokens on the shared
-gRPC listener. Empty leaves authenticated calls denied unless
-`enterprise-manager.grpc.insecure` is enabled for development.
+gRPC listener. Empty reads the issuer from Enterprise Manager's projected
+API-server ServiceAccount token at startup.
+
+### `enterprise-manager.grpc.callerAuth.jwksUrl`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Custom JWKS URL to fetch cluster signing keys from. Empty uses the Kubernetes
+API server's `https://kubernetes.default.svc/openid/v1/jwks`. Applied as a
+pod-scoped environment variable on default installs so `<fullname>-app-config`
+stays compatible with previous-release replicas during rolling upgrades. When
+set to a custom URL, `caFile` defaults to system trust roots and `tokenFile`
+defaults to empty (no bearer token).
+
+### `enterprise-manager.grpc.callerAuth.caFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of a PEM CA bundle verifying `jwksUrl`. Empty uses the
+projected `kube-root-ca.crt` for the default Kubernetes API endpoint, or system
+trust roots for a custom `jwksUrl`. Mount the file yourself (for example via
+`extraVolumes`).
+
+### `enterprise-manager.grpc.callerAuth.tokenFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of a bearer token file presented to `jwksUrl`. Empty uses
+the projected Kubernetes API ServiceAccount token for the default endpoint, or
+sends no `Authorization` header for a custom `jwksUrl`. Mount the file yourself
+if your custom endpoint requires auth.
 
 ### `enterprise-manager.grpc.callerAuth.saSubjectAllowlist`
 
@@ -1369,36 +1397,30 @@ CSV.
 
 **Default:** `false`
 
-Enable the experimental tool-call approvals. A gated tool call is denied until
-the signed-in user approves that exact call in the console, then allowed once.
-One switch turns on both halves: Enterprise Manager hosts the approval service
-(it stores records in `global.redis`, links users to
-`global.stacklok.consoleUrl` and serves the HTTPS listener) and Connector
-Gateway calls it as a policy webhook (it trusts
-`global.webhooks.caBundleSecret`). Needs `tools` below, Enterprise Manager's
-Directory, `global.redis.host` and `global.stacklok.primaryIdp.clientId`: only a
-token issued to that client, the console, can read or approve a request. Its
-client claim is `primaryIdp.clientClaim` (`cid`, `client_id` or `azp`). The
-gateway builds Enterprise Manager's Service and Secret names from
+Enable the experimental tool-call approvals. An Admin marks individual Connector
+tools as needing approval in the console, and Connector Gateway denies a call to
+such a tool until the signed-in user approves that exact call in the console,
+then allows it once. One switch turns on both halves and the console's approval
+controls: Enterprise Manager hosts the approval service (it stores records in
+`global.redis`, links users to `global.stacklok.consoleUi.url` and serves the
+HTTPS listener) and Connector Gateway calls it as a policy webhook. While it is
+on, the render fails without `global.redis.host`,
+`global.stacklok.consoleUi.url`, `global.stacklok.primaryIdp.clientId` (only a
+token issued to that client, the console, can read or approve a request; its
+client claim is `primaryIdp.clientClaim`: `cid`, `client_id` or `azp`) and
+`global.webhooks.issuerRef.name`. The gateway trusts
+`global.webhooks.caBundleSecret` for the approvals webhook, else Enterprise
+Manager's `<enterprise-manager>-webhook-tls-cert` Secret. The gateway builds
+Enterprise Manager's Service and Secret names from
 `global.stacklok.enterpriseManager.fullnameOverride`, else from the release
 name. Rename Enterprise Manager through
 `global.stacklok.enterpriseManager.fullnameOverride` rather than a local
 `nameOverride` or `fullnameOverride` so both charts derive the same Service and
 Secret names. The chart generates the HMAC secret and keeps it across upgrades.
-A renderer that cannot read the cluster, such as a GitOps tool, generates a new
-secret on every sync, which briefly denies gated calls while the two pods pick
-it up. Subject to the release-channel guard: it stays off on the Stable channel.
-
-### `global.stacklok.experiments.approvals.tools`
-
-**Type:** `list`
-
-**Default:** `[]`
-
-Tool-name globs that need approval, matched against the served or the
-backend-local tool name, for example `["github_delete_*"]`. Required while
-approvals is on: an empty list would send every tool call to the approval
-service.
+A renderer that cannot read the cluster, such as Argo CD or `helm template`,
+generates a new secret on every sync, which briefly denies gated calls while the
+two pods pick it up. Subject to the release-channel guard: it stays off on the
+Stable channel.
 
 ### `global.stacklok.experiments.approvals.approvalTtl`
 
@@ -1406,9 +1428,9 @@ service.
 
 **Default:** `""`
 
-How long an approval lasts unused before it expires: a whole number and a unit,
-such as `90s`, `10m` or `1h`. Empty keeps the default of five minutes. The limit
-is one hour.
+How long an approval, or a user's denial of a call, lasts unused before it
+expires: a whole number and a unit, such as `90s`, `10m` or `1h`. Empty keeps
+the default of five minutes. The limit is one hour.
 
 ### `global.stacklok.experiments.workspace.enabled`
 
@@ -1475,6 +1497,33 @@ gateway presents the captured session on each call. Turns on the auth type in
 Enterprise Manager's connector API and in Connector Gateway, which also needs
 its auth server, Redis and KEK; both halves are needed. Like `workspace`, it has
 no release-channel guard: the opt-in works on every channel, Stable included.
+
+### `global.stacklok.consoleUi.enabled`
+
+**Type:** `bool`
+
+**Default:** `true`
+
+Install the console (`toolhive-cloud-ui`). Set false for an embedded or
+white-labelled deployment whose own UI calls the platform APIs; the console's
+URL guards then no longer apply.
+
+### `global.stacklok.consoleUi.url`
+
+**Type:** `string`
+
+**Default:** `""`
+
+The console's public, browser-reachable URL, for example
+`https://console.example.com`. The console inherits it as
+`toolhive-cloud-ui.betterAuth.url`, and a local `betterAuth.url` wins. Connector
+Gateway inherits it as `connector-gateway.consoleUrl`, which switches on the
+reconnect link in a connector credential prompt and the Connectors page link in
+the gateway's server instructions; a local `connector-gateway.consoleUrl` wins.
+The gateway accepts only an absolute `https` URL, or `http` on a loopback host,
+with no userinfo, query or fragment; an inherited value outside that stops it
+from starting. Workspace inherits it as `workspace.sep.callbackBaseUrl`, where
+the Connector Gateway sign-in returns the browser; a local value wins.
 
 ### `global.stacklok.connectorGateway.enabled`
 
@@ -1616,23 +1665,6 @@ Workspace's Service port, from 1 to 65535. Its Service and the console's
 `workspace.service.port`, which moves the Service alone and fails the render
 while `frontDoorUrl` keeps its default.
 
-### `global.stacklok.consoleUrl`
-
-**Type:** `string`
-
-**Default:** `""`
-
-The console's public, browser-reachable URL, for example
-`https://console.example.com`. The console inherits it as
-`toolhive-cloud-ui.betterAuth.url`, and a local `betterAuth.url` wins. Connector
-Gateway inherits it as `connector-gateway.consoleUrl`, which switches on the
-reconnect link in a connector credential prompt and the Connectors page link in
-the gateway's server instructions; a local `connector-gateway.consoleUrl` wins.
-The gateway accepts only an absolute `https` URL, or `http` on a loopback host,
-with no userinfo, query or fragment; an inherited value outside that stops it
-from starting. Workspace inherits it as `workspace.sep.callbackBaseUrl`, where
-the Connector Gateway sign-in returns the browser; a local value wins.
-
 ### `global.stacklok.primaryIdp.issuer`
 
 **Type:** `string`
@@ -1764,6 +1796,23 @@ once the issuer has users or virtual keys needs the same entry, with
 `binding_claim_previous` set to the old claim, or the directory refuses to
 start.
 
+### `global.stacklok.primaryIdp.clientIdClaim`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Claim that holds the id of the client behind a client-credentials token: `cid`
+on Okta, `client_id`, `azp` or `appid`. Enterprise Manager reads it when a token
+lacks the `subjectClaim` value and its subject is that client id, so the audit
+trail names the client for a pipeline such as Terraform. A person's token never
+takes it. It changes who the trail names, not who may call: admin access still
+comes from groups and roles. Empty uses `cid` on an Okta issuer (okta.com,
+oktapreview.com, okta-emea.com, okta-gov.com, okta.mil), and names no client on
+any other, so such a token carries no actor and an admin write is refused with
+`no_principal`. An Okta custom domain is not recognised, so set it there. Any
+other claim fails the render.
+
 ### `global.stacklok.primaryIdp.allowPrivateIps`
 
 **Type:** `bool`
@@ -1815,11 +1864,13 @@ strings, and fragments are rejected.
 
 **Type:** `bool`
 
-**Default:** `false`
+**Default:** `true`
 
 Enable structured audit events in components that adopt the global audit
-configuration. A local audit block replaces the global block in full. MCPServer
-custom resources require their own audit configuration.
+configuration. On by default, because an audit trail that has to be turned on
+tends to be missing when someone needs it. Set `false` to turn it off for every
+adopter. A local audit block replaces the global block in full. MCPServer custom
+resources require their own audit configuration.
 
 ### `global.stacklok.audit.component`
 
@@ -2034,6 +2085,26 @@ Port for the shared PostgreSQL connection.
 PostgreSQL TLS mode used by adopting components when no local mode is
 configured.
 
+### `global.postgres.database`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Name of the shared database. On a new install set `stacklok`: Enterprise Manager
+and the Registry Server then use one database, the Registry Server in its own
+schema `registry`, so a single database is enough. Setting this key is what
+moves the Registry Server onto the shared database; empty leaves it on its own
+database (`toolhive_registry`, as `thv_user`). Enterprise Manager uses this name
+when its own `database.name` is unset. With both empty, `helm upgrade` and Flux
+keep the name the running Enterprise Manager already uses, and any other render
+fails, because no default name is assumed. On an existing install do not pick a
+new name: set the database Enterprise Manager already runs on (for example
+`enterprise_manager`). Setting this key also switches an existing Registry
+Server to the schema `registry` of that database, which starts empty, so set it
+only once the Registry Server is ready to move; otherwise leave it empty and
+keep the Registry Server's own `upstream.config.database` values.
+
 ### `global.postgres.existingSecret`
 
 **Type:** `string`
@@ -2050,6 +2121,52 @@ local credential configuration.
 **Default:** `"postgres-password"`
 
 Key within the existing Secret containing the PostgreSQL password.
+
+### `global.postgres.migration`
+
+**Type:** `object`
+
+<details>
+<summary>Default value</summary>
+
+```yaml
+existingSecret: ''
+existingSecretKey: postgres-migration-password
+user: enterprise_manager_migrator
+```
+
+</details>
+
+The role that runs schema migrations in the shared database, shared by the
+components that migrate there. Enterprise Manager uses it when its own
+`database.migration.*` values are unset, and the Registry Server logs in as it
+for its migrations once `database` above is set. It needs `CREATEROLE` and
+`CREATE` on the database.
+
+### `global.postgres.migration.user`
+
+**Type:** `string`
+
+**Default:** `"enterprise_manager_migrator"`
+
+Login role that runs schema migrations.
+
+### `global.postgres.migration.existingSecret`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Existing Secret holding the migration role's password under `existingSecretKey`.
+Required while a database host is configured, unless `dynamicAuth` is set.
+
+### `global.postgres.migration.existingSecretKey`
+
+**Type:** `string`
+
+**Default:** `"postgres-migration-password"`
+
+Key within `existingSecret` holding the migration password.
 
 ### `global.postgres.caBundleRef`
 

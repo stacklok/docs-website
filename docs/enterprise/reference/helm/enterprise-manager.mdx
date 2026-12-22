@@ -12,8 +12,8 @@ Configure the Enterprise Manager chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `enterprise-manager`. Chart version: `0.35.0`. Generated from the
-platform source at `v0.35.0`.
+Chart: `enterprise-manager`. Chart version: `0.36.0`. Generated from the
+platform source at `v0.36.0`.
 
 ## Values
 
@@ -179,7 +179,9 @@ Create a ServiceAccount for the pod.
 
 **Default:** `false`
 
-Automatically mount the ServiceAccount's API credentials.
+Automatically mount the ServiceAccount's default API credentials. While
+`grpc.insecure` is `false`, the chart still mounts a projected API-server token
+(`service-callers-apiserver`) to fetch cluster signing keys.
 
 ### `serviceAccount.annotations`
 
@@ -319,13 +321,16 @@ Gateway and AI Gateway call.
 
 ```yaml
 callerAuth:
+  caFile: ''
   clusterOidcIssuer: ''
   credentialSaSubjectAllowlist: []
   enabledModelsSaSubjectAllowlist: []
   gatewaySaSubjectAllowlist: []
   httpSaSubjectAllowlist: []
+  jwksUrl: ''
   meteringSaSubjectAllowlist: []
   saSubjectAllowlist: []
+  tokenFile: ''
   workloadTrustSaSubjectAllowlist: []
 insecure: false
 networkPolicy:
@@ -368,8 +373,10 @@ failures restart the container.
 
 **Default:** `false`
 
-Skip caller authentication on the gRPC port (development only). Restrict access
-with `grpc.networkPolicy` when enabled.
+Skip caller authentication on the gRPC port (development only). Every caller is
+admitted and the AppConfig carries no `auth.serviceCallers`. Restrict access
+with `grpc.networkPolicy` when enabled. The render fails with
+`directory.kek.enabled`.
 
 ### `grpc.callerAuth`
 
@@ -379,20 +386,34 @@ with `grpc.networkPolicy` when enabled.
 <summary>Default value</summary>
 
 ```yaml
+caFile: ''
 clusterOidcIssuer: ''
 credentialSaSubjectAllowlist: []
 enabledModelsSaSubjectAllowlist: []
 gatewaySaSubjectAllowlist: []
 httpSaSubjectAllowlist: []
+jwksUrl: ''
 meteringSaSubjectAllowlist: []
 saSubjectAllowlist: []
+tokenFile: ''
 workloadTrustSaSubjectAllowlist: []
 ```
 
 </details>
 
-Caller authentication for the shared gRPC port. Each module checks its own
-audience and allowlist below.
+Caller authentication for the shared gRPC port. The Directory and Metering
+services verify each caller's projected ServiceAccount token against the cluster
+issuer and the API server's keys, and admit its subject only on the methods of a
+caller entry that names it. By default the chart keeps the legacy
+`directory.*GRPCSAAllowlist` keys in `app-config.yaml` and
+`ENTERPRISE_MANAGER_METERING_GRPC_SA_ALLOWLIST` in the Deployment so rolling
+upgrades and rollbacks keep every replica on a compatible config; setting
+`appConfig.auth.serviceCallers` renders the `auth.serviceCallers` block instead.
+Each list below adds subjects to its caller group ahead of the callers the chart
+derives, and never removes one. Subjects are exact
+`system:serviceaccount:<namespace>:<name>` strings. Entries are rendered through
+`tpl` with `.Release` and `.Values.global`; empty results are dropped. A change
+rolls the pods.
 
 ### `grpc.callerAuth.clusterOidcIssuer`
 
@@ -400,8 +421,44 @@ audience and allowlist below.
 
 **Default:** `""`
 
-Cluster OIDC issuer URL used to verify projected ServiceAccount tokens. Empty
-denies every authenticated gRPC call unless `grpc.insecure` is `true`.
+Cluster OIDC issuer of projected ServiceAccount tokens. Empty reads the issuer
+from the pod's projected API-server ServiceAccount token at startup. It also
+verifies the cluster tokens on the HTTP routes `httpSaSubjectAllowlist` admits.
+
+### `grpc.callerAuth.jwksUrl`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Custom JWKS URL to fetch cluster signing keys from. Empty uses the Kubernetes
+API server's `https://kubernetes.default.svc/openid/v1/jwks`. Applied as a
+pod-scoped environment variable on default installs so `<fullname>-app-config`
+stays compatible with previous-release replicas during rolling upgrades. When
+set to a custom URL, `caFile` defaults to system trust roots and `tokenFile`
+defaults to empty (no bearer token).
+
+### `grpc.callerAuth.caFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of a PEM CA bundle verifying `jwksUrl`. Empty uses the
+projected `kube-root-ca.crt` for the default Kubernetes API endpoint, or system
+trust roots for a custom `jwksUrl`. Mount the file yourself (for example via
+`extraVolumes`).
+
+### `grpc.callerAuth.tokenFile`
+
+**Type:** `string`
+
+**Default:** `""`
+
+Path in the container of a bearer token file presented to `jwksUrl`. Empty uses
+the projected Kubernetes API ServiceAccount token for the default endpoint, or
+sends no `Authorization` header for a custom `jwksUrl`. Mount the file yourself
+if your custom endpoint requires auth.
 
 ### `grpc.callerAuth.saSubjectAllowlist`
 
@@ -409,13 +466,11 @@ denies every authenticated gRPC call unless `grpc.insecure` is `true`.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on the general directory.v1 RPCs, added to
-Directory's known callers: Connector Gateway, AI Gateway v2 and Workspace while
-their global.stacklok toggles install them, each named from its
-global.stacklok.&#60;component&#62;.fullnameOverride, else the release name.
-List a caller here only when it runs under another ServiceAccount. Entries are
-rendered through `tpl`; empty results are dropped. The same holds for every list
-below.
+ServiceAccount subjects added to the `general` entry, the general Directory
+RPCs. Connector Gateway, AI Gateway v2 and Workspace are added while their
+`global.stacklok` toggles install them, each named from its
+`global.stacklok.<component>.fullnameOverride`, else the release name. List a
+caller here only when it runs under another ServiceAccount.
 
 ### `grpc.callerAuth.credentialSaSubjectAllowlist`
 
@@ -423,13 +478,11 @@ below.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call ResolveSecretRef, which returns
-decrypted credentials. Not inherited from saSubjectAllowlist. Connector Gateway
-is added while it is installed, caller authentication is on and
-directory.kek.enabled is true. Empty, with nothing added, refuses only that RPC.
-
-⚠️ Every subject listed here can read credential plaintext. Callers must also
-use grpc.tls.
+ServiceAccount subjects added to the `credential` entry, which calls
+`ResolveSecretRef` and reads decrypted credentials. Connector Gateway is added
+while it is installed, `grpc.insecure` is `false` and `directory.kek.enabled` is
+`true`. Every subject listed here can read credential plaintext. Callers must
+also use `grpc.tls`.
 
 ### `grpc.callerAuth.gatewaySaSubjectAllowlist`
 
@@ -437,11 +490,10 @@ use grpc.tls.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on the install-wide gateway RPCs
-(EnsureConnectorGateway, ListAllConnectors, ListAllIdentityProviders). Connector
-Gateway is added while it is installed and caller authentication is on
-(clusterOidcIssuer set, grpc.insecure off). Empty, with nothing added, refuses
-only those three.
+ServiceAccount subjects added to the `gateway` entry, the install-wide gateway
+RPCs (`EnsureConnectorGateway`, `ListAllConnectors`, `GetConnectorForSetup`,
+`ListAllIdentityProviders`). Connector Gateway is added while it is installed
+and `grpc.insecure` is `false`.
 
 ### `grpc.callerAuth.workloadTrustSaSubjectAllowlist`
 
@@ -449,10 +501,10 @@ only those three.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call GetWorkloadTrustSnapshot. AI Gateway v2
-is added while it is installed, and Connector Gateway while it is installed with
-global.stacklok.connectorGateway.workloadIdentity enabled. Empty, with nothing
-added, denies workload credentials.
+ServiceAccount subjects added to the `workload-trust` entry, which calls
+`GetWorkloadTrustSnapshot`. AI Gateway v2 is added while it is installed, and
+Connector Gateway while it is installed with
+`global.stacklok.connectorGateway.workloadIdentity` enabled.
 
 ### `grpc.callerAuth.meteringSaSubjectAllowlist`
 
@@ -460,9 +512,8 @@ added, denies workload credentials.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on the metering.v1 UsageIngest gRPC surface.
-Connector Gateway is added while it is installed. Empty, with nothing added,
-rejects all callers when the gate is on.
+ServiceAccount subjects added to the `metering` entry, the Metering
+`UsageIngest` service. Connector Gateway is added while it is installed.
 
 ### `grpc.callerAuth.httpSaSubjectAllowlist`
 
@@ -470,12 +521,14 @@ rejects all callers when the gate is on.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed on HTTP routes that accept a cluster
-ServiceAccount token (audience "enterprise-manager"), such as the Gateway
-connectivity poll. Verified against clusterOidcIssuer. Connector Gateway and AI
-Gateway v2 are added while they are installed and poll their connectivity state,
-unless global.stacklok.enterpriseManager.connectivityEnforcement is false.
-Empty, with nothing added, leaves those routes on customer-IdP auth only.
+ServiceAccount subjects added to the `connectivity` entry, which calls HTTP
+routes accepting a cluster ServiceAccount token (audience `enterprise-manager`),
+such as the Gateway connectivity poll. Verified against `clusterOidcIssuer` (or
+the pod's projected token issuer when empty). Connector Gateway and AI Gateway
+v2 are added while they are installed and poll their connectivity state, unless
+`global.stacklok.enterpriseManager.connectivityEnforcement` is `false`. Empty,
+with nothing added, refuses every ServiceAccount caller with 403 while leaving
+customer-IdP auth active.
 
 ### `grpc.callerAuth.enabledModelsSaSubjectAllowlist`
 
@@ -483,10 +536,10 @@ Empty, with nothing added, leaves those routes on customer-IdP auth only.
 
 **Default:** `[]`
 
-ServiceAccount subjects allowed to call GetEnabledModels, the model list AI
-Gateway serves. AI Gateway v2 is added while it is installed. Read only while
-the Directory runs, which runs the model catalog. Without a subject AI Gateway
-is refused every read and never becomes ready.
+ServiceAccount subjects added to the `enabled-models` entry, which calls
+`GetEnabledModels`, the model list AI Gateway serves. AI Gateway v2 is added
+while it is installed. Without a subject AI Gateway is refused every read and
+never becomes ready.
 
 ### `grpc.tls`
 
@@ -702,8 +755,10 @@ Gateway requests for its budgets webhook calls. Empty inherits
 `<name>.<namespace>.budgets` (`<name>` from
 `global.stacklok.enterpriseManager.fullnameOverride`, else the release), while
 the TLS listener is on and AI Gateway calls this receiver with no wiring (see
-`webhookTLS.enabled`). Empty otherwise rejects every webhook call.
-`appConfig.budgetsWebhook.audience` wins over it.
+`webhookTLS.enabled`). Setting a local audience when no caller subject is
+configured (neither derived nor listed in `callerSubjects`) fails the render:
+audience-only mode is not supported. `appConfig.budgetsWebhook.audience` wins
+over it.
 
 ### `webhookAuth.callerSubjects`
 
@@ -711,11 +766,14 @@ the TLS listener is on and AI Gateway calls this receiver with no wiring (see
 
 **Default:** `[]`
 
-ServiceAccount subjects (`system:serviceaccount:<namespace>:<name>`) allowed to
-call; a token with the audience from any other is refused with 403. Empty admits
-AI Gateway v2's ServiceAccount alone while the audience is inherited, and any
-caller with the audience otherwise. `appConfig.budgetsWebhook.callerSubjects`
-(comma-separated) wins over it.
+Additional ServiceAccount subjects (`system:serviceaccount:<namespace>:<name>`)
+allowed to call the budgets and model-access receivers; a token with the
+audience from any other subject is refused with 403. Strictly additive to AI
+Gateway v2's ServiceAccount whenever AI Gateway v2 calls this receiver with no
+wiring (see `webhookTLS.enabled`). Empty with no derived caller refuses every
+webhook call with 403. `appConfig.budgetsWebhook.callerSubjects`
+(comma-separated) wins over `webhookAuth.callerSubjects` for the
+operator-supplied entries.
 
 ### `resources`
 
@@ -871,7 +929,11 @@ the platform admin gate unless a ClusterPlatformRoleBinding condition names that
 issuer in its `issuer` field; a condition without one applies to the primary
 issuer only. An entry with the same issuer URI as the primary (a second audience
 on the same authority) counts as the primary issuer, so conditions without an
-`issuer` grant its callers too.
+`issuer` grant its callers too. Enterprise Manager resolves a caller from an
+issuer to a Directory User on the `binding_claim` of the `directory.issuers`
+entry with the same issuer URI, and treats a caller from an issuer with no such
+entry as no User. The render fails on an entry without an `issuer` or an
+`audience`.
 
 ### `signingConfig`
 
@@ -995,6 +1057,12 @@ logs and counts the would-be refusals, or `enforce`, which refuses with `429` at
 in UTC. `max` defaults to `500`, and `0` fails startup. `retentionPeriods`
 defaults to `3`.
 
+`audit` is the local audit block. It takes only `enabled`, and when it holds a
+key it replaces `global.stacklok.audit` in full. Without it, `enabled` follows
+`global.stacklok.audit.enabled`, and audit is on when neither is set. Audit
+events go to stdout as lines marked `logger=audit`; payload capture does not
+exist for Enterprise Manager.
+
 ### `database`
 
 **Type:** `object`
@@ -1015,9 +1083,9 @@ host: ''
 maxConns: 0
 migration:
   existingSecret: ''
-  existingSecretKey: postgres-migration-password
-  user: enterprise_manager_migrator
-name: enterprise_manager
+  existingSecretKey: ''
+  user: ''
+name: ''
 port: 0
 sslMode: ''
 user: enterprise_manager
@@ -1026,13 +1094,17 @@ user: enterprise_manager
 </details>
 
 PostgreSQL configuration for the directory and other persistent modules.
-Connection fields (`host`, `port`, `sslMode`, `caBundleRef`, `dynamicAuth`) and
-the app password Secret fall back to `global.postgres`. The database `name`, the
-roles (`user`, `migration.user`, `admin.user`), and the migration and admin
-credentials must be set here. Enterprise Manager creates neither the database
-nor the roles: create them on the server, under the default names below or your
-own. Blanking one to `""`, or leaving the migration or admin password Secret
-empty without `dynamicAuth`, fails the render while a host is configured.
+Connection fields (`host`, `port`, `sslMode`, `caBundleRef`, `dynamicAuth`), the
+database `name`, the migration role and its password Secret, and the app
+password Secret fall back to `global.postgres`. The app and admin roles and the
+admin credentials are set here. Enterprise Manager does not create the database
+or the migration role: create them on the server, under the default names below
+or your own. At boot it creates the app and admin login roles that do not exist,
+with the passwords from their Secrets, when the migration role has `CREATEROLE`.
+With `dynamicAuth` it creates none, so you create all three roles and give the
+admin role `BYPASSRLS`. Blanking `user` or `admin.user` to `""`, or leaving the
+migration or admin password Secret empty without `dynamicAuth`, fails the render
+while a host is configured.
 
 ### `database.host`
 
@@ -1055,10 +1127,14 @@ PostgreSQL port. `0` uses `global.postgres.port`, otherwise `5432`.
 
 **Type:** `string`
 
-**Default:** `"enterprise_manager"`
+**Default:** `""`
 
-Name of the Enterprise Manager database. Does not fall back to
-`global.postgres`.
+Name of the Enterprise Manager database. Empty uses `global.postgres.database`;
+with that empty too, `helm upgrade` and Flux keep the name the release's
+Enterprise Manager already runs on. Any other render with a database host fails
+until a name is set (`stacklok` on a new install), because a renderer without
+cluster access, such as Argo CD or `helm template`, cannot read the running
+name.
 
 ### `database.user`
 
@@ -1139,11 +1215,13 @@ role needs `GRANT rds_iam`.
 
 **Type:** `string`
 
-**Default:** `"enterprise_manager_migrator"`
+**Default:** `""`
 
 Database role that runs schema migrations at boot and owns the schemas, usually
-the database owner. Needs `CREATEROLE` to create each module's role. Must differ
-from `user`.
+the database owner. Needs `CREATEROLE` to create each module's role and any
+missing app or admin role. Must differ from `user`. Empty uses
+`global.postgres.migration.user`, which is `enterprise_manager_migrator` unless
+you set it.
 
 ### `database.migration.existingSecret`
 
@@ -1151,16 +1229,19 @@ from `user`.
 
 **Default:** `""`
 
-Secret holding the migration role's password under `existingSecretKey`. Required
-whenever a host is configured, unless `dynamicAuth` is set.
+Secret holding the migration role's password under `existingSecretKey`. Empty
+uses `global.postgres.migration.existingSecret`. Required whenever a host is
+configured, unless `dynamicAuth` is set.
 
 ### `database.migration.existingSecretKey`
 
 **Type:** `string`
 
-**Default:** `"postgres-migration-password"`
+**Default:** `""`
 
-Key within `migration.existingSecret` holding the password.
+Key within `migration.existingSecret` holding the password. Empty uses
+`global.postgres.migration.existingSecretKey` while this chart's Secret is
+unset, else `postgres-migration-password`.
 
 ### `database.admin`
 
@@ -1177,7 +1258,7 @@ user: enterprise_manager_admin
 
 </details>
 
-`BYPASSRLS` role for the directory's cross-user reads and connector deletion.
+Role for the directory's cross-user reads and connector deletion.
 
 ### `database.admin.user`
 
@@ -1185,9 +1266,12 @@ user: enterprise_manager_admin
 
 **Default:** `"enterprise_manager_admin"`
 
-Database role with `BYPASSRLS`. Create it `WITH BYPASSRLS`: Enterprise Manager
-checks the attribute at boot and refuses to start without it. Must differ from
-`user`.
+Database login role for cross-user reads. Enterprise Manager creates it at boot
+when it is missing and the migration role has `CREATEROLE`. A role created with
+`BYPASSRLS` is used as is. Without `BYPASSRLS`, Enterprise Manager grants it
+access through the `directory_admin_role` group role and an `admin_access`
+policy on `directory.connections`, which also needs `CREATEROLE` on the
+migration role. Must differ from `user`.
 
 ### `database.admin.existingSecret`
 

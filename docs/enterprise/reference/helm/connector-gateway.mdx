@@ -12,8 +12,8 @@ Configure the Connector Gateway chart with these Helm values.
 This reference lists values declared in the chart's default `values.yaml`.
 Templates can also accept optional settings and inherited `global` values.
 
-Chart: `connector-gateway`. Chart version: `0.35.0`. Generated from the platform
-source at `v0.35.0`.
+Chart: `connector-gateway`. Chart version: `0.36.0`. Generated from the platform
+source at `v0.36.0`.
 
 ## Values
 
@@ -341,7 +341,9 @@ other issuer.
 JWKS URL the gateway fetches the cluster's signing keys from. Empty uses the API
 server's `https://kubernetes.default.svc/openid/v1/jwks`. The fetch does not go
 through a proxy set in `HTTPS_PROXY`, so the URL must be reachable directly from
-the pod.
+the pod. When set to a custom URL (anything other than the default API-server
+endpoint), blank `caFile` uses system trust roots and blank `tokenFile` sends no
+bearer token.
 
 ### `internalApi.caFile`
 
@@ -349,13 +351,15 @@ the pod.
 
 **Default:** `""`
 
-Path in the container of the PEM CA bundle that verifies `jwksUrl`. Empty uses
-the mounted ServiceAccount CA,
-`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`. The bundle replaces the
-system roots for this fetch, so a key source with a publicly trusted certificate
-needs a bundle that holds its root. Mount the file yourself, for example with
-`extraVolumes`; the gateway refuses to start when it cannot read it or it holds
-no certificate.
+Path in the container of the PEM CA bundle that verifies `jwksUrl`. When
+`jwksUrl` is empty or the default Kubernetes API-server endpoint, empty uses the
+mounted ServiceAccount CA
+(`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`). When `jwksUrl` points
+to a custom key server, empty uses the system trust roots; set `caFile`
+explicitly for a custom endpoint signed by a private CA. A configured bundle
+replaces the system roots for this fetch. Mount the file yourself, for example
+with `extraVolumes`; the gateway refuses to start when it cannot read it or it
+holds no certificate.
 
 ### `internalApi.tokenFile`
 
@@ -363,10 +367,16 @@ no certificate.
 
 **Default:** `""`
 
-Path in the container of the token the gateway presents to `jwksUrl`. Empty uses
-the mounted ServiceAccount token. With `issuer` empty, this token's `iss` is
-also the expected issuer. The gateway refuses to start when it cannot read the
-file.
+Path in the container of the bearer token the gateway presents to `jwksUrl`.
+When `jwksUrl` is empty or the default Kubernetes API-server endpoint, empty
+presents the mounted ServiceAccount token
+(`/var/run/secrets/kubernetes.io/serviceaccount/token`). When `jwksUrl` points
+to a custom key server, empty sends no `Authorization` header so the Kubernetes
+API bearer token is never forwarded; set `tokenFile` explicitly with an
+endpoint-appropriate credential if that endpoint requires authentication. With
+`issuer` empty, the gateway reads `iss` from `tokenFile` if set, or falls back
+locally to the mounted ServiceAccount token without forwarding it outbound. The
+gateway refuses to start when a configured file cannot be read.
 
 ### `telemetry`
 
@@ -557,6 +567,7 @@ aggregation:
     prefixFormat: '{workload}_'
 codeMode:
   enabled: true
+  stepLimit: 10000000
 groupRef: ''
 incomingAuth: {}
 name: connector-gateway
@@ -619,7 +630,7 @@ cannot apply to it. Description-only overrides render.
 
 **Type:** `object`
 
-**Default:** `{"enabled":true}`
+**Default:** `{"enabled":true,"stepLimit":10000000}`
 
 Code mode serves an `execute_tool_script` tool beside the Connector tools,
 listed while the caller has at least one Connector tool. An agent sends it a
@@ -629,14 +640,17 @@ admitted and metered like a direct call. With audit on, the script is one
 `execute_tool_script` event, and each tool call it makes adds
 `workflow_step_started` and `workflow_step_completed` (or
 `workflow_step_failed`) events naming the tool. Set `enabled: false` to turn it
-off. Unset fields take ToolHive's defaults: `stepLimit: 100000`,
-`parallelMaxConcurrency: 10`, `toolCallTimeout: 30s`, `sandbox: true` (each
-script runs in its own process, limited to 128Mi) and `maxConcurrentScripts: 2`
-(shared by every caller of one pod; a script waits for a free slot). Raising
-`maxConcurrentScripts` needs 128Mi more `resources.limits.memory` per script;
-the render fails when the limit leaves the gateway less than 256Mi beside the
-scripts. A script runs for at most one minute. The setting is read at startup;
-the chart rolls the pod when it changes.
+off. `stepLimit` caps the Starlark steps of one script: the chart sets
+`10000000`, about 4s of CPU, because a script that makes a few thousand tool
+calls, such as an organization-wide spend report, takes millions of steps and
+ToolHive's own `100000` stops it after a few dozen calls. Unset fields take
+ToolHive's defaults: `parallelMaxConcurrency: 10`, `toolCallTimeout: 30s`,
+`sandbox: true` (each script runs in its own process, limited to 128Mi) and
+`maxConcurrentScripts: 2` (shared by every caller of one pod; a script waits for
+a free slot). Raising `maxConcurrentScripts` needs 128Mi more
+`resources.limits.memory` per script; the render fails when the limit leaves the
+gateway less than 256Mi beside the scripts. A script runs for at most one
+minute. The setting is read at startup; the chart rolls the pod when it changes.
 
 ### `enterpriseConfig`
 
@@ -675,7 +689,7 @@ each section.
 **Default:** `""`
 
 The console's public URL, for example `https://console.example.com`. Empty
-inherits `global.stacklok.consoleUrl`; a value here wins. It switches on the
+inherits `global.stacklok.consoleUi.url`; a value here wins. It switches on the
 reconnect link in a connector credential prompt: a tool call that needs a
 Connector whose credential is dead gets
 `<consoleUrl>/connectors/<connector id>/connect`. It also puts the Connectors
@@ -1142,8 +1156,9 @@ would be ignored.
 Egress rules (NetworkPolicyEgressRule shape) applied when `allowExternalEgress`
 is `false`. Must cover DNS and every IdP, Directory, backend, Redis and metering
 destination, plus the kube-apiserver when `internalApi.enabled` is true. A
-missing rule fails silently at run time. While the connectivity poller runs, the
-chart adds a rule to Enterprise Manager's `http` port in the release namespace.
+missing rule fails silently at run time. The chart adds a rule to Enterprise
+Manager's pods in the release namespace: its `http` port while the connectivity
+poller runs, and its `webhook-https` port while the approvals experiment is on.
 With the policy enabled, the render fails when this is empty and
 `allowExternalEgress` is `false`, because the pod would have no egress at all.
 
