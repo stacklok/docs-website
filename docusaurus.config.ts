@@ -61,7 +61,6 @@ const config: Config = {
           excludeRoutes: [
             '/search',
             '/theme-preview',
-            '/toolhive/reference/*api',
             '/toolhive/reference/registry-schema-*',
           ],
           routeRules: [
