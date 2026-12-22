@@ -11,13 +11,13 @@ Run `npm run build`, then `npm run serve -- --port 3010 --no-open`.
 
 - ToolHive overview: `/toolhive/reference/api`
 - ToolHive endpoint: `/toolhive/reference/api-endpoints/create-a-new-workload`
-- Enterprise Manager overview: `/platform/enterprise-platform/enterprise-manager-api`
-- Enterprise Manager endpoint: `/platform/reference/enterprise-manager-api/list-users`
+- Enterprise Manager overview: `/enterprise/reference/apis/enterprise-manager`
+- Enterprise Manager endpoint: `/enterprise/reference/apis/enterprise-manager/list-users`
 - Registry Server overview: `/toolhive/reference/registry-api`
-- Connector Gateway overview: `/connector-gateway/api-reference`
-- AI Gateway overview: `/ai-gateway/api-reference`
+- Connector Gateway overview: `/enterprise/reference/apis/connector-gateway`
+- Legacy AI Gateway management overview: `/enterprise/ai-gateway/legacy/api-reference`
 
-Overview URLs and connection guidance remain in place.
+Enterprise API overviews follow the enterprise navigation.
 Endpoints appear under collapsed API categories in the owning product sidebar,
 with resource groups taken directly from specification tags.
 
@@ -28,10 +28,10 @@ regenerates all five API output directories. Generated MDX, JSON, and sidebar fi
 are intended to be checked in; do not edit them by hand:
 
 - `docs/toolhive/reference/api-endpoints/`
-- `docs/platform/reference/enterprise-manager-api/`
+- `docs/enterprise/reference/apis/enterprise-manager/`
 - `docs/toolhive/reference/registry-api-endpoints/`
-- `docs/connector-gateway/reference/api-endpoints/`
-- `docs/ai-gateway/reference/api-endpoints/`
+- `docs/enterprise/reference/apis/connector-gateway/`
+- `docs/enterprise/ai-gateway/legacy/management-api/`
 
 The script normalizes copies of source specs into ignored `.openapi-inputs/`.
 ToolHive retains its localhost base URL. The four service APIs offer an editable

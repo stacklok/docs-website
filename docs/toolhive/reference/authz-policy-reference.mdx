@@ -5,13 +5,82 @@ description:
   annotations available when writing ToolHive authorization policies.
 ---
 
-This page lists the Cedar entity types, actions, attributes, and annotations
-available when writing authorization policies for ToolHive MCP servers. It also
-covers group membership and the HTTP PDP model for external policy decision
-points.
+This page lists the configuration file fields, Cedar entity types, actions,
+attributes, and annotations available when writing authorization policies for
+ToolHive MCP servers. It also covers group membership, request requirements, and
+the HTTP PDP model for external policy decision points.
 
-For conceptual guidance and practical examples, see
-[Cedar policies](../concepts/cedar-policies.mdx).
+For policy patterns and testing, see
+[Write Cedar policies](../concepts/cedar-policies.mdx). The Registry Server uses
+its own Cedar entities and actions, described in
+[Cedar authorization](../guides-registry/authorization-cedar.mdx).
+
+## Configuration file
+
+The Cedar authorization configuration is a JSON or YAML document. The CLI reads
+it from the file you pass to `--authz-config`, and in Kubernetes it lives in a
+ConfigMap, an `MCPAuthzConfig` resource, or inline on the workload.
+
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  policies:
+    - 'permit(principal, action == Action::"call_tool", resource ==
+      Tool::"weather");'
+  entities_json: '[]'
+```
+
+| Field                       | Description                                                                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                   | Configuration format version. Use `'1.0'`.                                                                                                                                                                            |
+| `type`                      | Authorizer type: `cedarv1` for Cedar, or `httpv1` for an [external policy decision point](#http-pdp-porc-mapping).                                                                                                    |
+| `cedar.policies`            | List of Cedar policy strings. Each entry must hold exactly one `permit` or `forbid` statement; ToolHive rejects an entry with more than one.                                                                          |
+| `cedar.entities_json`       | JSON string of [custom static entities](#custom-static-entities). Defaults to `"[]"`. Required when policies use transitive `in` checks against a static entity hierarchy.                                            |
+| `cedar.group_claim_name`    | Claim that holds the caller's groups, such as `https://example.com/groups` or the nested path `realm_access.roles`. See [How groups are resolved](#how-groups-are-resolved).                                          |
+| `cedar.role_claim_name`     | Claim that holds the caller's roles, read in addition to the group claim, such as Entra ID `roles`. See [How groups are resolved](#how-groups-are-resolved).                                                          |
+| `cedar.group_entity_type`   | Cedar entity type for the group and role parents of the principal. Defaults to `THVGroup`. Set it to match the type your `entities_json` hierarchy uses. Namespaced types such as `Platform::Group` aren't supported. |
+| `cedar.multi_valued_claims` | Claims to normalize into both a string and a set. See [Multi-valued claim normalization](#multi-valued-claim-normalization).                                                                                          |
+
+When the embedded authorization server is active, ToolHive also sets
+`cedar.primary_upstream_provider` to the upstream provider whose tokens supply
+the `claim_` attributes. You don't set it in the file. On a VirtualMCPServer,
+choose the provider with
+[`primaryUpstreamProvider`](../guides-vmcp/embedded-auth-server-vmcp.mdx#select-the-primary-upstream-provider).
+
+### Kubernetes field names
+
+On MCPServer, MCPRemoteProxy, and VirtualMCPServer resources, the `authzConfig`
+block carries the claim settings in camelCase, and inline policies as
+`inline.policies` and `inline.entitiesJson`:
+
+| Configuration file field    | `authzConfig` field |
+| --------------------------- | ------------------- |
+| `cedar.group_claim_name`    | `groupClaimName`    |
+| `cedar.role_claim_name`     | `roleClaimName`     |
+| `cedar.group_entity_type`   | `groupEntityType`   |
+| `cedar.multi_valued_claims` | `multiValuedClaims` |
+
+For example, this MCPServer reads groups from a namespaced claim and roles from
+Entra ID's `roles` claim:
+
+```yaml title="MCPServer resource"
+spec:
+  authzConfig:
+    type: inline
+    groupClaimName: https://example.com/groups
+    roleClaimName: roles
+    inline:
+      policies:
+        - 'permit(principal in THVGroup::"mcp-developers", action, resource);'
+```
+
+With `type: configMap`, a `groupClaimName`, `roleClaimName`, or
+`groupEntityType` value set on `authzConfig` overrides the same setting in the
+ConfigMap. `multiValuedClaims` overrides the ConfigMap's `multi_valued_claims`
+only when the list is non-empty, so an empty list keeps the ConfigMap's value.
+For the full field list, see the
+[MCPServer CRD reference](./crds/mcpserver.mdx).
 
 ## Cedar entity types
 
@@ -30,6 +99,7 @@ automatically.
 | `FeatureType` | `FeatureType::"<feature>"`    | A feature category entity. Values: `tool`, `prompt`, `resource`. Not currently used for authorization; list operations are handled via [response filtering](#list-operation-filtering) |
 | `THVGroup`    | `THVGroup::"<group_name>"`    | A group membership entity. Used with Cedar's `in` operator for [group-based policies](#group-membership)                                                                               |
 | `Backend`     | `Backend::"<backend_id>"`     | The backend a tool came from on a VirtualMCPServer. Used with Cedar's `in` operator for [backend-scoped policies](#backend-scoped-tools-on-a-virtualmcpserver)                         |
+| `MCP`         | `MCP::"<server_name>"`        | The MCP server that owns the tool, prompt, or resource. Used with Cedar's `in` operator for [server-scoped policies](#server-scoped-resources)                                         |
 
 ## Cedar actions
 
@@ -46,6 +116,10 @@ These actions are evaluated against your Cedar policies:
 | `Action::"get_prompt"`    | `prompts/get`    | Retrieve a specific prompt    |
 | `Action::"read_resource"` | `resources/read` | Read a specific data resource |
 | `Action::"get_skill"`     | `skills/get`     | Retrieve a specific skill     |
+
+The `Action::"read_tool"` action controls whether a tool appears in `tools/list`
+responses without allowing it to be called. See
+[List operation filtering](#list-operation-filtering).
 
 Several other MCP methods act on a capability that the actions above already
 govern. They are authorized against that capability rather than through actions
@@ -104,17 +178,6 @@ authorized, so a rule like `when { context.arg_env == "dev" }` denies these
 methods rather than matching them. Grant them with a rule that does not test
 arguments.
 
-:::info[Changed in v0.51.0]
-
-Before v0.51.0, `completion/complete` and `subscriptions/listen` were
-always-allowed and bypassed the authorizer entirely. Existing `get_prompt` and
-`read_resource` policies now govern completion and subscription access as well.
-If your deployment relied on the previous behavior, review policies for prompts
-and resources whose completions or subscriptions should stay reachable, and add
-a rule for each resource-template URI that clients complete against.
-
-:::
-
 ### List operations
 
 List methods (`tools/list`, `prompts/list`, `resources/list`,
@@ -153,23 +216,44 @@ The principal entity (`Client::`) receives all JWT claims from the access token
 with a `claim_` prefix. Any claim in the token becomes an attribute you can
 reference in policies.
 
+With the embedded authorization server, the claims come from the primary
+upstream provider's access token, and any claim that token omits is filled from
+the same provider's ID token. The following claims are never filled from the ID
+token:
+
+- Claims that describe the token itself: `iss`, `aud`, `exp`, `nbf`, `iat`,
+  `jti`, `nonce`, `at_hash`, `c_hash`, `s_hash`, `azp`, `sid`, `client_id`,
+  `typ`, `token_use`, `uti`, `rh`, `idtyp`, `ver`, `cnf`, `appid`, `appidacr`,
+  `azpacr`, `cid`, `gty`, `allowed-origins`, `session_state`, `xms_cc`, and
+  `acrs`
+- The delegated grant: `scope`, `scp`, `act`, `may_act`, and
+  `authorization_details`
+- `sub`
+
+Group and role claims follow the rule in
+[How groups are resolved](#how-groups-are-resolved). For how the fill works, see
+[Claims from the upstream ID token](../concepts/cedar-policies.mdx#claims-from-the-upstream-id-token).
+
 ### Common principal attributes
 
-| Attribute      | Source       | Cedar type     | Description                                                       |
-| -------------- | ------------ | -------------- | ----------------------------------------------------------------- |
-| `claim_sub`    | JWT `sub`    | String         | Subject identifier (also used as the entity ID)                   |
-| `claim_name`   | JWT `name`   | String         | Display name                                                      |
-| `claim_email`  | JWT `email`  | String         | Email address                                                     |
-| `claim_roles`  | JWT `roles`  | Set of Strings | Role memberships                                                  |
-| `claim_groups` | JWT `groups` | Set of Strings | Group memberships                                                 |
-| `claim_role`   | JWT `role`   | String         | Single role (some identity providers use this instead of `roles`) |
-| `claim_<key>`  | JWT `<key>`  | Varies         | Any other JWT claim                                               |
+| Attribute       | Source                           | Cedar type     | Description                                                                                                              |
+| --------------- | -------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `claim_sub`     | JWT `sub`                        | String         | Subject identifier (also used as the entity ID)                                                                          |
+| `claim_name`    | JWT `name`                       | String         | Display name                                                                                                             |
+| `claim_email`   | JWT `email`                      | String         | Email address                                                                                                            |
+| `claim_roles`   | JWT `roles`                      | Set of Strings | Role memberships                                                                                                         |
+| `claim_groups`  | JWT `groups`                     | Set of Strings | Group memberships                                                                                                        |
+| `claim_role`    | JWT `role`                       | String         | Single role (some identity providers use this instead of `roles`)                                                        |
+| `claim_<key>`   | JWT `<key>`                      | Varies         | Any other JWT claim                                                                                                      |
+| `thv_client_id` | Presented token `client_id`      | String         | The MCP client that presented the token to ToolHive, regardless of which upstream token supplies the `claim_` attributes |
+| `thv_scopes`    | Presented token `scope` or `scp` | Set of Strings | Scopes granted to the presented token                                                                                    |
 
 :::tip
 
 The exact attributes available depend on your identity provider and token
-configuration. Check your access token's claims to see what's available. Every
-claim becomes a `claim_`-prefixed attribute automatically.
+configuration. Check your access token's claims to see what's available; with
+the embedded authorization server, check the upstream ID token's claims too.
+Every claim becomes a `claim_`-prefixed attribute automatically.
 
 Every `claim_`-prefixed attribute is available on both the principal and the
 context, so `principal.claim_email` and `context.claim_email` read the same
@@ -183,8 +267,7 @@ value. Use whichever reads more naturally in your policy.
 | -------------------- | -------------------------------------------- |
 | String               | `String`                                     |
 | Boolean              | `Bool`                                       |
-| Integer              | `Long`                                       |
-| Float                | `Decimal`                                    |
+| Number               | `Decimal`                                    |
 | Array of strings     | `Set` of `String` values                     |
 | Array of mixed types | `Set` (each element converted individually)  |
 | Object (nested map)  | `Record` (each field converted individually) |
@@ -196,6 +279,15 @@ subject of an [RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693)
 delegation `act` claim. Nesting deeper than 10 levels is dropped rather than
 converted, since claim values can originate from an unverified upstream token.
 
+Claims keep the JSON type the token sends. Numeric claims such as `auth_time`
+are `Decimal` values, which you compare with decimal methods, as in
+`principal.claim_auth_time.greaterThan(decimal("1700000000.0"))`; a `decimal`
+literal needs a decimal point. Some providers send `email_verified` as the
+string `"true"`, which you compare with
+`principal.claim_email_verified == "true"`. Using a claim as the wrong type is
+an evaluation error, and ToolHive denies the request even when another policy
+permits it.
+
 ### Multi-valued claim normalization
 
 OAuth scope claims can arrive in two shapes depending on the identity provider:
@@ -204,10 +296,10 @@ a space-delimited string (`"read write admin"`) or a JSON array
 on scope values have to handle both shapes, or fail closed when the shape
 changes.
 
-Starting in v0.41.0, the Cedar authorizer config accepts a `multi_valued_claims`
-list. Naming a claim in this list changes how the authorizer exposes it: a new
-set-shaped `claimset_<name>` attribute becomes available, and the existing
-`claim_<name>` attribute is normalized to a canonical space-delimited string:
+The Cedar authorizer config accepts a `multi_valued_claims` list. Naming a claim
+in this list changes how the authorizer exposes it: a new set-shaped
+`claimset_<name>` attribute becomes available, and the existing `claim_<name>`
+attribute is normalized to a canonical space-delimited string:
 
 | Attribute         | Cedar type     | How to use                                                            |
 | ----------------- | -------------- | --------------------------------------------------------------------- |
@@ -215,7 +307,7 @@ set-shaped `claimset_<name>` attribute becomes available, and the existing
 | `claim_<name>`    | String         | Canonical space-delimited form, for `like` or `==`                    |
 
 ```yaml title="cedar-config.yaml"
-version: 1
+version: '1.0'
 type: cedarv1
 cedar:
   # highlight-next-line
@@ -230,6 +322,11 @@ cedar:
         principal.claimset_scope.contains("mcp:tools")
       };
 ```
+
+On Kubernetes, you can also set the list with the `multiValuedClaims` field of
+`authzConfig` on MCPServer, MCPRemoteProxy, and VirtualMCPServer resources. When
+the field is non-empty, it overrides the `multi_valued_claims` list in the
+referenced ConfigMap.
 
 Only list claims whose element values contain no spaces (for example, OAuth
 scopes per
@@ -258,16 +355,16 @@ type provides a different set of attributes on the resource entity.
 
 When a client calls a tool, the resource entity (`Tool::`) has these attributes:
 
-| Attribute         | Type   | Description                                                                     |
-| ----------------- | ------ | ------------------------------------------------------------------------------- |
-| `name`            | String | The tool name                                                                   |
-| `operation`       | String | Always `"call"`                                                                 |
-| `feature`         | String | Always `"tool"`                                                                 |
-| `readOnlyHint`    | Bool   | From [tool annotations](#tool-annotation-attributes), if the MCP server sets it |
-| `destructiveHint` | Bool   | From tool annotations, if set                                                   |
-| `idempotentHint`  | Bool   | From tool annotations, if set                                                   |
-| `openWorldHint`   | Bool   | From tool annotations, if set                                                   |
-| `arg_<key>`       | Varies | Tool argument values (see [argument preprocessing](#argument-preprocessing))    |
+| Attribute         | Type   | Description                                                                  |
+| ----------------- | ------ | ---------------------------------------------------------------------------- |
+| `name`            | String | The tool name                                                                |
+| `operation`       | String | Always `"call"`                                                              |
+| `feature`         | String | Always `"tool"`                                                              |
+| `readOnlyHint`    | Bool   | From [tool annotations](#tool-annotation-attributes), or the MCP default     |
+| `destructiveHint` | Bool   | From tool annotations, or the MCP default                                    |
+| `idempotentHint`  | Bool   | From tool annotations, or the MCP default                                    |
+| `openWorldHint`   | Bool   | From tool annotations, or the MCP default                                    |
+| `arg_<key>`       | Varies | Tool argument values (see [argument preprocessing](#argument-preprocessing)) |
 
 ### Prompt get attributes (`prompts/get`)
 
@@ -335,7 +432,7 @@ these attributes:
 
 MCP servers can declare behavioral hints on their tools through
 [annotations](https://modelcontextprotocol.io/docs/specification/2025-06-18/server/tools#annotations).
-ToolHive caches these annotations from `tools/list` responses and makes them
+ToolHive records these annotations from `tools/list` responses and makes them
 available as resource attributes during `tools/call` authorization.
 
 | Attribute         | Type | Meaning when `true`                                                              | Meaning when `false`                                           |
@@ -345,17 +442,57 @@ available as resource attributes during `tools/call` authorization.
 | `idempotentHint`  | Bool | Calling the tool multiple times with the same arguments produces the same result | Repeated calls may have different effects                      |
 | `openWorldHint`   | Bool | The tool interacts with external systems outside the MCP server's control        | The tool operates only within a closed, controlled environment |
 
-:::warning[Annotations may be absent]
+### Default values for undeclared hints
 
-Not all MCP servers set all annotation fields. An annotation attribute is only
-present on the resource entity when the MCP server explicitly sets it. If a tool
-omits an annotation, that attribute does not exist on the entity.
+On every `tools/call`, the resource entity carries all four hints. A hint the
+tool declares keeps its value, and each hint it doesn't declare takes the MCP
+default, which describes the riskiest kind of tool:
 
-Always use Cedar's `has` operator to check for the presence of an annotation
-before accessing its value. Without `has`, accessing a missing attribute causes
-a Cedar evaluation error, which ToolHive treats as a deny.
+| Attribute         | Default when undeclared                                        |
+| ----------------- | -------------------------------------------------------------- |
+| `readOnlyHint`    | `false`                                                        |
+| `destructiveHint` | `true`, or `false` when the tool declares `readOnlyHint: true` |
+| `idempotentHint`  | `false`                                                        |
+| `openWorldHint`   | `true`                                                         |
 
-:::
+This means a `forbid` on `destructiveHint == true` also denies every tool that
+declares neither `destructiveHint` nor `readOnlyHint: true`, and a `permit` that
+matches a default value (such as `readOnlyHint == false`) also admits tools that
+declare nothing.
+
+During [list operation filtering](#list-operation-filtering), ToolHive applies
+no defaults: an annotation attribute is present only when the tool declares it.
+Use Cedar's `has` operator in annotation-based policies so they evaluate cleanly
+in both cases. Without `has`, accessing a missing attribute causes a Cedar
+evaluation error, which ToolHive treats as a deny.
+
+### Hints are scoped to the MCP session
+
+These session rules apply to ToolHive's container and remote-server proxies,
+including MCPServer and MCPRemoteProxy resources. vMCP's own authorization uses
+annotations from its aggregated backend tool view and doesn't require the
+calling client to list tools first.
+
+The proxies record hints separately for each MCP session, identified by the
+caller's identity together with the `Mcp-Session-Id` header (or the session
+parameter of the legacy SSE transport). A `tools/call` uses the hints from the
+most recent `tools/list` in its own session. The call gets the default values
+for every hint when:
+
+- The session hasn't called `tools/list`.
+- The request carries no session ID, or conflicting ones.
+- The request uses the stateless `2026-07-28` protocol revision.
+- The session was evicted from ToolHive's record, which keeps the 4,096 most
+  recently used sessions per proxy.
+
+When a proxy applies default hints, permits requiring a non-default value (such
+as `readOnlyHint == true`) don't match. This affects proxy callers that don't
+list tools in the same session, including `thv mcp call`, a Virtual MCP Server
+(vMCP) placed in front of the MCP server, and clients of stateless servers.
+Permits that match default hints can still allow these calls. For callers that
+need non-default hints, permit by tool name or claims, or declare the hints for
+trusted tools in [custom static entities](#custom-static-entities), which take
+precedence over the hints a session reports.
 
 ### The `has` operator
 
@@ -389,7 +526,9 @@ permit(
 Annotations are sourced exclusively from the MCP server's `tools/list` response,
 not from the client's `tools/call` request. This prevents a malicious client
 from setting `readOnlyHint: true` on a destructive tool to bypass
-annotation-based policies.
+annotation-based policies. Hint values you declare in
+[custom static entities](#custom-static-entities) override what the MCP server
+reports.
 
 ## Context attributes
 
@@ -415,6 +554,10 @@ resource.arg_location == "New York"
 context.arg_location == "New York"
 ```
 
+If you pin an entity attribute in
+[custom static entities](#custom-static-entities), the entity uses your value
+and the context keeps the request value.
+
 ## Group membership
 
 ToolHive automatically extracts group claims from JWT tokens and creates parent
@@ -423,16 +566,55 @@ Cedar's `in` operator. The parent entity type is `THVGroup`.
 
 ### How groups are resolved
 
-ToolHive checks the following JWT claim names in order and uses the first one
-found:
+ToolHive builds the principal's groups from two sources and merges them.
 
-1. Custom claim name (if configured via `group_claim_name` in Cedar config)
-2. `groups` -- Microsoft Entra ID, Okta, Auth0, PingIdentity
-3. `roles` -- Keycloak
-4. `cognito:groups` -- AWS Cognito
+The group claim is the first of these that the token carries:
 
-The claim value must be an array of strings. Each string becomes a `THVGroup`
-entity, and the principal is added as a child of each group.
+1. The claim named in `group_claim_name`, if set
+2. `groups` (Microsoft Entra ID, Okta, Auth0, PingIdentity)
+3. `roles` (Keycloak)
+4. `cognito:groups` (AWS Cognito)
+
+A configured `group_claim_name` takes priority over the defaults but doesn't
+replace them: when the token lacks that claim, ToolHive checks the defaults in
+order. A claim that's present with an empty list counts as found and stops the
+search.
+
+The role claim is read only when `role_claim_name` is set. Its values are added
+to the groups from the group claim, and duplicates are removed. Without
+`role_claim_name`, a `roles` claim contributes groups only when it's the first
+default claim found, so a token that carries both `groups` and `roles` yields
+only the `groups` values. Set `role_claim_name: roles` to use both, as Microsoft
+Entra ID app roles require when the tenant also emits group claims. Roles and
+groups share the same entity type, so `principal in THVGroup::"<ROLE>"` matches
+either:
+
+```yaml title="authz-config.yaml"
+version: '1.0'
+type: cedarv1
+cedar:
+  group_claim_name: groups
+  role_claim_name: roles
+  policies:
+    - 'permit(principal in THVGroup::"mcp-developers", action, resource);'
+  entities_json: '[]'
+```
+
+A claim name matches a top-level claim first, so URI-style names such as
+`https://example.com/groups` work as written. Otherwise, a dot-separated name
+such as `realm_access.roles` reads a nested claim. The claim value must be an
+array of strings; a claim of any other type is ignored. Each value becomes a
+`THVGroup` entity (or the type set in `group_entity_type`), and the principal is
+added as a child of each.
+
+With the embedded authorization server, group and role claims come from one
+token. If the upstream access token carries a list, even an empty one, under any
+of these claim names or the configured `role_claim_name`, ToolHive fills none of
+them from the upstream ID token; a null or non-list value doesn't count. When
+the access token carries none of them, they all come from the ID token, so with
+`group_claim_name` set, the ID token's list under that claim becomes the user's
+groups. See
+[Claims from the upstream ID token](../concepts/cedar-policies.mdx#claims-from-the-upstream-id-token).
 
 ### Group policy examples
 
@@ -453,34 +635,6 @@ permit(
   resource
 );
 ```
-
-### Configuring a custom group claim
-
-If your identity provider uses a non-standard claim name for groups (for
-example, Auth0 namespaced claims), configure it in the Cedar authorization
-config:
-
-```yaml title="authz-config.yaml"
-version: '1.0'
-type: cedarv1
-cedar:
-  group_claim_name: 'https://example.com/groups'
-  policies:
-    - 'permit(principal in THVGroup::"admins", action, resource);'
-  entities_json: '[]'
-```
-
-### How roles are resolved
-
-In addition to group claims, ToolHive can extract role claims from a separate
-JWT field when `role_claim_name` is configured. This is useful when your
-identity provider separates group membership from application roles (for
-example, Microsoft Entra ID uses `groups` for directory groups and `roles` for
-app roles).
-
-When `role_claim_name` is set, ToolHive extracts the claim value and creates
-`THVGroup` parent entities for the principal, following the same pattern as
-group claims. Both groups and roles use the `THVGroup` entity type.
 
 ### Server-scoped resources
 
@@ -563,13 +717,32 @@ composite tools separately by their `Tool` entity.
 Tool and prompt arguments are converted to Cedar-compatible types with an `arg_`
 prefix. The conversion rules depend on the argument's Go type:
 
-| Argument type           | Cedar attribute     | Cedar type           | Example                               |
-| ----------------------- | ------------------- | -------------------- | ------------------------------------- |
-| String                  | `arg_<key>`         | String               | `resource.arg_location == "NYC"`      |
-| Boolean                 | `arg_<key>`         | Bool                 | `resource.arg_verbose == true`        |
-| Integer                 | `arg_<key>`         | Long                 | `resource.arg_limit == 10`            |
-| Float                   | `arg_<key>`         | Decimal              | `resource.arg_threshold == 0.95`      |
-| Complex (object, array) | `arg_<key>_present` | Bool (always `true`) | `resource.arg_config_present == true` |
+| Argument type           | Cedar attribute     | Cedar type           | Example                                 |
+| ----------------------- | ------------------- | -------------------- | --------------------------------------- |
+| String                  | `arg_<key>`         | String               | `resource.arg_location == "NYC"`        |
+| Boolean                 | `arg_<key>`         | Bool                 | `resource.arg_verbose == true`          |
+| Number                  | `arg_<key>`         | Decimal              | `resource.arg_limit == decimal("10.0")` |
+| Complex (object, array) | `arg_<key>_present` | Bool (always `true`) | `resource.arg_config_present == true`   |
+
+Every JSON number, including a whole number such as `10`, becomes a `Decimal`.
+Compare it with a `decimal` literal, which needs a decimal point, or with
+decimal methods such as `lessThanOrEqual`. A comparison with a whole-number
+literal, such as `resource.arg_limit == 10`, never matches.
+
+A `Decimal` holds at most four fractional digits and values up to about
+±922337203685477.5. A number outside these limits, such as `1000.00001`, becomes
+a marker value: `==` against it is always false, and a decimal method on it is
+an evaluation error, which denies the request.
+
+When authorization is enabled on an MCP server, ToolHive refuses a `tools/call`
+or `prompts/get` request whose arguments contain a number that a 64-bit float
+can't represent exactly. This covers integers beyond ±2^53, decimals that need
+more than about 15 to 17 significant digits, and numeric literals longer than 1
+KiB. The client gets HTTP 400 with JSON-RPC error `-32600 Invalid Request`, and
+the proxy logs a warning with `reason=inexact_number`. Values such as `0.1`,
+`1e2`, and `9007199254740992` are accepted. Send large integer IDs, nanosecond
+timestamps, and high-precision decimals as JSON strings, and compare them as
+strings in your policies. This check doesn't apply to vMCP.
 
 Complex argument types (objects, nested arrays) cannot be represented directly
 in Cedar. Instead, ToolHive creates a boolean `arg_<key>_present` attribute set
@@ -612,7 +785,7 @@ corresponding individual-access action:
 
 | List method                | Per-item check uses                                                                              |
 | -------------------------- | ------------------------------------------------------------------------------------------------ |
-| `tools/list`               | `Action::"call_tool"` against each `Tool::"<name>"`                                              |
+| `tools/list`               | `Action::"call_tool"` (or `Action::"read_tool"`) against each `Tool::"<name>"`                   |
 | `prompts/list`             | `Action::"get_prompt"` against each `Prompt::"<name>"`                                           |
 | `resources/list`           | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"`                             |
 | `resources/templates/list` | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"` built from the URI template |
@@ -625,8 +798,9 @@ per-item check uses the [sanitized](#resource-uri-sanitization) entity ID, while
 the original URI (or URI template) remains available via the `resource.uri`
 attribute. Skill URIs are used verbatim as the entity ID.
 
-Filtered resource template responses are served with
-`Cache-Control: private, no-store` so a shared HTTP cache cannot replay one
+Filtered `tools/list`, `prompts/list`, `resources/list`, and
+`resources/templates/list` responses are served with
+`Cache-Control: private, no-store` so a shared HTTP cache can't replay one
 caller's filtered view to a different caller.
 
 :::note
@@ -634,11 +808,39 @@ caller's filtered view to a different caller.
 Because list responses are filtered using `call_tool`, `get_prompt`,
 `read_resource`, and `get_skill` policies, an item only appears in a list
 response when the corresponding individual-access policy permits it. For
-example, if no `call_tool` policy permits a given tool, that tool won't appear
-in `tools/list` responses. A `skills/list` response with no matching `get_skill`
-permit returns an empty list rather than a 403.
+example, if no `call_tool` or `read_tool` policy permits a given tool, that tool
+won't appear in `tools/list` responses. A `skills/list` response with no
+matching `get_skill` permit returns an empty list rather than a 403.
 
 :::
+
+### Control tool visibility with `read_tool`
+
+Use `Action::"read_tool"` to list a tool that a caller can't call
+unconditionally, or to hide a tool the caller could otherwise call. A tool
+appears in `tools/list` when either of these is true:
+
+- The `call_tool` check allows it and no `forbid` scoped to `read_tool` matches.
+- The `read_tool` check allows it and no `forbid` for `call_tool` matches.
+
+A `read_tool` permit never allows a call. For example, a `call_tool` permit that
+checks the tool's arguments can't match during list filtering, because a list
+has no arguments. Add a `read_tool` permit so the tool stays visible:
+
+```text
+permit(
+  principal,
+  action == Action::"read_tool",
+  resource == Tool::"query_database"
+);
+```
+
+A `read_tool` policy must name the action in its scope, with `==`, `in`, or a
+set. Unscoped permits aren't included in the `read_tool` check, but can still
+grant visibility by permitting `call_tool`. A `forbid` that mentions `read_tool`
+only in its conditions hides nothing (ToolHive logs a warning when it loads
+one). A policy set with no `read_tool` policies lists exactly the tools that
+`call_tool` policies permit.
 
 ## Custom static entities
 
@@ -658,35 +860,74 @@ cedar:
         action == Action::"call_tool",
         resource
       ) when {
-        resource.owner == principal.claim_sub
+        resource has owner && resource.owner == principal.claim_sub
       };
   entities_json: |
     [
       {
-        "uid": "Tool::weather",
+        "uid": { "type": "Tool", "id": "weather" },
         "attrs": {
           "owner": "user123",
           "department": "engineering"
-        }
+        },
+        "parents": []
       },
       {
-        "uid": "Tool::billing",
+        "uid": { "type": "Tool", "id": "billing" },
         "attrs": {
           "owner": "finance-bot",
           "department": "finance"
-        }
+        },
+        "parents": []
       }
     ]
 ```
 
-:::warning
+Each entity needs a `uid` object with `type` and `id`, plus `attrs` and
+`parents` (which can be empty). Guard static attributes with `has` in your
+policies, because entities that you don't declare don't have them.
 
-Static entity attributes are merged with dynamic attributes at evaluation time.
-The dynamic attributes (`name`, `operation`, `feature`, and any `arg_` or
-annotation attributes) always take precedence over static ones. Don't define
-static attributes using reserved names.
+When a static entity has the same UID as an entity ToolHive builds for a
+request, ToolHive merges the two. Parents from both apply, and for attributes,
+the static value wins: token claims, tool arguments, and server-reported
+annotations can't override an attribute you declare. Declaring an attribute with
+a name ToolHive also sets, such as a
+[tool annotation](#tool-annotation-attributes) hint, pins its value for every
+request. The context record isn't affected.
 
-:::
+## Request requirements
+
+When Cedar authorization is enabled, every MCP `POST` request must identify its
+body as JSON. Use `Content-Type: application/json`; media type matching is
+case-insensitive, and parameters such as `charset=utf-8` are accepted. A missing
+header, a non-JSON media type, or a near match such as `application/json-rpc`
+returns `400 Invalid or malformed MCP request` before ToolHive forwards the
+request.
+
+ToolHive reads MCP request bodies as UTF-8. It returns `400` for a `POST` that
+declares a charset other than UTF-8 or US-ASCII, declares an empty or ambiguous
+charset, or carries a `Content-Encoding` such as `gzip`. It rejects a body that
+isn't valid UTF-8 as malformed.
+
+This requirement applies to the transparent proxy and standard MCP endpoints. If
+a backend also exposes non-MCP form or upload endpoints, route those endpoints
+outside a Cedar-enabled transparent proxy.
+
+## Optimizer meta-tools
+
+When the [optimizer](../guides-vmcp/optimizer.mdx) is enabled on a
+VirtualMCPServer with Cedar authorization, your `call_tool` policies on backend
+tools also govern the optimizer's `find_tool` and `call_tool` meta-tools. You
+don't write policies for the meta-tools themselves.
+
+| Request                              | How Cedar applies                                                                             |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `tools/list`                         | The meta-tools pass through filtering; backend tools are filtered as usual                    |
+| `tools/call` of the `call_tool` tool | Cedar reads the inner `tool_name` argument and authorizes that backend tool before running it |
+| `tools/call` of the `find_tool` tool | Cedar filters the search results, so callers can't discover tools they aren't allowed to call |
+
+Because default deny applies to every backend tool routed through `call_tool`,
+make sure your policies permit each backend tool that optimizer users need.
 
 ## HTTP PDP PORC mapping
 
@@ -727,14 +968,31 @@ Context fields are optional and controlled by the `context` configuration:
 | MPE           | `claim_mapping: "mpe"`      | `sub`, `mroles`, `mgroups`, `scopes`, `mclearance`, `mannotations` | Manetu PolicyEngine                         |
 | Standard OIDC | `claim_mapping: "standard"` | `sub`, `roles`, `groups`, `scopes`                                 | Generic PDPs expecting standard OIDC claims |
 
+### HTTP PDP tool list visibility
+
+When ToolHive filters a `tools/list` response, it asks the PDP whether the
+caller can see each tool. By default, it sends the `mcp:tool:call` operation for
+each tool, so a tool appears in the list only when the caller can call it.
+
+Set `forward_tool_read: true` alongside `claim_mapping` to send `mcp:tool:read`
+instead. In an authorization config file, the option goes under the `pdp` key;
+in an `MCPAuthzConfig` resource, it goes under `spec.config`. Your PDP then
+decides visibility on its own, and ToolHive doesn't fall back to an
+`mcp:tool:call` check when the PDP denies or fails a read check. Enable this
+option only if your PDP answers `mcp:tool:read`. An `mcp:tool:read` permit never
+allows a `tools/call` request.
+
+One 30-second deadline covers the whole list. ToolHive hides any tool it hasn't
+checked when the deadline passes and logs a warning.
+
 ## Next steps
 
-- Learn practical policy patterns and profiles in
-  [Cedar policies](../concepts/cedar-policies.mdx)
+- Learn policy patterns and how to test them in
+  [Write Cedar policies](../concepts/cedar-policies.mdx)
 - Set up authorization for [CLI-managed MCP servers](../guides-cli/auth.mdx) or
   [Kubernetes-deployed MCP servers](../guides-k8s/authorization-k8s.mdx)
 - Follow the end-to-end
-  [Role-based authorization with Okta](../integrations/okta.mdx) tutorial
+  [Role-based authorization with Okta](../guides-k8s/okta.mdx) tutorial
 
 ## Related information
 

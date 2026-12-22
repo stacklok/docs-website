@@ -1,0 +1,322 @@
+---
+title: Connect your identity provider
+sidebar_label: Connect your identity provider
+description:
+  Configure your identity provider so the Stacklok Enterprise platform
+  components can authenticate users and validate their requests.
+---
+
+Stacklok Enterprise authenticates every request through your identity provider.
+Configure the issuer, audiences, scopes, and claims that the platform components
+validate in access tokens.
+
+This page covers the Enterprise Manager, the console, both gateways, and the
+Registry Server. Configure identity for individual MCP servers through
+[enterprise authorization](../toolhive/authorization/index.mdx).
+
+You need an OIDC-compatible identity provider where you can create authorization
+servers, OAuth client applications, custom scopes, and custom claims.
+
+## What each component expects
+
+Every component verifies the access token locally: it must be a signed JSON Web
+Token (JWT) from the issuer configured on the component. Beyond that, each
+component checks a different combination of audience, scope, and claims.
+
+| Component                                                        | What the component verifies                                                                                                                                                                 |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Enterprise Manager](../architecture.mdx#the-enterprise-manager) | Issuer, the platform audience, and the configured scope                                                                                                                                     |
+| [AI Gateway](./ai-gateway.mdx)                                   | Issuer and the platform audience, plus an optional scope                                                                                                                                    |
+| [Connector Gateway](./connector-gateway.mdx) control plane       | Issuer, the platform audience, and the client claim of the console's OAuth client                                                                                                           |
+| [Registry Server](../../toolhive/guides-registry/index.mdx)      | Issuer, the platform audience, and the role and group claims used for bindings                                                                                                              |
+| [MCP servers](../toolhive/authorization/quickstart-entra.mdx)    | Issuer and an audience that matches the server's `MCPOIDCConfig`, plus the role and group claims that [enterprise authorization](../toolhive/authorization/index.mdx) policies bind against |
+
+The console signs browser users in through the authorization code flow on its
+server side and checks no audience itself. It sends the user's access token to
+the Enterprise Manager, the AI Gateway, the Connector Gateway control plane, and
+the Registry Server. The Stacklok CLI obtains tokens through the Proof Key for
+Code Exchange (PKCE) flow and sends the same access token to the Enterprise
+Manager and the AI Gateway. None of the components call the identity provider's
+introspection endpoint, so the authorization server you choose must issue signed
+JWTs rather than opaque tokens.
+
+## Choose the platform audience
+
+Because one access token reaches several components, those components must
+accept the same audience. Use one audience for the Enterprise Manager, the AI
+Gateway, the Connector Gateway control plane, and the Registry Server: the
+_platform audience_. This works with every identity provider, including those
+whose authorization servers issue a single audience, such as an Okta custom
+authorization server.
+
+If your identity provider puts several audiences in one access token, as
+Keycloak does with audience mappers, you can give each component its own
+audience instead. Every token that reaches a component must then carry that
+component's audience.
+
+## Set up your identity provider (Okta example)
+
+This walkthrough uses Okta's `default` custom authorization server, which issues
+a single audience.
+
+### Step 1: Set the audience on the authorization server
+
+In the Okta admin console, go to **Security** > **API** > **Authorization
+Servers** and open the `default` server. On the **Settings** tab, set the
+**Audience** to the platform audience, such as `api://stacklok`.
+
+Use that exact string for each component's `audience` value in step 6, including
+the [Registry Server's `auth` block](./registry-server.mdx) if you enable it.
+
+### Step 2: Add the scope the Enterprise Manager requires
+
+The Enterprise Manager checks the access token for `requiredScope` on every API
+request. Without a matching scope on the token, requests return `403 Forbidden`.
+The console discovers the Enterprise Manager's required scope automatically and
+requests it during sign-in; the Registry Server does not require this scope.
+
+On the **Scopes** tab, add a custom scope:
+
+| Field         | Value                       |
+| ------------- | --------------------------- |
+| Name          | `toolhive:config:read`      |
+| Description   | Read Stacklok configuration |
+| Default scope | No                          |
+
+### Step 3: Add the claims your components map to platform roles
+
+The Registry Server and the per-server MCP authorization policies both read
+group and role claims from the token to map each user to a platform role. The
+platform matches the claim names, while the values come from your identity
+provider's user profile. Adjust the expressions for your Okta tenant's group
+membership and role assignments.
+
+On the **Claims** tab, add the claims each component reads:
+
+| Name     | Include in token type | Value type | Value                         | Include in |
+| -------- | --------------------- | ---------- | ----------------------------- | ---------- |
+| `groups` | Access Token          | Groups     | Filter **Matches regex** `.*` | Any scope  |
+| `email`  | Access Token          | Expression | `user.email`                  | Any scope  |
+
+Narrow the groups filter to the groups you bind policies to if your users belong
+to many groups. A Groups filter matches only groups that Okta manages. For
+groups imported from another application, such as an HR system, set the value
+type to **Expression** and build the list from the user's profile instead. If
+you map platform roles from a role claim, add a `roles` claim whose expression
+reads the Okta user profile attribute that holds them.
+
+If you'll enable the [Connector Gateway](./connector-gateway.mdx), it also reads
+the `subjectClaim` from step 6 in ID tokens. Okta adds `uid` to access tokens
+only, so add a `uid` claim with the value `user.id` and the token type **ID
+Token**.
+
+These are the IdP side of the claim setup. For how the platform maps these claim
+names to platform roles, and the ConfigMap that overrides them, see
+[claim mapping in enterprise authorization](../toolhive/authorization/index.mdx#claim-mapping).
+
+### Step 4: Add a default access policy
+
+The Okta free tier's `default` authorization server requires an access policy
+before client applications can request scopes. If your server already has an
+applicable policy, continue to the next step.
+
+On the **Access Policies** tab, add a default policy assigned to **All
+clients**, since you create the clients in the next step. Add one rule that
+permits your OAuth clients to request the scopes they need, including
+`toolhive:config:read` from step 2. Okta sets the audience from step 1 on every
+access token this server issues.
+
+### Step 5: Create OAuth client applications
+
+Users sign in through two OAuth clients. The Stacklok CLI uses a native (PKCE)
+application. The console uses a confidential (web) application, because it runs
+an authorization code flow on its server. Both receive access tokens for the
+platform audience from the same authorization server.
+
+| Application  | Type                       |
+| ------------ | -------------------------- |
+| Stacklok CLI | Native (PKCE, no secret)   |
+| Console      | Web (confidential, secret) |
+
+Register the console application with these settings:
+
+- **Grant types:** authorization code and refresh token.
+- **Sign-in redirect URI:** `<CONSOLE_URL>/api/auth/oauth2/callback/oidc`, where
+  `<CONSOLE_URL>` is the console's public URL, the value of
+  `global.stacklok.consoleUrl`.
+- **Scope:** allow `toolhive:config:read` in the authorization server's access
+  policy. The console discovers and requests this scope from the Enterprise
+  Manager automatically when users sign in.
+
+Register the Stacklok CLI application with these settings:
+
+- **Grant types:** authorization code and refresh token.
+- **Sign-in redirect URIs:** `http://localhost:<PORT>/callback` and
+  `http://127.0.0.1:<PORT>/callback`. Your identity provider matches the port
+  exactly, and the CLI stops with an error when the port is in use. `<PORT>` is
+  `8666`, the port `thv login` uses unless you pass `--callback-port`. If you
+  set the console's `thvCliOidcCallbackPort` to another port, register that
+  port's URIs too.
+- **Authorization server:** a custom one whose access tokens are JWTs, so the AI
+  Gateway can verify them with the issuer's key set.
+- **Scope:** `toolhive:config:read`, defined on the authorization server and
+  allowed for the application by its access policy.
+
+If you'll enable the [Connector Gateway](./connector-gateway.mdx), also add
+`https://<GATEWAY_HOST>/oauth/callback` to the console application's sign-in
+redirect URIs. The gateway signs users in through the console's client and
+receives the response at that URL.
+
+Note the client IDs and, for the console, the client secret for the next step.
+
+### Step 6: Configure component chart values
+
+Set the platform-wide issuer once. Configure the audience and scope for each
+component to match the values from steps 1 through 5.
+
+Set the identity provider for the whole platform under `global.stacklok`:
+
+```yaml title="values.yaml"
+global:
+  stacklok:
+    primaryIdp:
+      issuer: 'https://<TENANT>.okta.com/oauth2/default'
+      clientId: '<CONSOLE_CLIENT_ID>'
+      cliClientId: '<STACKLOK_CLI_CLIENT_ID>'
+      clientSecretRef:
+        name: '<SECRET_NAME>'
+        key: 'client-secret'
+      scopes: 'openid,profile,email'
+      # The claim that holds each user's stable ID; omit for Entra ID
+      subjectClaim: 'uid'
+```
+
+`subjectClaim` names the token claim that identifies each user. The directory
+binds every user to its value, so pick a claim that never changes: `uid` for
+Okta, or `sub` for most other providers. For a Microsoft Entra ID issuer, leave
+it out and the chart uses `oid`.
+
+Pre-create that Secret. There is no plaintext fallback for a corporate identity
+provider credential.
+
+`cliClientId` is the Stacklok CLI's public client, registered at the same
+issuer. Setting it once covers both places that hand the client to the CLI:
+
+- `enterprise-manager.clientID` is advertised with the issuer at
+  `/.well-known/toolhive-configuration`, so `thv login` finds the issuer and
+  client ID without flags.
+- `toolhive-cloud-ui.thvCliOidcClientId` is the client in the `thv llm setup`
+  command on the console's Clients page. The console inherits `cliClientId`
+  while its CLI issuer is the primary identity provider's: `thvCliOidcIssuerUrl`
+  is empty or equal to `primaryIdp.issuer`, and `thvCliSetupEnabled` isn't
+  `false`.
+
+A value you set on either key takes precedence over `cliClientId`, so the two
+surfaces can name different clients.
+
+Then give the [Enterprise Manager](../architecture.mdx#the-enterprise-manager)
+the platform audience and its scope:
+
+```yaml title="enterprise-manager values.yaml"
+idpConfig:
+  audience: 'api://stacklok'
+  requiredScope: 'toolhive:config:read'
+```
+
+Replace `<TENANT>` with your Okta subdomain and the `<*_CLIENT_ID>` placeholders
+with the client IDs from step 5.
+
+Set the platform audience from step 1 everywhere a component checks it:
+
+- `enterprise-manager.idpConfig.audience`. Enterprise Manager refuses to start
+  without it.
+- `audience` on your issuer's entry in `ai-gateway-v2.auth.issuers`, if you
+  enable the AI Gateway. The render fails for an entry with no audience. See
+  [Trust an identity provider](./ai-gateway.mdx#trust-an-identity-provider).
+- `connector-gateway.enterpriseConfig.controlPlane.incomingAuth.oidc.audience`,
+  if you enable the Connector Gateway. See
+  [Configure the Connector Gateway](./connector-gateway.mdx).
+- `toolhive-registry-server.upstream.config.auth.oauth.providers[].audience`, if
+  you enable the Registry Server. See
+  [Configure the Registry Server](./registry-server.mdx).
+
+The console's `thvCliOidcAudience` is optional. When set, the CLI requests that
+audience, and when empty your authorization server decides.
+[Verify a token](#verify-a-token) shows how to check the value.
+
+The CLI sends its access token, not its ID token. Enterprise Manager reads
+groups from the access token's claim, `groups` by default, so add the claim to
+the access token on your authorization server. Set `idpConfig.groupsClaim` to
+use a different claim name.
+
+When deploying with the umbrella chart, keep `global` at the top level of your
+values file. It is the one values tree every subchart can read, so a
+`global.stacklok.primaryIdp` block nested under a component key is not read by
+anything. Nest the Enterprise Manager block under the `enterprise-manager:` key.
+The console needs no identity block of its own: it reads
+`global.stacklok.primaryIdp` directly. See
+[Install with Helm](./install-with-helm.mdx#step-4-configure-values) for the
+full structure.
+
+## Verify a token
+
+After a Stacklok client can sign in, decode its access token and verify the
+issuer, audience, and scope:
+
+```bash
+echo "<ACCESS_TOKEN>" | cut -d. -f2 | base64 -d 2>/dev/null | jq '.iss, .aud, .scp'
+```
+
+For a token that the Enterprise Manager would accept, you should see:
+
+```text
+"https://<TENANT>.okta.com/oauth2/default"
+"api://stacklok"
+["toolhive:config:read"]
+```
+
+If `aud` does not match the value you configured on the component, the component
+returns `401 Unauthorized`. If `scp` does not include `toolhive:config:read` for
+an Enterprise Manager request, the Enterprise Manager returns `403 Forbidden`.
+
+## Next steps
+
+- [Install with Helm](./install-with-helm.mdx) with the issuer, audience, and
+  scope from this page
+- [SCIM provisioning](../users-and-access/scim-provisioning.mdx) to populate the
+  directory from the same identity provider
+
+## Troubleshooting
+
+<details>
+<summary>Tokens are opaque, not JWTs</summary>
+
+Okta's org authorization server (the one without `/oauth2/<server-name>` in the
+issuer URL) issues opaque tokens that require server-side introspection.
+Stacklok Enterprise validates JWTs locally against the authorization server's
+key set and does not call the introspection endpoint, so opaque tokens are not
+usable. Use a custom authorization server (`/oauth2/default` or one you create)
+so that access tokens are issued as JWTs.
+
+</details>
+
+<details>
+<summary>`aud` is an array, not a string</summary>
+
+Some identity providers put a single audience into an array
+(`"aud": ["api://stacklok"]`). The components accept both forms. If validation
+still fails, confirm the string inside the array matches the configured audience
+exactly, including any prefix like `api://`.
+
+</details>
+
+<details>
+<summary>`scp` is missing</summary>
+
+Okta only includes the scope claim on access tokens when the OAuth client
+requested it. Confirm the client's authorize request includes
+`scope=openid+toolhive:config:read` (or the equivalent for your client library)
+and that the access policy on the authorization server permits the scope for
+that client.
+
+</details>

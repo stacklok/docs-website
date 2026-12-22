@@ -1,11 +1,13 @@
 ---
-title: Configure token exchange for backend authentication
+title: Configure token exchange for backend authentication in Kubernetes
+sidebar_label: Token exchange
 description:
   How to set up token exchange so MCP servers can authenticate to backend
   services in Kubernetes using the ToolHive Operator.
 ---
 
 import ConfigureTokenExchangeIdp from '../_partials/_configure-token-exchange-idp.mdx';
+import TokenExchangeServerRequirements from '../_partials/_token-exchange-server-requirements.mdx';
 
 This guide shows you how to configure token exchange in Kubernetes, which allows
 MCP servers to authenticate to backend APIs using short-lived, properly scoped
@@ -26,14 +28,11 @@ You'll need:
 - Familiarity with
   [Authentication and authorization in Kubernetes](./auth-k8s.mdx)
 
-:::enterprise
+:::tip[Using Microsoft Entra ID?]
 
-Microsoft Entra ID doesn't implement RFC 8693 token exchange. It has its own
-On-Behalf-Of (OBO) flow, based on the RFC 7523 JWT bearer grant, that solves the
-same backend-federation problem in a non-standard way. Stacklok Enterprise adds
-a dedicated `obo` authentication type for this flow.
-
-[Learn more about Stacklok Enterprise](../../platform/index.mdx).
+Microsoft Entra ID doesn't implement RFC 8693 token exchange. Instead, use the
+`obo` type, which performs Entra ID's On-Behalf-Of (OBO) flow. See
+[Use the Microsoft Entra ID on-behalf-of flow](#use-the-microsoft-entra-id-on-behalf-of-flow).
 
 :::
 
@@ -110,26 +109,20 @@ kubectl apply -f token-exchange-config.yaml
 
 ### Configuration reference
 
-| Field             | Description                                                    |
-| ----------------- | -------------------------------------------------------------- |
-| `tokenUrl`        | Your identity provider's token exchange endpoint               |
-| `audience`        | Target audience for the exchanged token (your backend service) |
-| `clientId`        | Client ID for ToolHive to authenticate to the IdP              |
-| `clientSecretRef` | Reference to the Secret containing the client secret           |
-| `scopes`          | Scopes to request for the backend service                      |
+| Field                     | Description                                                                                                                                                                                                                                               |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tokenUrl`                | Your identity provider's token exchange endpoint                                                                                                                                                                                                          |
+| `audience`                | Target audience for the exchanged token (your backend service)                                                                                                                                                                                            |
+| `clientId`                | Client ID for ToolHive to authenticate to the IdP                                                                                                                                                                                                         |
+| `clientSecretRef`         | Reference to the Secret containing the client secret                                                                                                                                                                                                      |
+| `scopes`                  | Scopes to request for the backend service                                                                                                                                                                                                                 |
+| `subjectTokenType`        | Optional. Type of the subject token: `access_token` (default), `id_token`, or `jwt`. Use `id_token` for Google Workload Identity Federation.                                                                                                              |
+| `externalTokenHeaderName` | Optional. Custom header for the exchanged token, such as `X-Upstream-Token`. When unset, the exchanged token replaces the `Authorization` header.                                                                                                         |
+| `subjectProviderName`     | Optional, vMCP only. The embedded authorization server's upstream provider whose stored token is the subject token. See [Exchange a stored upstream token](../guides-vmcp/embedded-auth-server-vmcp.mdx#exchange-a-stored-upstream-token-token-exchange). |
 
 ## MCP server requirements
 
-The MCP server that ToolHive fronts must accept a per-request authentication
-token. Specifically, the server should:
-
-- Read the access token from the `Authorization: Bearer` header
-- Use this token to authenticate to the backend service
-- Not rely on hardcoded secrets or environment variables for backend
-  authentication
-
-ToolHive injects the exchanged token into each request, so the MCP server
-receives a fresh, properly scoped token for every call.
+<TokenExchangeServerRequirements />
 
 ## Deploy an MCP server with token exchange
 
@@ -193,7 +186,7 @@ To confirm token exchange is working:
 5. Check the proxy logs for successful token exchange:
 
    ```bash
-   kubectl logs -n toolhive-system -l app.kubernetes.io/name=my-mcp-server
+   kubectl logs -n toolhive-system -l app.kubernetes.io/instance=my-mcp-server
    ```
 
 You can also verify by examining your identity provider's logs for successful
@@ -277,13 +270,165 @@ Key points in this example:
   (`aus1234567890`) validates incoming client tokens. The `tokenUrl` in
   `MCPExternalAuthConfig` uses a different authorization server
   (`aus9876543210`) that issues tokens for the backend API.
-- **Audience transformation**: Client tokens arrive with audience `mcp-server`.
-  ToolHive exchanges them for tokens with audience `backend-api`, which the
-  backend service expects.
-- **Scope transformation**: The original token has MCP-specific scopes, while
-  the exchanged token has backend-specific scopes (`api:read`, `api:write`). The
-  user's identity is preserved, but the permissions are transformed for the
-  target service.
+- **Audience and scopes**: ToolHive exchanges client tokens with audience
+  `mcp-server` for tokens with audience `backend-api` and the `api:read` and
+  `api:write` scopes. For how the claims change, see
+  [Same IdP with token exchange](../concepts/backend-auth.mdx#same-idp-with-token-exchange).
+
+## Use the Microsoft Entra ID on-behalf-of flow
+
+Entra ID exchanges tokens with its own On-Behalf-Of (OBO) flow, based on the
+[RFC 7523](https://datatracker.ietf.org/doc/html/rfc7523) JWT bearer grant. To
+federate a user's Entra ID token to a backend API that Entra ID protects, create
+an `MCPExternalAuthConfig` with `type: obo`. On each request, ToolHive exchanges
+the user's token at the Entra ID token endpoint for a backend-scoped token
+issued for the same user, and replaces the `Authorization` header with it.
+ToolHive caches exchanged tokens per user and backend.
+
+### Prepare Entra ID
+
+In the OBO flow, ToolHive acts as the middle-tier application:
+
+- Use the app registration your MCP clients sign in to, and create a client
+  secret for it. The token a client presents to ToolHive must be issued for this
+  app, so clients request a scope the app exposes, such as
+  `api://<CLIENT_ID>/mcp.access`.
+- On the backend API's app registration, expose the delegated scopes the backend
+  expects.
+- On ToolHive's app registration, add API permissions for those delegated scopes
+  and grant admin consent. Without consent, Entra ID rejects the exchange.
+
+### Create the OBO configuration
+
+```yaml title="obo-config.yaml"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: entra-obo-secret
+  namespace: toolhive-system
+type: Opaque
+stringData:
+  client-secret: <CLIENT_SECRET>
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPExternalAuthConfig
+metadata:
+  name: backend-entra-obo
+  namespace: toolhive-system
+spec:
+  type: obo
+  obo:
+    tenantId: <TENANT_ID>
+    clientId: <CLIENT_ID>
+    clientSecretRef:
+      name: entra-obo-secret
+      key: client-secret
+    audience: api://<BACKEND_API_CLIENT_ID>
+```
+
+```bash
+kubectl apply -f obo-config.yaml
+```
+
+| Field                      | Description                                                                                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tenantId`                 | Required. The directory (tenant) ID as a GUID, or a verified domain such as `contoso.onmicrosoft.com`. Aliases such as `common`, `organizations`, and `consumers` aren't accepted.                         |
+| `clientId`                 | Required. The application (client) ID of ToolHive's app registration.                                                                                                                                      |
+| `clientSecretRef`          | Required. The `name` and `key` of the Secret that holds the app's client secret.                                                                                                                           |
+| `audience`                 | The backend API's Application ID URI or client ID. ToolHive requests the `<audience>/.default` scope. Set `audience`, `scopes`, or both.                                                                   |
+| `scopes`                   | Specific delegated scopes to request, such as `api://<BACKEND_API_CLIENT_ID>/Files.Read`. When set, ToolHive requests these instead of `audience`.                                                         |
+| `authority`                | The login host for sovereign clouds, such as `https://login.microsoftonline.us`. Defaults to `https://login.microsoftonline.com`. Must use HTTPS, with no trailing slash, query, or fragment.              |
+| `cacheSkew`                | How long before expiry ToolHive stops reusing a cached exchanged token, such as `30s`. Defaults to `60s`.                                                                                                  |
+| `subjectTokenProviderName` | The upstream provider whose stored token ToolHive exchanges when the [embedded authorization server](./embedded-auth-server-k8s.mdx) fronts the workload. Defaults to the auth server's upstream provider. |
+
+The operator validates the configuration and sets the resource's `Valid`
+condition. A missing `tenantId`, `clientId`, or `clientSecretRef`, a config with
+neither `audience` nor `scopes`, or a negative `cacheSkew` sets `Valid=False`
+with reason `InvalidConfig`.
+
+### Deploy an MCP server with OBO
+
+OBO exchanges the authenticated user's token, so the `MCPServer` must validate
+incoming tokens with `oidcConfigRef`. Without it, the operator sets
+`ExternalAuthConfigValidated=False` with reason `InvalidConfig`. The same rule
+applies to an `MCPRemoteProxy`.
+
+```yaml title="mcpserver-obo.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPOIDCConfig
+metadata:
+  name: entra-oidc
+  namespace: toolhive-system
+spec:
+  type: inline
+  inline:
+    issuer: https://login.microsoftonline.com/<TENANT_ID>/v2.0
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: my-mcp-server
+  namespace: toolhive-system
+spec:
+  image: <YOUR_MCP_SERVER_IMAGE>
+  transport: streamable-http
+  proxyPort: 8080
+  # highlight-start
+  externalAuthConfigRef:
+    name: backend-entra-obo
+  oidcConfigRef:
+    name: entra-oidc
+    audience: <CLIENT_ID>
+  # highlight-end
+```
+
+```bash
+kubectl apply -f mcpserver-obo.yaml
+```
+
+If the exchange fails, the proxy returns a generic error and writes the detail
+to its logs:
+
+- `401` when the request carries no user token, or Entra ID rejects it, for
+  example because it expired or the backend scope lacks consent
+- `403` when Entra ID requires a conditional access or multifactor
+  authentication step
+- `502` when Entra ID rejects ToolHive's client credentials or is unavailable
+
+When Entra ID requires a conditional access or multifactor authentication step,
+ToolHive also writes an `obo_token_exchange` audit event with the outcome
+`denied`. It writes the event only when audit logging is enabled for the
+workload, and it follows the same `eventTypes`, `excludeEventTypes`, and
+`logFile` settings as other audit events. The event identifies the user by their
+Entra object ID (`oid`), which is the same across every application:
+
+```json
+{
+  "type": "obo_token_exchange",
+  "outcome": "denied",
+  "subjects": {
+    "principal_kind": "user",
+    "user_id": "<ENTRA_OBJECT_ID>",
+    "issuer": "https://login.microsoftonline.com/<TENANT_ID>/v2.0",
+    "user": "<DISPLAY_NAME>"
+  },
+  "target": { "audience": "<BACKEND_SCOPE>" },
+  "metadata": {
+    "extra": {
+      "reason": "interaction_required",
+      "oauth_error": "interaction_required",
+      "http_status": 400,
+      "claims_challenge_present": true
+    }
+  }
+}
+```
+
+To identify a user across audit events, match `subjects.user_id` together with
+`subjects.issuer`, because an object ID is unique only within its tenant.
+`metadata.extra.oauth_error` is one of `interaction_required`, `invalid_grant`,
+`invalid_client`, `unauthorized_client`, or `other`. The event never records
+Entra ID's error description, tokens, or the raw claims challenge.
 
 ## Next steps
 
@@ -302,9 +447,10 @@ Key points in this example:
   servers in Kubernetes
 - [CRD specification](../reference/crds/index.mdx) - complete CRD reference
   including MCPExternalAuthConfig
-- [AWS STS integration](../integrations/aws-sts.mdx) - for AWS services,
-  ToolHive has built-in STS support using `MCPExternalAuthConfig` with
-  `type: awsSts`
+- [AWS STS integration](./aws-sts.mdx) - for AWS services, ToolHive has built-in
+  STS support using `MCPExternalAuthConfig` with `type: awsSts`
 - [Combine embedded auth with outgoing token exchange](./embedded-auth-server-k8s.mdx#combine-embedded-auth-with-outgoing-token-exchange) -
   set both `authServerRef` and `externalAuthConfigRef` on the same MCPServer to
   pair the two
+- [Federate with Microsoft Entra ID in vMCP](../guides-vmcp/authentication.mdx#federate-with-microsoft-entra-id-on-behalf-of) -
+  use OBO for Virtual MCP Server backends

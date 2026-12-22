@@ -159,13 +159,14 @@ When you apply an `MCPServer` resource, here's what happens:
 2. The operator automatically creates the necessary RBAC resources in the target
    namespace:
    - A ServiceAccount with the same name as the MCPServer
-   - A Role with minimal permissions for StatefulSets, Services, Pods, Pod logs,
-     and ConfigMaps, plus Pod attach operations for STDIO transport
+   - A Role that limits the proxy to this MCPServer's own StatefulSet, Services,
+     and Pods
    - A RoleBinding that connects the ServiceAccount to the Role
 3. The operator creates a new Deployment containing a ToolHive proxy pod and
-   service to handle client connections
-4. The proxy creates the actual `MCPServer` pod containing your specified
-   container image
+   service to handle client connections, along with placeholder versions of the
+   MCP server's StatefulSet and Services
+4. The proxy fills in the StatefulSet, which runs the actual MCP server pod
+   containing your specified container image
 5. For STDIO transport, the proxy attaches directly to the pod; for SSE and
    Streamable HTTP transport, a headless service is created for direct pod
    communication
@@ -202,16 +203,31 @@ support. Here's what the operator creates automatically:
 
 - **ServiceAccount**: A dedicated ServiceAccount with the same name as your
   MCPServer
-- **Role**: A namespace-scoped Role with minimal permissions for:
-  - StatefulSets (create, get, list, watch, update, patch, delete)
-  - Services (create, get, list, watch, update, patch, delete)
+- **Role**: A namespace-scoped Role that limits the proxy to its own workload:
+  - The MCPServer's StatefulSet, named after the MCPServer (get, watch, patch)
+  - The MCPServer's `mcp-<NAME>` and `mcp-<NAME>-headless` Services (get, patch,
+    delete)
   - Pods (get, list, watch)
-  - Pod logs (get)
-  - ConfigMaps (get, list, watch)
-  - Pod attach operations (create, get), granted only when the MCPServer uses
-    STDIO transport. Servers that use SSE or Streamable HTTP transport reach the
-    MCP server pod over the network, so their Role omits this permission.
+  - Pod attach operations on the `<NAME>-0` Pod (create, get), granted only when
+    the MCPServer uses STDIO transport. Servers that use SSE or Streamable HTTP
+    transport reach the MCP server pod over the network, so their Role omits
+    this permission. With more than one backend replica, STDIO attach always
+    targets `<NAME>-0`.
 - **RoleBinding**: Connects the ServiceAccount to the Role
+
+The operator creates the StatefulSet and Services as placeholders before the
+proxy starts, so the proxy doesn't need permission to create them. Make sure
+GitOps tools don't prune or overwrite these placeholders, and don't reuse the
+operator-created ServiceAccount for other tooling that needs broader access in
+the namespace.
+
+The operator only updates or deletes child objects that it controls. If an
+object with the same name already exists without the MCPServer as its controller
+owner (for example, a leftover Service, or an object whose owner reference a
+GitOps tool removed), the MCPServer moves to the `Failed` phase with a `Ready`
+condition reason of `ResourceNotOwned`. The operator rechecks every minute. To
+recover, delete or rename the conflicting object, or restore its controller
+owner reference.
 
 This approach provides:
 
@@ -336,6 +352,39 @@ in the CRD so existing manifests still apply, but the operator records a
 `PermissionProfileUnsupported` Warning event on any MCPServer that sets it.
 Remove the field from your manifests to clear the warning.
 
+### Set environment variables on the MCP server
+
+Use the `spec.env` field to set environment variables on the MCP server
+container. The proxy runner passes them to the `mcp` container in the backend
+StatefulSet.
+
+```yaml {11-15} title="my-mcpserver-env.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: fetch
+  namespace: development
+spec:
+  image: ghcr.io/stackloklabs/gofetch/server
+  transport: streamable-http
+  mcpPort: 8080
+  proxyPort: 8080
+  env:
+    - name: HTTPS_PROXY
+      value: 'http://egress-proxy.example.com:3128'
+    - name: NO_PROXY
+      value: '.svc.cluster.local'
+```
+
+To set environment variables on the proxy runner instead, use
+`spec.resourceOverrides.proxyDeployment.env` (see
+[Override proxy Deployment and Service settings](#override-proxy-deployment-and-service-settings)).
+The proxy runner and the MCP server run in separate pods, so you can give each
+its own values.
+
+For sensitive values such as API tokens, use
+[secrets](#run-a-server-with-secrets) instead of plain environment variables.
+
 ### Run a server with secrets
 
 When your MCP servers require authentication tokens or other secrets, ToolHive
@@ -447,7 +496,7 @@ from Vault.
 
 The Vault Sidecar Agent Injector requires additional configuration in your
 `MCPServer` resource to add the required annotations. For a complete example,
-see the [HashiCorp Vault integration tutorial](../integrations/vault.mdx).
+see the [HashiCorp Vault integration tutorial](./vault.mdx).
 
 </TabItem>
 </Tabs>
@@ -462,32 +511,35 @@ security setting, mount a writable volume at each path the image writes to.
 For data that must survive pod replacement, mount a persistent volume claim
 (PVC). Add a standard `volumes` field to the `podTemplateSpec` and a
 `volumeMounts` section to the container specification. The following example
-mounts an existing PVC at `/projects/my-mcp-data` in the Filesystem MCP server.
-The PVC must exist in the same namespace as the `MCPServer` resource.
+mounts an existing PVC at `/projects` in the Filesystem MCP server. The PVC must
+exist in the same namespace as the `MCPServer` resource. See the
+[Filesystem guide](../guides-mcp/filesystem.mdx?mode=k8s) for a complete
+example.
 
-```yaml {12-15,19-22} title="my-mcpserver-with-volume.yaml"
+```yaml {14-17,20-23} title="my-mcpserver-with-volume.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
   name: filesystem
   namespace: data-processing # Can be any namespace
 spec:
-  image: docker.io/mcp/filesystem
+  image: ghcr.io/stacklok/dockyard/npx/server-filesystem:2.0.1
   transport: stdio
   proxyPort: 8080
+  args:
+    - /projects
   podTemplateSpec:
     spec:
       volumes:
-        - name: my-mcp-data
+        - name: filesystem-data
           persistentVolumeClaim:
             claimName: my-mcp-data-claim
       containers:
         - name: mcp
-          # ... other container settings ...
           volumeMounts:
-            - mountPath: /projects/my-mcp-data
-              name: my-mcp-data
-              readOnly: false
+            - mountPath: /projects
+              name: filesystem-data
+              readOnly: true
 ```
 
 For ephemeral data such as temporary files and caches, use an `emptyDir` volume.
@@ -523,6 +575,45 @@ spec:
 
 Prefer mounting writable volumes at the required paths so the container retains
 the operator's more secure default.
+
+### Set the instructions the server returns
+
+Most MCP clients add the instructions a server returns at connection time to the
+model's context. Use `spec.instructions` to add policy or usage guidance without
+rebuilding the server image. The proxy rewrites the `instructions` field of each
+successful `initialize` and `server/discover` response.
+
+```yaml {9-13} title="my-mcpserver-instructions.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: fetch
+  namespace: development
+spec:
+  image: ghcr.io/stackloklabs/gofetch/server
+  transport: streamable-http
+  instructions:
+    mode: append
+    value: |
+      Only fetch pages from docs.example.com. Summarize long pages instead of
+      returning them in full.
+```
+
+The `mode` field controls how `value` combines with the server's own
+instructions:
+
+- `append` (default): the server's instructions, a blank line, then `value`
+- `prepend`: `value`, a blank line, then the server's instructions
+- `replace`: `value` only
+
+If the server returns no instructions, clients receive `value` in every mode.
+Leading and trailing white space is trimmed, so a YAML block scalar doesn't add
+a trailing blank line. `value` can't be empty and can be up to 65,536 characters
+long.
+
+Instructions guide the model but don't enforce anything. To limit what clients
+can do, combine them with [tool filtering](./customize-tools.mdx) or
+[authorization policies](./authorization-k8s.mdx).
 
 ### Override proxy Deployment and Service settings
 
@@ -577,12 +668,13 @@ Common uses:
 
 - **Custom labels and annotations** integrate the proxy resources with cluster
   tooling such as cost allocation, ownership tracking, or metrics scraping. The
-  [HashiCorp Vault integration](../integrations/vault.mdx) relies on
+  [HashiCorp Vault integration](./vault.mdx) relies on
   `proxyDeployment.podTemplateMetadataOverrides.annotations` to add the Vault
   Agent injection annotations to the proxy runner pods.
 - **Proxy environment variables** tune the proxy runner itself. For example, set
-  `TOOLHIVE_DEBUG=true` to enable debug logging in the proxy container (this
-  affects the proxy, not the MCP server it manages).
+  `TOOLHIVE_DEBUG=true` to enable debug logging in the proxy container. To set
+  environment variables on the MCP server, use
+  [`spec.env`](#set-environment-variables-on-the-mcp-server).
 - **Image pull secrets** let the proxy runner pull from a private registry. The
   secrets in `proxyDeployment.imagePullSecrets` are added to the proxy
   Deployment's pod spec, and to the operator-managed ServiceAccount when the
@@ -697,8 +789,8 @@ to create an MCPGroup, see
 
 ## Horizontal scaling
 
-MCPServer creates two separate Deployments: a proxy runner and a backend MCP
-server. You can scale each independently:
+MCPServer creates two separate workloads: a proxy runner Deployment and a
+backend MCP server StatefulSet. You can scale each independently:
 
 - `spec.replicas` controls the proxy runner pod count
 - `spec.backendReplicas` controls the backend MCP server pod count
@@ -825,19 +917,17 @@ spec:
       terminationGracePeriodSeconds: 60
 ```
 
-The same 30-second default applies to the backend Deployment.
+The same 30-second default applies to the backend StatefulSet.
 
 ## Next steps
 
-- [Connect clients to your MCP servers](./connect-clients.mdx) from outside the
-  cluster using Ingress or Gateway API, or from within the cluster
+Configure authentication before you expose a server outside the cluster.
+
 - [Secure your servers](./auth-k8s.mdx) with OIDC authentication and Cedar
   policies
+- [Expose your MCP servers](./expose-mcp-servers.mdx) outside the cluster using
+  Ingress or Gateway API, or connect from within the cluster
 - [Customize MCP tools](./customize-tools.mdx) with filters and overrides
-- [Aggregate multiple servers](../guides-vmcp/index.mdx) into a single endpoint
-  with Virtual MCP Server
-- [Curate a server catalog](../guides-registry/index.mdx) for your team with the
-  Registry Server
 
 ## Related information
 
@@ -848,6 +938,8 @@ The same 30-second default applies to the backend Deployment.
 - [Deploy the operator](./deploy-operator.mdx) - Install the ToolHive operator
 - [Build MCP containers](../guides-cli/build-containers.mdx) - Create custom MCP
   server container images
+- [Virtual MCP Server](../guides-vmcp/index.mdx) - Aggregate multiple servers
+  into a single endpoint
 
 ## Troubleshooting
 
@@ -865,20 +957,20 @@ shows the status conditions the operator sets during reconciliation. Start with
 directly at the problem. The table below lists the conditions the operator can
 report and what to check when one is failing.
 
-| Condition                     | What it means                                                                          | What to check                                                                                                          |
-| ----------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `Ready`                       | Overall readiness of the MCPServer. Aggregates the checks below and Deployment health. | If `False`, look at the more specific conditions and the proxy and backend pod status to find the underlying cause.    |
-| `GroupRefValidated`           | The referenced MCPGroup in `spec.groupRef` exists and is ready.                        | Confirm the MCPGroup exists in the same namespace and is itself ready.                                                 |
-| `PodTemplateValid`            | The `spec.podTemplateSpec` is structurally valid.                                      | Check that your `podTemplateSpec` is valid and that the main container is named `mcp`.                                 |
-| `CABundleRefValidated`        | The CA bundle ConfigMap referenced for a custom OIDC CA exists and is valid.           | Confirm the referenced ConfigMap exists in the same namespace and contains the expected key (defaults to `ca.crt`).    |
-| `OIDCConfigRefValidated`      | The referenced `spec.oidcConfigRef` (MCPOIDCConfig) exists and is valid.               | Confirm the MCPOIDCConfig exists in the same namespace and is valid.                                                   |
-| `ExternalAuthConfigValidated` | The referenced `spec.externalAuthConfigRef` is valid for an MCPServer.                 | Confirm the MCPExternalAuthConfig exists and has a single upstream. Multiple upstreams are not supported on MCPServer. |
-| `AuthServerRefValidated`      | The referenced `spec.authServerRef` resolves to a valid embedded auth server config.   | Confirm the referenced resource exists, has a supported kind, and is of type `embeddedAuthServer`.                     |
-| `WebhookConfigValidated`      | The referenced `spec.webhookConfigRef` (MCPWebhookConfig) exists and is valid.         | Confirm the MCPWebhookConfig exists in the same namespace and is valid.                                                |
-| `TelemetryConfigRefValidated` | The referenced `spec.telemetryConfigRef` (MCPTelemetryConfig) exists and is valid.     | Confirm the MCPTelemetryConfig exists in the same namespace and is valid.                                              |
-| `RateLimitConfigValid`        | The `spec.rateLimiting` configuration is valid.                                        | Per-user rate limiting requires authentication (`oidcConfigRef` or `externalAuthConfigRef`) and Redis session storage. |
-| `StdioReplicaCapped`          | An advisory that `spec.replicas` was capped at 1 because the transport is `stdio`.     | Expected for stdio servers. To run multiple proxy replicas, use `streamable-http` or `sse` transport.                  |
-| `SessionStorageWarning`       | `spec.replicas > 1` but no Redis session storage is configured.                        | Configure [Redis session storage](./redis-session-storage.mdx) so sessions are shared across proxy runner pods.        |
+| Condition                     | What it means                                                                          | What to check                                                                                                                                                                                                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Ready`                       | Overall readiness of the MCPServer. Aggregates the checks below and Deployment health. | If `False`, look at the more specific conditions and the proxy and backend pod status to find the underlying cause.                                                                                                                                                                               |
+| `GroupRefValidated`           | The referenced MCPGroup in `spec.groupRef` exists and is ready.                        | Confirm the MCPGroup exists in the same namespace and is itself ready.                                                                                                                                                                                                                            |
+| `PodTemplateValid`            | The `spec.podTemplateSpec` is structurally valid.                                      | Check that your `podTemplateSpec` is valid and that the main container is named `mcp`.                                                                                                                                                                                                            |
+| `CABundleRefValidated`        | The CA bundle ConfigMap referenced for a custom OIDC CA exists and is valid.           | Confirm the referenced ConfigMap exists in the same namespace and contains the expected key (defaults to `ca.crt`).                                                                                                                                                                               |
+| `OIDCConfigRefValidated`      | The referenced `spec.oidcConfigRef` (MCPOIDCConfig) exists and is valid.               | Confirm the MCPOIDCConfig exists in the same namespace and is valid.                                                                                                                                                                                                                              |
+| `ExternalAuthConfigValidated` | The referenced `spec.externalAuthConfigRef` is valid for an MCPServer.                 | Confirm the MCPExternalAuthConfig exists and has a single upstream. Reason `UnsupportedAuthType` means MCPServer can't use the type (such as `bearerToken` or `awsSts`). Reason `AppliedByVirtualMCPServer` is informational: a VirtualMCPServer applies the config when it discovers the server. |
+| `AuthServerRefValidated`      | The referenced `spec.authServerRef` resolves to a valid embedded auth server config.   | Confirm the referenced resource exists, has a supported kind, and is of type `embeddedAuthServer`.                                                                                                                                                                                                |
+| `WebhookConfigValidated`      | The referenced `spec.webhookConfigRef` (MCPWebhookConfig) exists and is valid.         | Confirm the MCPWebhookConfig exists in the same namespace and is valid.                                                                                                                                                                                                                           |
+| `TelemetryConfigRefValidated` | The referenced `spec.telemetryConfigRef` (MCPTelemetryConfig) exists and is valid.     | Confirm the MCPTelemetryConfig exists in the same namespace and is valid.                                                                                                                                                                                                                         |
+| `RateLimitConfigValid`        | The `spec.rateLimiting` configuration is valid.                                        | Per-user rate limiting requires authentication (`oidcConfigRef` or `externalAuthConfigRef`) and Redis session storage.                                                                                                                                                                            |
+| `StdioReplicaCapped`          | An advisory that `spec.replicas` was capped at 1 because the transport is `stdio`.     | Expected for stdio servers. To run multiple proxy replicas, use `streamable-http` or `sse` transport.                                                                                                                                                                                             |
+| `SessionStorageWarning`       | `spec.replicas > 1` but no Redis session storage is configured.                        | Configure [Redis session storage](./redis-session-storage.mdx) so sessions are shared across proxy runner pods.                                                                                                                                                                                   |
 
 The operator may also set deprecated or advisory conditions (for example, when a
 field has no effect on MCPServer). These are informational and don't block
@@ -949,8 +1041,8 @@ Fix the referenced field, then reapply the resource.
 
 ### Resource accepted but pods are failing
 
-The operator created the proxy and backend Deployments, but one or both pods are
-not Running. Check pod status first:
+The operator created the proxy Deployment and the proxy created the backend
+StatefulSet, but one or both pods are not Running. Check pod status first:
 
 ```bash
 kubectl -n <NAMESPACE> get pods -l app.kubernetes.io/instance=<MCPSERVER_NAME>
@@ -1086,8 +1178,8 @@ curl -s http://localhost:8080/health | jq .status
 
 A `"healthy"` response confirms the proxy is up. If port-forward works but
 external clients can't reach the Service, see
-[Connect clients to MCP servers](./connect-clients.mdx) for Ingress and Gateway
-API configuration.
+[Expose MCP servers in Kubernetes](./expose-mcp-servers.mdx) for Ingress and
+Gateway API configuration.
 
 </details>
 
@@ -1132,7 +1224,7 @@ kubectl -n <CLIENT_NAMESPACE> get networkpolicy
 
 Allow traffic from the client namespace to the proxy Service on `proxyPort`, and
 from the proxy pod to the backend pod on `mcpPort`. See
-[Connect clients to MCP servers](./connect-clients.mdx#network-policies-for-cross-namespace-access)
+[Expose MCP servers in Kubernetes](./expose-mcp-servers.mdx#network-policies-for-cross-namespace-access)
 for example rules.
 
 </details>

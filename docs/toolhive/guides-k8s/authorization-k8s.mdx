@@ -14,15 +14,12 @@ servers in Kubernetes. Authorization works alongside any of the authentication
 approaches in [Authentication and authorization](./auth-k8s.mdx): once a client
 is authenticated, Cedar policies decide what it's allowed to do. When using the
 [embedded authorization server](./embedded-auth-server-k8s.mdx), Cedar policies
-can also evaluate upstream identity provider claims such as group membership.
-See
-[Upstream identity provider claims](../concepts/cedar-policies.mdx#upstream-identity-provider-claims)
-for details.
+evaluate the upstream identity provider's claims, such as group membership; see
+[Policies with the embedded authorization server](../concepts/cedar-policies.mdx#policies-with-the-embedded-authorization-server).
 
-For the Cedar policy language itself, including syntax, entity types, and
-policy-writing patterns, see [Cedar policies](../concepts/cedar-policies.mdx).
-This guide covers the Kubernetes-specific mechanics of attaching those policies
-to a workload.
+For policy patterns and how to test them, see
+[Write Cedar policies](../concepts/cedar-policies.mdx). This guide covers the
+Kubernetes-specific mechanics of attaching those policies to a workload.
 
 ## Prerequisites
 
@@ -51,41 +48,37 @@ You can provide Cedar policies to an `MCPServer` in three ways:
 All three approaches use the same Cedar policy language. `authzConfig` and
 `authzConfigRef` are mutually exclusive at admission.
 
-## Step 1: Create authorization configuration
+:::enterprise
 
-<BasicCedarConfig />
+In Stacklok Enterprise, enterprise authorization manages `spec.authzConfig` on
+every `MCPServer` and `MCPRemoteProxy`, and `spec.incomingAuth.authzConfig` on
+every `VirtualMCPServer`. If no `ToolhiveAuthorizationPolicy` targets a
+resource, enterprise authorization removes `authzConfig` (both `inline` and
+`configMap` configurations), leaving the resource allowing every authenticated
+request. To keep hand-written policies, see
+[Keep hand-written Cedar policies](../../enterprise/toolhive/authorization/index.mdx#keep-hand-written-cedar-policies).
+
+:::
+
+## Attach policies to an MCPServer
 
 <Tabs groupId="authz-source">
 <TabItem value="configmap" label="ConfigMap" default>
 
+**Step 1: Create the authorization configuration file**
+
+<BasicCedarConfig />
+
+Save the file as `authz-config.json`.
+
 **Step 2: Create a ConfigMap with policies**
 
-Store your authorization configuration in a ConfigMap:
-
-```yaml title="authz-configmap.yaml"
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: authz-config
-  namespace: toolhive-system
-data:
-  authz-config.json: |
-    {
-      "version": "1.0",
-      "type": "cedarv1",
-      "cedar": {
-        "policies": [
-          "permit(principal, action == Action::\"call_tool\", resource == Tool::\"weather\");",
-          "permit(principal == Client::\"alice123\", action == Action::\"call_tool\", resource == Tool::\"admin_tool\");",
-          "permit(principal, action == Action::\"call_tool\", resource) when { principal.claim_roles.contains(\"premium\") };"
-        ],
-        "entities_json": "[]"
-      }
-    }
-```
+Store the file in a ConfigMap:
 
 ```bash
-kubectl apply -f authz-configmap.yaml
+kubectl create configmap authz-config \
+  --from-file=authz-config.json \
+  -n toolhive-system
 ```
 
 **Step 3: Update MCPServer to use authorization**
@@ -141,7 +134,7 @@ kubectl apply -f mcp-server-with-authz.yaml
 </TabItem>
 <TabItem value="inline" label="Inline">
 
-**Step 2: Define policies inline on the MCPServer**
+**Define policies inline on the MCPServer**
 
 Set `authzConfig.type` to `inline` and list your Cedar policies directly under
 `authzConfig.inline.policies`. There's no separate ConfigMap to create:
@@ -218,12 +211,42 @@ kubectl apply -f mcp-server-inline-authz.yaml
 The `policies` list requires at least one entry. To use transitive policies that
 rely on a static entity store (for example, mapping a group claim to a platform
 role), add an `authzConfig.inline.entitiesJson` string alongside `policies`; it
-defaults to `"[]"`. This is the same concept as the `entities_json` field shown
-in the ConfigMap and `MCPAuthzConfig` examples above, just camelCase to match
-the inline field's Go struct on the CRD.
+defaults to `"[]"`. It holds the same content as the `entities_json` field in a
+policy file.
+
+Each `policies` entry must contain a single `permit` or `forbid` statement. If
+an entry holds more than one, an MCPRemoteProxy reports `ConfigurationValid` as
+`False` with the reason `AuthzPolicySyntaxInvalid`, and other workloads fail to
+start with an `invalid policy` error. Split the statements into separate list
+entries.
 
 </TabItem>
 </Tabs>
+
+## Map group and role claims
+
+Policies like `principal in THVGroup::"<GROUP>"` read the caller's groups from
+the token. When your identity provider uses a custom group claim, or puts roles
+in a separate claim such as Microsoft Entra ID `roles`, set the claim names on
+`authzConfig`:
+
+```yaml title="mcp-server-inline-authz.yaml"
+spec:
+  authzConfig:
+    type: inline
+    # highlight-start
+    groupClaimName: groups
+    roleClaimName: roles
+    # highlight-end
+    inline:
+      policies:
+        - 'permit(principal in THVGroup::"mcp-developers", action, resource);'
+```
+
+For `configMap` overrides, `groupEntityType`, and the resolution order, see
+[Kubernetes field names](../reference/authz-policy-reference.mdx#kubernetes-field-names)
+and
+[How groups are resolved](../reference/authz-policy-reference.mdx#how-groups-are-resolved).
 
 ## Share policies across resources with MCPAuthzConfig
 
@@ -284,9 +307,11 @@ Cedar-only.
 
 ## Test your setup
 
-1. Make requests that should be permitted by your policies
-2. Make requests that should be denied
-3. Check the proxy logs to see authorization decisions
+Send requests with a token for a caller your policies should allow and one for a
+caller they should deny. A denied call returns HTTP 403, and `tools/list` shows
+each caller only the tools they can call. For a step-by-step check with `curl`
+and audit logs, see
+[Test your policies](../concepts/cedar-policies.mdx#test-your-policies).
 
 ## Next steps
 
@@ -297,17 +322,17 @@ Cedar-only.
 
 ## Related information
 
-- For the Cedar policy language and policy-writing patterns, see
-  [Cedar policies](../concepts/cedar-policies.mdx)
+- For policy patterns and testing, see
+  [Write Cedar policies](../concepts/cedar-policies.mdx)
 - For the complete dictionary of entity types, actions, and attributes, see
   [Authorization policy reference](../reference/authz-policy-reference.mdx)
 - For the Cedar policy language specification, see
   [Cedar documentation](https://docs.cedarpolicy.com/)
 - For a complete end-to-end example with Okta OIDC and role-based access
-  control, see [Role-based authorization with Okta](../integrations/okta.mdx)
+  control, see [Role-based authorization with Okta](./okta.mdx)
 - For connecting a Virtual MCP Server to a corporate IdP with Cedar group-based
   access control, see
-  [Connect ToolHive to an enterprise identity provider](../integrations/vmcp-idp-overview.mdx)
+  [Connect vMCP to an identity provider](../guides-vmcp/identity-providers.mdx)
 - For the authentication approaches this authorization layer builds on, see
   [Authentication and authorization](./auth-k8s.mdx)
 

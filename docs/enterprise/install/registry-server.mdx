@@ -1,0 +1,203 @@
+---
+title: Configure the Registry Server
+sidebar_label: Registry Server
+description:
+  Enable the Registry Server in the Stacklok Enterprise platform chart and
+  connect it to PostgreSQL.
+---
+
+The Registry Server serves the approved MCP server catalog that the console and
+Stacklok CLI use, and the skills the Stacklok CLI installs with
+`thv skill install`. Add it to the platform release from
+[Install with Helm](./install-with-helm.mdx) with a values change and
+`helm upgrade`, or run it in a release of its own for a
+[distributed deployment](./distributed-deployments.mdx).
+
+:::note
+
+To publish skills in the console from a Git repository and choose which
+directory groups see them, see
+[Share skills with your organization](../skills.mdx). The Enterprise Manager
+stores that catalog.
+
+:::
+
+The Registry Server is optional. To decide whether your deployment needs it
+alongside the Connector Gateway's connector catalog, see
+[When to deploy the Registry Server](./registry-server-and-connector-catalog.mdx).
+
+The Enterprise build uses the open source Registry Server configuration schema.
+This page covers its platform chart values and links to the
+[Registry Server guides](../../toolhive/guides-registry/index.mdx) for service
+configuration.
+
+## Prerequisites
+
+Before deploying, ensure you have:
+
+- A Kubernetes cluster (1.30 or later)
+- An external PostgreSQL database (14 or later), with the roles described in
+  [Database roles](#database-roles)
+- Stacklok Enterprise distribution access, which includes the Helm chart and
+  container image registry credentials, provided by Stacklok during onboarding
+
+## Configure values
+
+Enable the Registry Server with its `global.stacklok.registryServer.enabled`
+flag, then set its configuration under the `toolhive-registry-server` key. The
+chart wraps the open source Registry Server chart under an `upstream` alias, so
+those values sit under `toolhive-registry-server.upstream`.
+
+The `upstream.config` block contains the open source Registry Server
+configuration. The chart provides a `toolhive` source for the public catalog and
+a `default` registry. Supply the database configuration below.
+
+Override `sources` and `registries` when you want your own catalog, more
+registries, or claim-scoped access to them; see the
+[open source reference](#configuration-reference).
+
+### Database roles
+
+The Registry Server connects with two roles: a migration user that runs schema
+migrations on startup and owns the tables, and an unprivileged application user
+that serves requests. The application user gets its table access through the
+`toolhive_registry_server` group role. Create all three, and the database, as a
+PostgreSQL administrator:
+
+```sql
+CREATE ROLE registry_migrator LOGIN PASSWORD '<MIGRATION_DB_PASSWORD>';
+CREATE DATABASE registry OWNER registry_migrator;
+
+CREATE ROLE registry LOGIN PASSWORD '<APP_DB_PASSWORD>';
+CREATE ROLE toolhive_registry_server;
+GRANT toolhive_registry_server TO registry;
+```
+
+The first migration grants `toolhive_registry_server` access to the tables it
+creates. If you let the migration create the group role instead, the migration
+user needs the `CREATEROLE` attribute, and you grant the group role to the
+application user afterward. For the full list of privileges, see the
+[open source database guide](../../toolhive/guides-registry/database.mdx).
+
+### Create the database credential Secrets
+
+Supply database passwords from Secrets, never inline in the `config` block.
+Create one Secret for each user's password:
+
+```bash
+kubectl create secret generic registry-db-credentials \
+  --from-literal=password='<APP_DB_PASSWORD>' \
+  -n stacklok-system
+
+kubectl create secret generic registry-db-migrator-credentials \
+  --from-literal=password='<MIGRATION_DB_PASSWORD>' \
+  -n stacklok-system
+```
+
+### Set the values file
+
+Enable the component, point it at your database, and reference the Secrets you
+just created:
+
+```yaml title="values.yaml"
+# Enable only the Registry Server.
+global:
+  stacklok:
+    registryServer:
+      enabled: true
+
+# Registry Server configuration.
+toolhive-registry-server:
+  upstream:
+    config:
+      database:
+        # host, port, and sslMode come from global.postgres
+        user: 'registry' # application user
+        migrationUser: 'registry_migrator' # elevated user for migrations
+        database: 'registry'
+      # Require a token from your identity provider on every request
+      auth:
+        mode: oauth
+        oauth:
+          resourceUrl: 'https://registry.example.com'
+          providers:
+            - name: corporate
+              issuerUrl: 'https://idp.example.com'
+              audience: '<PLATFORM_AUDIENCE>'
+    # Passwords from Secrets, keyed by the env vars the server reads.
+    extraEnv:
+      - name: THV_REGISTRY_DATABASE_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: registry-db-credentials
+            key: password
+      - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: registry-db-migrator-credentials
+            key: password
+```
+
+The database host, port, and SSL mode come from the `global.postgres` block you
+set during the install. `auth` makes the Registry Server accept only tokens from
+your identity provider, with the platform audience from
+[Connect your identity provider](./identity-provider.mdx#choose-the-platform-audience);
+without it, the Registry Server serves its catalog to anyone who can reach it.
+
+### Configuration reference
+
+The `upstream.config` block accepts every field the open source Registry Server
+supports. See the open source reference for the detail:
+
+- [Configuration](../../toolhive/guides-registry/configuration.mdx) for sources,
+  registries, and sync policies
+- [Database](../../toolhive/guides-registry/database.mdx) for connection
+  details, the migration user, and credential mechanisms
+- [Authentication](../../toolhive/guides-registry/authentication.mdx) and
+  [Authorization](../../toolhive/guides-registry/authorization.mdx) for securing
+  the API
+- [Telemetry and metrics](../../toolhive/guides-registry/telemetry-metrics.mdx)
+  for observability
+
+## Upgrade and connect clients
+
+Upgrade the release with these values, using the same chart reference and
+version you installed. Once it's running, verify the pod:
+
+```bash
+kubectl get pods -n stacklok-system -l app.kubernetes.io/component=registry-api
+```
+
+The chart exposes the Registry Server through an in-cluster Service named
+`registry-api` on port 8080. A console installed in the same release connects to
+that Service by default. For a console in another release, point it at the
+Registry Server with `toolhive-cloud-ui.apiBaseUrl`, for example
+`http://registry-api.stacklok-system.svc.cluster.local:8080`.
+
+The Stacklok CLI reaches the Registry Server from users' machines, so route the
+`registry-api` Service, port `8080`, at the hostname in `resourceUrl` through
+your ingress or Gateway API controller. Then point clients at it with the
+[registry policy](../toolhive/client-policies/registry.mdx).
+
+## Next steps
+
+- [Registry policy](../toolhive/client-policies/registry.mdx) to pin the
+  Stacklok CLI to this registry
+- [Publish servers](../../toolhive/guides-registry/publish-servers.mdx) to
+  populate the catalog
+- [Manage connectors](../connector-gateway/connectors.mdx) in the console once
+  the Registry Server is running
+
+## Troubleshooting
+
+<details>
+<summary>Migration reports `Dirty database version 1`</summary>
+
+The first migration failed because the `toolhive_registry_server` role didn't
+exist and the migration user lacked `CREATEROLE`, leaving the migration table
+marked dirty. For a new installation, create `toolhive_registry_server` and
+grant it to the application user (see [Database roles](#database-roles)) or
+assign `CREATEROLE` to the migration user, then drop and recreate the database
+and restart the Registry Server.
+
+</details>

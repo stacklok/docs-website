@@ -17,10 +17,10 @@ export default [
     ignores: [
       'docs/toolhive/reference/cli/',
       'docs/toolhive/reference/api-endpoints/',
-      'docs/platform/reference/enterprise-manager-api/',
+      'docs/enterprise/reference/apis/enterprise-manager/',
       'docs/toolhive/reference/registry-api-endpoints/',
-      'docs/connector-gateway/reference/api-endpoints/',
-      'docs/ai-gateway/reference/api-endpoints/',
+      'docs/enterprise/reference/apis/connector-gateway/',
+      'docs/enterprise/ai-gateway/legacy/management-api/',
     ],
   },
   // Configuration for Algolia's crawler runtime, maintained in its editor

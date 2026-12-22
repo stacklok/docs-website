@@ -37,13 +37,19 @@ authentication code. This creates several problems:
   environment variables can be compromised
 - **Audit challenges:** When multiple users share a service account, you can't
   trace individual actions
+- **Weak user isolation:** A shared credential gives every user the account's
+  full access in the backend. Authorization policies decide on each request, so
+  they can't stop a permitted call from returning or changing data the user
+  shouldn't reach; see
+  [What policies decide on](./cedar-policies.mdx#what-policies-decide-on)
 - **Multi-tenancy complexity:** Supporting multiple tenants with isolated
   credentials requires significant custom code
 
-ToolHive addresses these challenges with three backend authentication patterns:
-static credentials for services that don't support OAuth, token exchange for
-services in the same or federated trust domain, and the embedded authorization
-server for OAuth-based external APIs where no federation exists.
+ToolHive addresses these challenges with backend authentication patterns that
+match how each service establishes trust: static credentials for services that
+don't support OAuth, token exchange for services in the same or a federated
+trust domain, and the embedded authorization server for OAuth-based external
+APIs where no federation exists.
 
 ## How ToolHive handles backend authentication
 
@@ -57,9 +63,8 @@ custom authentication logic or manage secrets directly.
 
 ## Backend authentication patterns
 
-ToolHive supports three patterns for backend authentication. Which one you use
-depends on the relationship between your identity provider (IdP) and the backend
-service.
+Which pattern you use depends on the relationship between your identity provider
+(IdP) and the backend service.
 
 ### Static credentials and API keys
 
@@ -69,10 +74,11 @@ variables, secret files, or injected headers.
 
 This is the simplest pattern, but it provides the least security and
 auditability. Static credentials are long-lived and shared across all users, so
-there is no per-user attribution in audit logs.
+there is no per-user attribution in audit logs, and the backend can't tell users
+apart when it decides what each call may see or change.
 
 When using static credentials, consider integrating with a secret management
-system like [HashiCorp Vault](../integrations/vault.mdx) for secure storage and
+system like [HashiCorp Vault](../guides-k8s/vault.mdx) for secure storage and
 rotation.
 
 ### Token exchange
@@ -84,112 +90,15 @@ the user's identity across services and provides short-lived, narrowly scoped
 tokens. Because the trust relationship is pre-configured at the IdP, the
 exchange is transparent to the end user, with no consent screen required.
 
+For setup instructions, see
+[Configure token exchange](../guides-cli/token-exchange.mdx) (CLI) or
+[Configure token exchange in Kubernetes](../guides-k8s/token-exchange-k8s.mdx).
+
 #### Same IdP with token exchange
 
 When both the MCP server and the backend service trust the same IdP, and that
 IdP supports [RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693) token
-exchange, ToolHive can exchange the internal token for an external one.
-
-```mermaid
-flowchart LR
-    User[User]
-    IDP[Identity Provider]
-    ToolHive[ToolHive Middleware]
-    MCP[MCP Server]
-    Upstream[Upstream Service]
-
-    User -->|login & receive token| IDP
-    User -->|request with token| ToolHive
-    ToolHive -->|subject_token → exchange| IDP
-    IDP -->|external_token issued| ToolHive
-    ToolHive -->|pass external_token| MCP
-    MCP -->|calls with external_token| Upstream
-    Upstream -->|validates token| IDP
-```
-
-**How it works:**
-
-1. The user authenticates to the MCP client and receives an access token from
-   the IdP
-2. ToolHive's token exchange middleware contacts the IdP, presenting the user's
-   access token
-3. The IdP issues a new access token with different audience and scopes
-4. ToolHive passes this access token to the MCP server
-5. The MCP server uses the access token to call the upstream service
-
-#### Federated IdPs with identity mapping
-
-When the backend service trusts a different IdP, but federation is configured
-between the two IdPs, ToolHive can use the federated identity service to issue
-short-lived tokens. Examples include Google's Security Token Service (STS) for
-Google Cloud services and AWS STS for AWS services. Both can issue tokens based
-on your corporate identity.
-
-```mermaid
-flowchart LR
-    User[User]
-    IDP1[IdP A - User Login]
-    ToolHive[ToolHive Middleware]
-    IDP2[IdP B - Federated]
-    MCP[MCP Server]
-    Upstream[Upstream Service]
-
-    User -->|login & receive token_A| IDP1
-    User -->|request with token_A| ToolHive
-    ToolHive -->|submit token_A| IDP2
-    IDP2 -->|issue token_B| ToolHive
-    ToolHive -->|pass token_B| MCP
-    MCP -->|call with token_B| Upstream
-    Upstream -->|validate token_B| IDP2
-```
-
-**How it works:**
-
-1. The user authenticates to their MCP client with a corporate IdP and receives
-   token_A
-2. ToolHive submits token_A to the federated identity service
-3. The federated service maps the identity and issues token_B
-4. ToolHive passes token_B to the MCP server
-5. The MCP server uses token_B to call the upstream service
-
-### Embedded authorization server
-
-When the MCP server needs to call an external API where no federation
-relationship exists (such as GitHub, Google Workspace, or Atlassian APIs), the
-embedded authorization server handles the full OAuth web flow against the
-external provider. The proxy redirects the user to authenticate directly with
-the external service, obtains tokens on behalf of the user, and automatically
-forwards the upstream token to the MCP server on each subsequent request.
-
-The embedded authorization server runs in-process within the ToolHive proxy with
-no separate infrastructure needed. It supports Client ID Metadata Documents
-(CIMD) and Dynamic Client Registration (DCR), so MCP clients can identify
-themselves or register automatically with ToolHive. No manual client
-configuration in ToolHive is required.
-
-For a full explanation of how the OAuth flow works, token storage and
-forwarding, automatic token refresh, session storage options, and differences
-between MCPServer and VirtualMCPServer deployments, see
-[Embedded authorization server](./embedded-auth-server.mdx).
-
-:::note
-
-The embedded authorization server is currently available only for Kubernetes
-deployments using the ToolHive Operator.
-
-:::
-
-## Token exchange in depth
-
-This section provides implementation details for the token exchange patterns
-described above. For setup instructions, see
-[Configure token exchange](../guides-cli/token-exchange.mdx) (CLI) or
-[Configure token exchange in Kubernetes](../guides-k8s/token-exchange-k8s.mdx).
-
-### Same IdP with token exchange
-
-The token exchange flow demonstrates how ToolHive transforms user identity
-tokens into properly scoped service tokens.
+exchange, ToolHive exchanges the client's token for one scoped to the backend.
 
 ```mermaid
 sequenceDiagram
@@ -211,7 +120,7 @@ sequenceDiagram
     ToolHive-->>Client: Response
 ```
 
-When a client authenticates to ToolHive, it receives a token scoped for the MCP
+When a client authenticates to ToolHive, it presents a token scoped for the MCP
 server:
 
 ```json
@@ -235,15 +144,19 @@ for one scoped to the backend service:
 }
 ```
 
-Notice how the audience (`aud`) and scopes (`scp`) change while preserving the
-user's identity (`sub`). This exchanged token is then injected into the
-`Authorization: Bearer` HTTP header and passed to the MCP server.
+The audience (`aud`) and scopes (`scp`) change while the user's identity (`sub`)
+is preserved. ToolHive injects the exchanged token into the
+`Authorization: Bearer` HTTP header and passes it to the MCP server, which uses
+it to call the upstream service.
 
-### Federated IdPs with identity mapping
+#### Federated IdPs with identity mapping
 
-When using federated identity providers, ToolHive can map your corporate
-identity to an external service identity. This is particularly useful for
-accessing cloud services like Google Cloud Platform.
+When the backend service trusts a different IdP, but federation is configured
+between the two IdPs, ToolHive can use the federated identity service to issue
+short-lived tokens that map your corporate identity to an external service
+identity. Google's Security Token Service (STS) for Google Cloud services is an
+example. For AWS services, ToolHive has built-in support for AWS STS; see
+[AWS STS authentication for the AWS MCP Server](../guides-k8s/aws-sts.mdx).
 
 The client authenticates with your corporate IdP and receives a token:
 
@@ -259,8 +172,8 @@ The client authenticates with your corporate IdP and receives a token:
 }
 ```
 
-ToolHive's token exchange middleware calls the external Security Token Service
-(STS) endpoint. For Google Cloud, this looks like:
+ToolHive's token exchange middleware calls the external STS endpoint. For Google
+Cloud, this looks like:
 
 ```http
 POST https://sts.googleapis.com/v1/token
@@ -289,13 +202,12 @@ federated principal:
 }
 ```
 
-This exchanged token is injected into the `Authorization: Bearer` HTTP header
-and passed to the MCP server. The MCP server uses this token to make upstream
-API calls, with each request attributed to the individual user's federated
-identity rather than a shared service account.
+ToolHive injects this token into the `Authorization: Bearer` HTTP header and
+passes it to the MCP server. Each upstream API call is attributed to the
+individual user's federated identity rather than a shared service account.
 
-Federation-based token exchange has several important characteristics that
-distinguish it from standard token exchange:
+Federation-based token exchange differs from same-IdP token exchange in several
+ways:
 
 1. **No client authentication required:** The external STS endpoint doesn't
    require `client_id` or `client_secret`. The OAuth JWT itself serves as proof
@@ -306,6 +218,42 @@ distinguish it from standard token exchange:
    mapped to federated principals for access control.
 4. **Individual audit trail:** Upstream service audit logs show the individual
    user identity, not a service account.
+
+### Embedded authorization server
+
+When the MCP server needs to call an external API where no federation
+relationship exists (such as GitHub, Google Workspace, or Atlassian APIs), the
+embedded authorization server handles the full OAuth web flow against the
+external provider. The proxy redirects the user to authenticate directly with
+the external service, obtains tokens on behalf of the user, and automatically
+forwards the upstream token to the MCP server on each subsequent request.
+
+The embedded authorization server runs in-process within the ToolHive proxy with
+no separate infrastructure needed.
+
+For a full explanation of how the OAuth flow works, token storage and
+forwarding, automatic token refresh, session storage options, and differences
+between MCPServer and VirtualMCPServer deployments, see
+[Embedded authorization server](./embedded-auth-server.mdx).
+
+:::note
+
+The embedded authorization server is currently available only for Kubernetes
+deployments using the ToolHive Operator.
+
+:::
+
+## Delegated identity
+
+Backend authentication carries the user's identity across the boundary between
+ToolHive and the backend. When an agent acts on a user's behalf, ToolHive can
+also record which agent made the call. Tokens that carry an RFC 8693 `act` claim
+name both the user and the acting party, so audit logs and Cedar policies can
+tell "Alice, directly" apart from "an agent, acting for Alice." See
+[Delegated identities and the `act` claim](./embedded-auth-server.mdx#delegated-identities-and-the-act-claim)
+for how ToolHive reads the claim, and
+[Delegate agent identity with token exchange](../guides-vmcp/delegate-agent-identity.mdx)
+for how its embedded authorization server mints delegated tokens.
 
 ## Security and operational benefits
 
@@ -327,31 +275,26 @@ authorization server) provide several key advantages over static credentials:
 
 ## Choosing the right backend authentication pattern
 
-| Scenario                                                            | Pattern                                                              | Why                                                               |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Backend only accepts API keys or static credentials                 | [Static credentials](#static-credentials-and-api-keys)               | No OAuth support; configure credentials directly in ToolHive      |
-| Backend trusts the same IdP as your clients                         | [Token exchange (same IdP)](#same-idp-with-token-exchange)           | Exchange the client token for a backend-scoped token via RFC 8693 |
-| Backend trusts a federated IdP (for example, Google Cloud)          | [Token exchange (federation)](#federated-idps-with-identity-mapping) | Map your corporate identity to the federated service              |
-| Backend is an external API with no federation (for example, GitHub) | [Embedded authorization server](#embedded-authorization-server)      | Run the full OAuth flow against the external provider             |
-
-### Built-in AWS STS support
+| Scenario                                                                   | Pattern                                                                                                                         | Why                                                                        |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Backend only accepts API keys or static credentials                        | [Static credentials](#static-credentials-and-api-keys)                                                                          | No OAuth support; configure credentials or header injection in ToolHive    |
+| Backend trusts the same IdP as your clients                                | [Token exchange (same IdP)](#same-idp-with-token-exchange)                                                                      | Exchange the client token for a backend-scoped token via RFC 8693          |
+| Backend trusts Microsoft Entra ID                                          | [Entra ID on-behalf-of](../guides-k8s/token-exchange-k8s.mdx#use-the-microsoft-entra-id-on-behalf-of-flow)                      | Entra ID uses its own on-behalf-of flow instead of RFC 8693 token exchange |
+| Backend trusts a federated IdP (for example, Google Cloud)                 | [Token exchange (federation)](#federated-idps-with-identity-mapping)                                                            | Map your corporate identity to the federated service                       |
+| Backend is an AWS service                                                  | [AWS STS](../guides-k8s/aws-sts.mdx)                                                                                            | Exchange the user's token for temporary AWS credentials and sign requests  |
+| Backend is an external API with no federation (for example, GitHub)        | [Embedded authorization server](#embedded-authorization-server)                                                                 | Run the full OAuth flow against the external provider                      |
+| Backend trusts a different authorization server, with no federation (vMCP) | [Cross-application access](../guides-vmcp/embedded-auth-server-vmcp.mdx#bridge-separate-trust-domains-cross-application-access) | Exchange the user's upstream ID token for an assertion the backend trusts  |
 
 For AWS services like the
-[AWS MCP Server](https://docs.aws.amazon.com/aws-mcp/), ToolHive has built-in
-support for exchanging OIDC tokens for temporary AWS credentials using
-`AssumeRoleWithWebIdentity`. This handles the STS exchange and SigV4 request
-signing automatically, with claim-based IAM role selection. See the
-[AWS STS integration tutorial](../integrations/aws-sts.mdx) for a step-by-step
-setup guide.
+[AWS MCP Server](https://docs.aws.amazon.com/aws-mcp/), ToolHive exchanges the
+user's token for temporary AWS credentials using `AssumeRoleWithWebIdentity`,
+then signs each request with SigV4. It selects the IAM role from the user's
+claims.
 
-You can also combine the embedded authorization server with AWS STS on the same
-`MCPServer` or `MCPRemoteProxy` resource. In this pattern, the embedded auth
-server handles incoming client authentication (using `authServerRef`), while AWS
-STS handles outgoing backend credentials (using `externalAuthConfigRef`). This
-is useful when your MCP clients don't have their own OIDC tokens and need
-ToolHive to manage the full OAuth flow. See
-[Combine embedded auth with AWS STS](../integrations/aws-sts.mdx#combine-embedded-auth-with-aws-sts)
-for a complete example.
+The embedded authorization server can handle incoming client authentication
+while a token exchange or AWS STS configuration handles outgoing credentials on
+the same `MCPServer` or `MCPRemoteProxy`. See
+[Combine embedded auth with outgoing token exchange](../guides-k8s/embedded-auth-server-k8s.mdx#combine-embedded-auth-with-outgoing-token-exchange).
 
 ## Related information
 

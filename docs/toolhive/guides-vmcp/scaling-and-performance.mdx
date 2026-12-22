@@ -54,13 +54,13 @@ other external controller. You can also scale manually or with an HPA:
 **Option 1: Manual scaling**
 
 ```bash
-kubectl scale deployment vmcp-<VMCP_NAME> -n <NAMESPACE> --replicas=3
+kubectl scale deployment <VMCP_NAME> -n <NAMESPACE> --replicas=3
 ```
 
 **Option 2: Autoscaling with HPA**
 
 ```bash
-kubectl autoscale deployment vmcp-<VMCP_NAME> -n <NAMESPACE> \
+kubectl autoscale deployment <VMCP_NAME> -n <NAMESPACE> \
   --min=2 --max=5 --cpu-percent=70
 ```
 
@@ -155,11 +155,13 @@ do not need to reinitialize. Without Redis, an evicted session is lost and the
 client must reinitialize.
 
 When a client explicitly terminates a session (an HTTP `DELETE` on the session),
-the vMCP pod that handles the request removes the session from its cache and
-closes its backend connections immediately. Sessions that end without a `DELETE`
-stay in the cache until their TTL expires and a later eviction removes them, and
-copies cached on other replicas are released the next time those replicas look
-up the session.
+the vMCP pod that handles the request cancels the session's in-flight requests,
+removes the session from its cache, and closes its backend connections
+immediately. Each vMCP pod also checks its cached sessions against session
+storage about once a minute. It releases sessions whose TTL has expired or that
+a client terminated through another replica, and closes their backend
+connections. Background activity, such as backend health changes and
+`list_changed` notifications, doesn't keep an idle session alive.
 
 To serve more than 1,000 concurrent sessions per replica, add vMCP replicas and
 configure Redis session storage. Total capacity scales as `replicas × 1,000`.
@@ -214,6 +216,11 @@ fleet. Session payloads include routing tables and tool metadata. A rough
 estimate is 10-50 KB per session depending on backend count and tool count, with
 a fleet-wide maximum of `replicas × 1,000` concurrent sessions.
 
+When the [optimizer](./optimizer.mdx) is enabled with Redis session storage,
+vMCP also stores tool embeddings in the same Redis instance, under the session
+key prefix. Replicas reuse each other's vectors instead of embedding the full
+tool catalog again after every restart. Each cached vector expires after 7 days.
+
 Configure Redis with the `allkeys-lru` eviction policy so Redis sheds stale
 sessions under memory pressure rather than returning errors on new writes. Redis
 persistence is not required for session storage; if the Redis instance restarts,
@@ -250,7 +257,7 @@ state.
 
 ## Related information
 
-- [Introduction to vMCP](./intro.mdx)
+- [Understanding Virtual MCP Server](../concepts/vmcp.mdx)
 - [Configure health checks](./configuration.mdx#health-checks)
 - [Backend discovery modes](./backend-discovery.mdx)
 - [Telemetry and metrics](./telemetry-and-metrics.mdx)

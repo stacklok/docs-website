@@ -10,6 +10,14 @@ cascading failures and provide graceful degradation when backends become
 unavailable. This guide covers circuit breaker configuration and partial failure
 modes.
 
+The examples configure a `VirtualMCPServer` resource under
+`spec.config.operational`. When you
+[run vMCP locally with the CLI](./local-cli.mdx), the same fields sit under the
+top-level `operational` key of your `vmcp.yaml` file. Status reporting and the
+`kubectl` checks in
+[Monitor circuit breaker status](#monitor-circuit-breaker-status) apply only to
+Kubernetes.
+
 :::tip
 
 For backend health status monitoring and the `/status` endpoint, see
@@ -375,14 +383,21 @@ If backends stay unhealthy after recovering:
 
 1. **Test backend connectivity**
 
-   Verify the backend MCP server is accessible from vMCP:
+   Verify that vMCP can reach the backend MCPServer's proxy. The vMCP image has
+   no shell or HTTP client, so run the check from an ephemeral debug container
+   that shares the vMCP pod's network:
 
    ```bash
-   kubectl exec -n toolhive-system deployment/vmcp-my-vmcp -- \
-     curl -v http://my-backend:8080/mcp
+   VMCP_POD=$(kubectl get pods -n toolhive-system \
+     -l app.kubernetes.io/name=virtualmcpserver,app.kubernetes.io/instance=my-vmcp -o jsonpath='{.items[0].metadata.name}')
+   kubectl debug -n toolhive-system -it "$VMCP_POD" \
+     --image=curlimages/curl -- curl -sv http://mcp-my-backend-proxy:8080/health
    ```
 
-   The backend should respond with MCP protocol headers.
+   A `200` response means the proxy is reachable and its MCP server passes
+   health checks. A `503` means the proxy is reachable but its MCP server is
+   failing health checks, so check the backend's pod logs next. A connection
+   error or timeout points to networking or a NetworkPolicy.
 
 2. **Increase circuit breaker timeout**
 
@@ -396,7 +411,7 @@ If backends stay unhealthy after recovering:
 3. **Review vMCP logs**
 
    ```bash
-   kubectl logs -n toolhive-system deployment/vmcp-my-vmcp
+   kubectl logs -n toolhive-system deployment/my-vmcp
    ```
 
    Look for circuit breaker state transitions:

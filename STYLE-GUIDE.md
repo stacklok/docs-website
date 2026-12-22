@@ -22,7 +22,7 @@ aim to deliver clear, concise, and valuable information to project users.
   - [Front matter](#front-matter)
     - [Descriptions](#descriptions)
   - [Closing sections](#closing-sections)
-  - [Introduction pages](#introduction-pages)
+  - [Section index pages](#section-index-pages)
   - [Cross-references](#cross-references)
 - [Markdown style](#markdown-style)
 - [Projects](#projects)
@@ -281,20 +281,38 @@ Check that the container runtime is running...
 </details>
 ```
 
-### Introduction pages
+### Section index pages
 
-Each product section (UI, CLI, K8s, vMCP, Registry Server) has an Introduction
-page as its first sidebar child. This page explains what the component is, who
-it's for, and where to start. It is an explicit child item in the sidebar - not
-a hidden category-link page.
+Each product section (UI, CLI, K8s, vMCP, Registry Server) opens with its
+`index.mdx`, which is the category link in the sidebar. The index is a task
+router: one or two sentences of positioning, a table that maps reader tasks to
+the procedure that completes them, and a link to the component's explanation. It
+doesn't repeat that explanation.
+
+Each component's explanation has one home in `concepts/` (for example
+[the vMCP explanation](docs/toolhive/concepts/vmcp.mdx) and the
+[Kubernetes Operator explanation](docs/toolhive/concepts/kubernetes-operator.mdx)).
+Sections don't have a separate Introduction page. See
+[the vMCP index](docs/toolhive/guides-vmcp/index.mdx) for the pattern.
 
 ### Cross-references
 
 Link to related content in other sections where it adds value. Key patterns:
 
-- Product section auth pages link to the Concepts auth framework page.
-- Product section telemetry pages link to the Integrations OpenTelemetry guide.
-- The Registry Server introduction disambiguates from the built-in registry.
+- Product section auth pages link to the
+  [auth framework explanation](docs/toolhive/concepts/auth-framework.mdx), which
+  compares client authentication, authorization, backend authentication, and the
+  embedded authorization server.
+- Product section telemetry pages link to the
+  [OpenTelemetry tutorial](docs/toolhive/concepts/opentelemetry.mdx) for backend
+  setup and to the [telemetry reference](docs/toolhive/reference/telemetry.mdx)
+  for metric and attribute names, instead of copying either.
+- Pages that mention the built-in registry, a custom registry file, or the
+  Registry Server link to
+  [the registries explanation](docs/toolhive/concepts/registries.mdx) instead of
+  re-explaining the difference.
+- Pages that publish an endpoint end with a "Connect clients" handoff (endpoint,
+  credentials, client support, verification).
 - The UI "Access the CLI" page links to the CLI section.
 
 ## Markdown style

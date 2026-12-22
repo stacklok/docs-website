@@ -1,11 +1,18 @@
 name: Enterprise Docs Slack Notify
 
-# SEP applies autogen-docs when its validated reference sync is ready.
+# SEP labels its Beta draft and comments when Stable promotion makes it ready.
 # Its OctoSTS installation token emits PR events across repositories.
+# The release-specific Stable comment confirms promotion; PR readiness alone does not.
+# SEP adds the label when the references PR opens, before any drafted content exists, and a
+# repeated label does not fire again. A release-specific content comment announces drafted
+# content once it is on the branch, so the label event leaves content PRs to that comment.
+# SEP requests a review from the Stable promoter, who shares the owner line in Slack.
 # Run trusted main-branch code only; never check out the generated PR.
 on: # zizmor: ignore[dangerous-triggers]
   pull_request_target:
-    types: [labeled, ready_for_review]
+    types: [labeled]
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -23,13 +30,17 @@ jobs:
     timeout-minutes: 10
     if: |
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.comment.user.login == 'stacklok-octosts[bot]' &&
+       (startsWith(github.event.comment.body, '<!-- sep-docs-stable:') ||
+        startsWith(github.event.comment.body, '<!-- sep-docs-content-ready:'))) ||
       (github.event.pull_request.user.login == 'stacklok-octosts[bot]' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.base.ref == 'main' &&
        startsWith(github.event.pull_request.head.ref, 'sep/references-') &&
-       !github.event.pull_request.draft &&
        contains(github.event.pull_request.labels.*.name, 'autogen-docs') &&
-       (github.event.action == 'ready_for_review' || github.event.label.name == 'autogen-docs'))
+       github.event.label.name == 'autogen-docs')
     env:
       MESSAGE_FILE: ${{ github.workspace }}/.enterprise-docs-slack-message.json
     steps:
@@ -43,33 +54,72 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
           PR_JSON=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --json author,assignees,baseRefName,headRefName,isCrossRepository,isDraft,state,labels,url)
+            --json author,assignees,reviewRequests,baseRefName,headRefName,isCrossRepository,isDraft,state,labels,url,body)
           if ! jq -e '
             (.author.login == "app/stacklok-octosts" or .author.login == "stacklok-octosts[bot]") and
             .baseRefName == "main" and (.isCrossRepository | not) and
             (.headRefName | startswith("sep/references-")) and
-            (.isDraft | not) and .state == "OPEN" and
+            .state == "OPEN" and
             any(.labels[]; .name == "autogen-docs")
           ' <<< "$PR_JSON" > /dev/null; then
-            echo "PR #$PR_NUMBER is not a ready, labeled SEP reference sync; skipping."
+            echo "PR #$PR_NUMBER is not an open, labeled SEP reference sync; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           PR_URL=$(jq -r '.url' <<< "$PR_JSON")
+          if [[ "${EVENT_NAME:-}" == pull_request_target ]] && jq -e '
+            .body | contains("<!-- sep-docs-stage: stable -->") or contains("<!-- sep-docs-content:start -->")
+          ' <<< "$PR_JSON" > /dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${EVENT_NAME:-}" == issue_comment ]]; then
+            tag=$(jq -r '.headRefName | ltrimstr("sep/references-")' <<< "$PR_JSON")
+            if [[ "${COMMENT_BODY:-}" == "<!-- sep-docs-stable:$tag -->"$'\n'* ]]; then
+              ready_filter='(.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))'
+            elif [[ "${COMMENT_BODY:-}" == "<!-- sep-docs-content-ready:$tag -->"$'\n'* ]]; then
+              ready_filter='(.body | contains("<!-- sep-docs-stage: stable -->") | not) and (.body | contains("<!-- sep-docs-content:start -->"))'
+            else
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! jq -e "$ready_filter" <<< "$PR_JSON" > /dev/null; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
-          jq '{
-            headline: ("Stacklok Enterprise " + (.headRefName | ltrimstr("sep/references-") |
-              gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) + " references"),
-            summary_bullets: [
-              "Auto-generated API specifications, CRD references, and Helm values refreshed",
+          jq '(.headRefName | ltrimstr("sep/references-") |
+            gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) as $tag |
+            .isDraft as $draft |
+            ((.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))) as $stable |
+            (.body | contains("<!-- sep-docs-content:start -->")) as $content |
+            (.body | contains("<!-- sep-docs-references: unchanged -->")) as $refs_unchanged |
+            (if $content and $refs_unchanged then "drafted content" elif $content then "references and drafted content" else "references" end) as $what | {
+            headline: ("Stacklok Enterprise " + $tag + (if $stable then " docs ready for review" elif $draft then " Beta docs draft" else " references awaiting Stable" end)),
+            summary_bullets: ([
+              (if $stable then
+                (":white_check_mark: *Stacklok Enterprise " + $tag + " is live on Stable.* The docs PR is ready for review. Merge after reviewing the " + $what + " and confirming all PR checks pass; merging publishes them to the public docs.")
+              else
+                (":warning: *Merge only after Stacklok Enterprise " + $tag + " has been promoted to the Stable channel.* " + (if $draft then "This PR stays in draft until promotion. " else "" end) + "You can inspect the changes during Beta; merging publishes " + (if $what == "references" then "these references" else "the " + $what end) + " to the public docs.")
+              end)
+            ] + (if $refs_unchanged then [] else [
+              "Auto-generated API specifications, CRD references, and Helm values refreshed"
+            ] end) + (if $content then [
+              ("AI-drafted guide content for this release is included. Review it for accuracy and refine it for the changes you know; push fixes to the PR branch " + (if $stable then "before merging." else "before Stable." end))
+            ] else [] end) + (if $refs_unchanged then [] else [
               "Generated references validated and production docs build passed in SEP"
-            ],
-            reference_only: true,
+            ] end)),
+            reference_only: ($content | not),
+            content_stage: (if $content then (if $stable then "stable" else "beta" end) else null end),
             owner: (.assignees[0] | if . then {login: .login} else null end),
+            reviewers: [.reviewRequests[] | select(.__typename == "User" and .login) | {login} + (if $content then {note: "review the docs for this release, especially any changes you made"} else {} end)],
             pr_url: .url
           }' <<< "$PR_JSON" > "$MESSAGE_FILE"
 

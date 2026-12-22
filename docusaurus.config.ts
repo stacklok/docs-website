@@ -6,6 +6,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 import PrismLight from './src/utils/prismLight';
 import PrismDark from './src/utils/prismDark';
 import crdReferenceRemark from './plugins/crd-reference-remark/index.mjs';
+import markdownIndexLinks from './plugins/markdown-index-links/index.mjs';
 import { getCrdSets } from './scripts/lib/crd-sets.mjs';
 import { openapiConfig } from './scripts/lib/openapi-sets.mjs';
 
@@ -22,6 +23,7 @@ const config: Config = {
   tagline: 'Run, govern, and secure your AI agents, tools, and models',
   favicon: 'img/stacklok-favicon.svg',
   plugins: [
+    '@docsearch/docusaurus-adapter',
     [
       'docusaurus-plugin-openapi-docs',
       {
@@ -55,6 +57,7 @@ const config: Config = {
           includeGeneratedIndex: false,
           enableLlmsFullTxt: false,
           enableMarkdownFiles: true,
+          remarkPlugins: [markdownIndexLinks],
           excludeRoutes: [
             '/search',
             '/theme-preview',
@@ -71,8 +74,6 @@ const config: Config = {
         includeOrder: [
           '/toolhive/concepts/**',
           '/toolhive/guides-*',
-          '/toolhive/tutorials/**',
-          '/toolhive/integrations/**',
           '/toolhive/reference/**',
         ],
         optionalLinks: [
@@ -253,32 +254,19 @@ const config: Config = {
       items: [
         {
           type: 'docSidebar',
-          sidebarId: 'platformSidebar',
-          label: 'Stacklok Platform',
+          sidebarId: 'enterpriseSidebar',
+          label: 'Stacklok Enterprise',
           position: 'left',
         },
         {
           type: 'docSidebar',
           sidebarId: 'mcpSidebar',
-          label: 'ToolHive MCP & skills',
+          label: 'ToolHive',
           position: 'left',
         },
         {
-          type: 'docSidebar',
-          sidebarId: 'aiGatewaySidebar',
-          label: 'AI Gateway',
-          position: 'left',
-        },
-        {
-          type: 'docSidebar',
-          sidebarId: 'connectorGatewaySidebar',
-          label: 'Connector Gateway',
-          position: 'left',
-        },
-        {
-          type: 'docSidebar',
-          sidebarId: 'resourcesSidebar',
-          label: 'Resources',
+          href: 'https://mecatl.dev/docs',
+          label: 'Mecatl',
           position: 'left',
         },
         /* {
@@ -373,15 +361,15 @@ const config: Config = {
         },
       },
     },
-    algolia: {
+    docsearch: {
       appId: '5VBG92C77M',
-      apiKey: 'd47061076173b8f8974c70dd94efb676',
-      indexName: 'stacklok',
+      apiKey: '95606dace0984ad5f2e16f4b4bf0699a',
+      indices: [{ name: 'stacklok' }],
       askAi: {
-        indexName: 'stacklok-markdown',
-        apiKey: 'd47061076173b8f8974c70dd94efb676',
-        appId: '5VBG92C77M',
-        assistantId: '7acHoXQLOA6U',
+        agentId: '08e651d3-71c6-4394-85e9-71450ee93578',
+        promptSuggestions: {
+          indexName: 'stacklok-markdown_prompt_suggestions',
+        },
       },
       contextualSearch: true,
     },

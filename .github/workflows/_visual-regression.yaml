@@ -19,12 +19,8 @@ jobs:
     # job (update-visual-baselines.yaml, same digest) pixel-consistent
     # with each other regardless of which runner picks up the job.
     container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea # v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 # v1.63.0-noble
       options: --ipc=host
-    env:
-      # Keep the build-time MCP metadata format stable. The regular site
-      # build still validates the current ToolHive release independently.
-      TOOLHIVE_VERSION: '0.49.0'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,18 +36,6 @@ jobs:
       - name: Mark workspace as a safe git directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # The Playwright image is minimal — it ships neither jq, which
-      # scripts/install-thv.sh requires, nor a Node version manager, since
-      # it already bundles the Node build this image's Chromium was
-      # tested against. A pinned static binary (checksum-verified) avoids
-      # `apt-get update`, which syncs the full Ubuntu archive index just
-      # to install one small tool.
-      - name: Install jq
-        run: |
-          curl -sSL -o /usr/local/bin/jq https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
-          echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  /usr/local/bin/jq" | sha256sum -c -
-          chmod +x /usr/local/bin/jq
-
       - name: Cache dependencies
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -66,7 +50,7 @@ jobs:
       - name: Verify Playwright version matches container
         run: |
           installed="$(npx playwright --version | sed -n 's/^Version \([0-9.]*\)$/\1/p')"
-          image_version="$(jq -er '.driverVersion' /ms-playwright/.docker-info)"
+          image_version="$(node -p 'JSON.parse(require("fs").readFileSync("/ms-playwright/.docker-info", "utf8")).driverVersion')"
           if [ "$installed" != "$image_version" ]; then
             echo "::error::@playwright/test resolved to $installed but the container has Playwright $image_version. Update the package and both workflow images together."
             exit 1
@@ -79,12 +63,25 @@ jobs:
           apt-get install -y --no-install-recommends gettext-base
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install ToolHive CLI
         env:
           TOOLHIVE_VERIFY_SIGNATURE: 'true'
-        run: ./scripts/install-thv.sh
+          GITHUB_TOKEN: ${{ github.token }}
+        # Use the ToolHive release the docs are synced to, so the version
+        # moves with release sync PRs instead of drifting.
+        run: |
+          TOOLHIVE_VERSION="$(node -e '
+            const fs = require("fs");
+            const { parse } = require("yaml");
+            const config = parse(fs.readFileSync(".github/upstream-projects.yaml", "utf8"));
+            const version = config.projects.find((p) => p.id === "toolhive")?.version;
+            if (!version) throw new Error("No toolhive version in upstream-projects.yaml");
+            console.log(version);
+          ')"
+          export TOOLHIVE_VERSION
+          ./scripts/install-thv.sh
 
       # SWC's native loader rejects the writable parents of /github/home.
       # Use a private cache under /tmp, whose sticky bit protects its children.
@@ -98,6 +95,17 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BUILD: '1'
         run: npm run test:visual
+
+      # Keep failure summaries independent of large PNGs, traces, and videos.
+      # The privileged consumer validates these files as untrusted text.
+      - name: Upload compact failure details
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: visual-failure-details
+          path: playwright-report/data/*.md
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

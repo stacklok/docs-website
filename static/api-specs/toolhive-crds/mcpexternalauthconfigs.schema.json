@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "MCPExternalAuthConfig",
-  "description": "MCPExternalAuthConfig is the Schema for the mcpexternalauthconfigs API.\nMCPExternalAuthConfig resources are namespace-scoped and can only be referenced by\nMCPServer resources within the same namespace. Cross-namespace references\nare not supported for security and isolation reasons.",
+  "description": "MCPExternalAuthConfig is the Schema for the mcpexternalauthconfigs API.\nMCPExternalAuthConfig resources are namespace-scoped and may be referenced by\nMCPServer, MCPRemoteProxy, MCPServerEntry, and VirtualMCPServer resources in\nthe same namespace. Cross-namespace references are not supported for security\nand isolation reasons. Each consumer supports only a subset of authentication types.",
   "x-kubernetes-group": "toolhive.stacklok.dev",
   "x-kubernetes-kind": "MCPExternalAuthConfig",
   "x-kubernetes-version": "v1beta1",
@@ -13,7 +13,7 @@
   "x-kubernetes-scope": "Namespaced",
   "properties": {
     "spec": {
-      "description": "MCPExternalAuthConfigSpec defines the desired state of MCPExternalAuthConfig.\nMCPExternalAuthConfig resources are namespace-scoped and can only be referenced by\nMCPServer resources in the same namespace.",
+      "description": "MCPExternalAuthConfigSpec defines the desired state of MCPExternalAuthConfig.\nMCPExternalAuthConfig resources are namespace-scoped and may be referenced by\nMCPServer, MCPRemoteProxy, MCPServerEntry, and VirtualMCPServer resources in\nthe same namespace. Each consumer supports only a subset of authentication types.",
       "properties": {
         "awsSts": {
           "description": "AWSSts configures AWS STS authentication with SigV4 request signing\nOnly used when Type is \"awsSts\"",
@@ -45,13 +45,14 @@
                     "type": "string"
                   },
                   "matcher": {
-                    "description": "Matcher is a CEL expression for complex matching against JWT claims\nThe expression has access to a \"claims\" variable containing all JWT claims as map[string]any\nExamples:\n  - \"admins\" in claims[\"groups\"]\n  - claims[\"sub\"] == \"user123\" && !(\"act\" in claims)\nMutually exclusive with Claim",
+                    "description": "Matcher is a CEL expression for complex matching against JWT claims\nThe expression has access to a \"claims\" variable containing all JWT claims as map[string]any\nExamples:\n  - \"admins\" in claims[\"groups\"]\n  - claims[\"sub\"] == \"user123\" && !(\"act\" in claims)\nAn expression outside the shape rules described in\ndocs/arch/17-token-exchange-delegation.md (macros range only over\nclaims fields, no empty [] or {} literals, nesting at most 24 levels\ndeep) is rejected when the workload starts.\nMutually exclusive with Claim",
                     "minLength": 1,
                     "type": "string"
                   },
                   "priority": {
                     "description": "Priority determines evaluation order (lower values = higher priority)\nAllows fine-grained control over role selection precedence\nWhen omitted, this mapping has the lowest possible priority and\nconfiguration order acts as tie-breaker via stable sort",
                     "format": "int32",
+                    "maximum": 2147483647,
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -159,7 +160,13 @@
                 "cacheFallbackTtl": {
                   "description": "CacheFallbackTTL is the fixed TTL applied to every cached CIMD document.\nCache-Control header parsing is not yet implemented; all entries use this value.\nFormat: Go duration string (e.g. \"5m\", \"10m\", \"1h\").\nDefaults to 5 minutes when Enabled is true and this field is omitted.",
                   "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "must be a valid duration",
+                      "rule": "duration(self) >= duration('0s')"
+                    }
+                  ]
                 },
                 "cacheMaxSize": {
                   "description": "CacheMaxSize is the maximum number of CIMD documents held in the LRU cache.\nDefaults to 256 when Enabled is true and this field is omitted.",
@@ -195,7 +202,7 @@
                     "x-kubernetes-list-type": "atomic"
                   },
                   "clientId": {
-                    "description": "ClientID is the OAuth client_id presented at the token endpoint.",
+                    "description": "ClientID is the OAuth client_id presented at the token endpoint. It must\nnot start with \"spiffe:\" (any case): that namespace is reserved for the\nSPIFFE IDs of SPIFFE clients.",
                     "maxLength": 256,
                     "minLength": 1,
                     "type": "string"
@@ -298,8 +305,24 @@
                       "items": {
                         "description": "JWTBearerIssuerPolicyConfig binds RFC 7523 policy to a named trusted issuer.",
                         "properties": {
+                          "acceptedAssertionTypes": {
+                            "description": "AcceptedAssertionTypes selects which assertion form(s) this issuer's\njwt-bearer grant accepts. When omitted, both \"jwt_bearer\" and \"id_jag\"\nare accepted, which is the behavior before this field existed. Set\n[\"id_jag\"] to restrict an IdP issuer (e.g. Okta acting as a\nCross-App-Access IdP) to ID-JAG grants, so its other signed JWTs cannot\nbe redeemed on the credential-free plain jwt-bearer path. Set\n[\"jwt_bearer\"] to refuse ID-JAG.\n\nWhen \"id_jag\" or \"wag\" is listed explicitly and acceptedAudiences is set,\nit must include this AS's own issuer identifier (the assertion's \"aud\",\nper draft-ietf-oauth-identity-assertion-authz-grant §4.4.1 for ID-JAG),\nnot just the token endpoint URL. When acceptedAudiences is empty the\nissuer is accepted by default, unless it is also listed as an allowed\naudience (resource), which fails startup. Subject bindings are shared between the\nlisted forms, so each binding also authorizes a plain jwt-bearer assertion\nfrom that subject whenever \"jwt_bearer\" is accepted. When both\n\"jwt_bearer\" and \"wag\" are listed, acceptedAudiences must be omitted or\nempty, because a configured list would also let plain assertions name the\nissuer.\n\n\"wag\" accepts Workload Authorization Grants (typ oauth-wag+jwt) and is\nnever part of the default. Claim bindings require exactly [\"wag\"]. Each\nassertion is single use by jti; with in-memory auth server storage that\nholds per pod, so use Redis storage when the server runs more than one\nreplica.",
+                            "items": {
+                              "description": "JWTBearerAssertionType identifies one assertion form the RFC 7523\njwt-bearer grant may accept for a trusted issuer.",
+                              "enum": [
+                                "jwt_bearer",
+                                "id_jag",
+                                "wag"
+                              ],
+                              "type": "string"
+                            },
+                            "maxItems": 3,
+                            "minItems": 1,
+                            "type": "array",
+                            "x-kubernetes-list-type": "set"
+                          },
                           "acceptedAudiences": {
-                            "description": "AcceptedAudiences identifies this authorization server's accepted\nassertion audiences. When omitted, runtime validation defaults to the\ntoken endpoint.",
+                            "description": "AcceptedAudiences identifies this authorization server's accepted\nassertion audiences. When omitted, plain JWT-bearer assertions must name\nthe token endpoint, and ID-JAG assertions may name the token endpoint or\nthis server's issuer identifier, unless the issuer is also an allowed\nresource audience. WAG assertions use the same defaults as ID-JAG. A\nconfigured list replaces these defaults.",
                             "items": {
                               "maxLength": 2048,
                               "minLength": 1,
@@ -318,15 +341,20 @@
                           },
                           "maxAssertionAge": {
                             "description": "MaxAssertionAge caps the exp-iat interval independently of exp.",
+                            "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
                             "type": "string"
                           },
+                          "singleTenantIssuer": {
+                            "description": "SingleTenantIssuer declares that this issuer signs assertions for this\nserver's tenant only (for example a dedicated issuer URL per customer), so\nno tenant claim is needed. Use it instead of tenantClaim only when the\nissuer URL itself identifies the tenant. Requires wag in\nacceptedAssertionTypes (so [\"jwt_bearer\", \"wag\"] is possible only with\nthis field) and is mutually exclusive with tenantClaim.",
+                            "type": "boolean"
+                          },
                           "subjectBindings": {
-                            "description": "SubjectBindings maps an exact external subject to allowed RFC 8707\nresources.",
+                            "description": "SubjectBindings maps an exact external subject, or for WAG an asserted\nclaim value, to allowed RFC 8707 resources. Matching bindings combine.",
                             "items": {
-                              "description": "JWTBearerSubjectBinding configures the exact subject and allowed resources\nfor one RFC 7523 JWT-bearer assertion identity.",
+                              "description": "JWTBearerSubjectBinding authorizes RFC 7523 assertions for a set of\nresources. It matches either an exact subject or one asserted claim value.",
                               "properties": {
                                 "allowedResources": {
-                                  "description": "AllowedResources is the exact set of RFC 8707 resources this subject may\nrequest.",
+                                  "description": "AllowedResources is the exact set of RFC 8707 resources this binding may\nrequest.",
                                   "items": {
                                     "maxLength": 2048,
                                     "minLength": 1,
@@ -338,6 +366,50 @@
                                   "type": "array",
                                   "x-kubernetes-list-type": "atomic"
                                 },
+                                "claim": {
+                                  "description": "Claim matches a claim the agent platform asserts instead of the subject,\nso any agent with that claim value is authorized without being listed.\nOnly allowed when acceptedAssertionTypes is exactly [\"wag\"].",
+                                  "properties": {
+                                    "name": {
+                                      "description": "Name is the claim name.",
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "value": {
+                                      "description": "Value is the claim value to match. See the type description for how a\nsubject binding and a tenantClaim compare it.",
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name",
+                                    "value"
+                                  ],
+                                  "type": "object",
+                                  "x-kubernetes-validations": [
+                                    {
+                                      "message": "claim name is reserved; use a claim the agent platform asserts",
+                                      "rule": "!(self.name in ['sub', 'iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'name', 'email', 'scope', 'scp', 'may_act', 'nickname', 'act', 'cnf', 'authorization_details', 'at_hash', 'c_hash'])"
+                                    },
+                                    {
+                                      "message": "claim name must not have leading or trailing white space",
+                                      "rule": "self.name == self.name.trim()"
+                                    }
+                                  ]
+                                },
+                                "scopes": {
+                                  "description": "Scopes are the scopes this binding may grant for each of its\nallowedResources. Only allowed when acceptedAssertionTypes is exactly\n[\"wag\"]; the auth server refuses it otherwise when it validates the\npolicy. Every value must be in the server's supported scopes: the\noidcConfigRef scopes of the MCPServer or VirtualMCPServer that uses this\nconfig, or openid, profile, email and offline_access when those are empty.",
+                                  "items": {
+                                    "maxLength": 256,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "maxItems": 50,
+                                  "minItems": 1,
+                                  "type": "array",
+                                  "x-kubernetes-list-type": "set"
+                                },
                                 "subject": {
                                   "description": "Subject is an exact assertion sub value. Wildcards are not supported.",
                                   "maxLength": 256,
@@ -347,15 +419,52 @@
                                 }
                               },
                               "required": [
-                                "allowedResources",
-                                "subject"
+                                "allowedResources"
                               ],
-                              "type": "object"
+                              "type": "object",
+                              "x-kubernetes-validations": [
+                                {
+                                  "message": "exactly one of subject or claim must be set",
+                                  "rule": "has(self.subject) != has(self.claim)"
+                                }
+                              ]
                             },
                             "maxItems": 50,
                             "minItems": 1,
                             "type": "array",
                             "x-kubernetes-list-type": "atomic"
+                          },
+                          "tenantClaim": {
+                            "description": "TenantClaim names the claim that tells this server's tenant apart from\nthe other customers of a shared agent platform issuer. Every WAG from\nthis issuer is refused unless the claim, taken from the verified\nassertion, is a JSON string exactly equal to value, before any subject\nor claim binding is evaluated. The comparison is case-sensitive, with no\ntrimming or normalization; arrays (even with one element), numbers,\nbooleans, null, objects and a missing claim never match. Unlike claim\nbindings, a tenant claim does not match array members.\n\nUse it when the issuer is shared by several customers (the usual case for\nan agent platform). Prefer the platform's partition claim, such as\n\"tenant\", and an immutable identifier over a display name. Be careful with\nclaims the customer can set themselves, such as aud_tenant. Use a value\nthat belongs to one customer only: a value that several customers of the\nplatform share does not separate them. Reserved claim names (sub, iss, aud and the like) are refused. Requires\nacceptedAssertionTypes to be exactly [\"wag\"], and is mutually exclusive\nwith singleTenantIssuer. No subject binding may select on this claim name;\nthe auth server refuses that when it validates the policy.",
+                            "properties": {
+                              "name": {
+                                "description": "Name is the claim name.",
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "value": {
+                                "description": "Value is the claim value to match. See the type description for how a\nsubject binding and a tenantClaim compare it.",
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "value"
+                            ],
+                            "type": "object",
+                            "x-kubernetes-validations": [
+                              {
+                                "message": "claim name is reserved; use a claim the agent platform asserts",
+                                "rule": "!(self.name in ['sub', 'iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'name', 'email', 'scope', 'scp', 'may_act', 'nickname', 'act', 'cnf', 'authorization_details', 'at_hash', 'c_hash'])"
+                              },
+                              {
+                                "message": "claim name must not have leading or trailing white space",
+                                "rule": "self.name == self.name.trim()"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -371,7 +480,31 @@
                           },
                           {
                             "message": "subjectBindings must not contain duplicate subjects",
-                            "rule": "self.subjectBindings.all(binding, self.subjectBindings.filter(other, other.subject == binding.subject).size() == 1)"
+                            "rule": "self.subjectBindings.all(binding, !has(binding.subject) || self.subjectBindings.filter(other, has(other.subject) && other.subject == binding.subject).size() == 1)"
+                          },
+                          {
+                            "message": "claim bindings require acceptedAssertionTypes to be exactly [\"wag\"]",
+                            "rule": "!self.subjectBindings.exists(binding, has(binding.claim)) || (has(self.acceptedAssertionTypes) && self.acceptedAssertionTypes.all(t, t == 'wag'))"
+                          },
+                          {
+                            "message": "acceptedAssertionTypes lists wag, so set tenantClaim (the claim that names this server's tenant at a shared agent platform) or singleTenantIssuer: true (the issuer signs for this server's tenant only)",
+                            "rule": "!(has(self.acceptedAssertionTypes) && 'wag' in self.acceptedAssertionTypes) || has(self.tenantClaim) || (has(self.singleTenantIssuer) && self.singleTenantIssuer)"
+                          },
+                          {
+                            "message": "tenantClaim and singleTenantIssuer are mutually exclusive; set only one",
+                            "rule": "!(has(self.tenantClaim) && has(self.singleTenantIssuer) && self.singleTenantIssuer)"
+                          },
+                          {
+                            "message": "tenantClaim requires acceptedAssertionTypes to be exactly [\"wag\"]",
+                            "rule": "!has(self.tenantClaim) || (has(self.acceptedAssertionTypes) && self.acceptedAssertionTypes.all(t, t == 'wag'))"
+                          },
+                          {
+                            "message": "singleTenantIssuer requires wag in acceptedAssertionTypes",
+                            "rule": "!(has(self.singleTenantIssuer) && self.singleTenantIssuer) || (has(self.acceptedAssertionTypes) && 'wag' in self.acceptedAssertionTypes)"
+                          },
+                          {
+                            "message": "acceptedAudiences must be omitted or empty when acceptedAssertionTypes lists both jwt_bearer and wag; a configured list would also let plain assertions name the issuer",
+                            "rule": "!(has(self.acceptedAssertionTypes) && 'jwt_bearer' in self.acceptedAssertionTypes && 'wag' in self.acceptedAssertionTypes) || !has(self.acceptedAudiences) || size(self.acceptedAudiences) == 0"
                           }
                         ]
                       },
@@ -385,25 +518,41 @@
                 "spiffeClientAuth": {
                   "description": "SPIFFEClientAuth associates SPIFFE principal patterns with explicit\nOAuth client identities and permissions. A sibling of TokenExchange and\nJWTBearer below, not nested under either: client authentication does\nnot by itself confer a grant. See SPIFFEClientConfig.",
                   "items": {
-                    "description": "SPIFFEClientConfig associates one SPIFFE principal pattern from a declared\ntrust domain with an explicit OAuth client identity and permissions.\nConfiguration is not authentication: configured SPIFFE clients remain\nnon-public OAuth clients without a secret until live SPIFFE credential\nvalidation is implemented (see SPIFFETrustDomainConfig's doc comment).\n\nGrantTypes is deliberately not exposed here: the runtime only accepts\nexactly the RFC 8693 token-exchange grant for a SPIFFE client\n(validateSPIFFEGrants in pkg/authserver/spiffe_trust.go), so the converter\nalways supplies it instead of letting it be configured.",
+                    "description": "SPIFFEClientConfig associates one SPIFFE principal pattern from a declared\ntrust domain with an explicit OAuth client identity and permissions.\nDeclaring a client does not grant access by itself. SPIFFE clients\nauthenticate with a JWT-SVID or an X.509-SVID and have no client secret.\nTrust material comes from the declared bundle source (see\nSPIFFETrustDomainConfig's doc comment).",
                     "properties": {
                       "audiences": {
-                        "description": "Audiences are RFC 8693 token audiences this association may request.",
+                        "description": "Deprecated: ignored; use resources.\n\nThe field was required in earlier releases and is still accepted so\nexisting objects keep validating. A non-empty value is reported by the\nDeprecatedInboundGrantConfiguration condition and has no effect on token\ntargeting.",
                         "items": {
                           "maxLength": 2048,
                           "minLength": 1,
                           "type": "string"
                         },
                         "maxItems": 50,
-                        "minItems": 1,
                         "type": "array",
                         "x-kubernetes-list-type": "set"
                       },
                       "clientId": {
-                        "description": "ClientID is the explicit OAuth client_id. It is never derived from a\nSPIFFE ID.",
+                        "description": "ClientID is the explicit OAuth client_id. It is never derived from a\nSPIFFE ID, and must not start with \"spiffe:\" (any case): that namespace is\nreserved for the SPIFFE IDs of SPIFFE clients.",
                         "maxLength": 253,
                         "minLength": 1,
                         "type": "string"
+                      },
+                      "grantTypes": {
+                        "default": [
+                          "urn:ietf:params:oauth:grant-type:token-exchange"
+                        ],
+                        "description": "GrantTypes contains the OAuth grants permitted for this association.\nIt defaults to the token-exchange grant when omitted, which is what the\noperator configured before this field existed. List client_credentials\nto opt in to the SPIFFE-bound client credentials grant. The list alone\ndecides which grants the association may use: client authentication does\nnot confer any grant, and there is no separate per-grant enable switch.\nUse urn:ietf:params:oauth:grant-type:token-exchange for RFC 8693 token\nexchange.",
+                        "items": {
+                          "enum": [
+                            "client_credentials",
+                            "urn:ietf:params:oauth:grant-type:token-exchange"
+                          ],
+                          "type": "string"
+                        },
+                        "maxItems": 2,
+                        "minItems": 1,
+                        "type": "array",
+                        "x-kubernetes-list-type": "set"
                       },
                       "methods": {
                         "description": "Methods are the credential types this association may authenticate\nwith. Must be a subset of the referenced trust domain's methods.",
@@ -427,7 +576,7 @@
                         "type": "string"
                       },
                       "resources": {
-                        "description": "Resources are RFC 8707 resource indicators this association may\nrequest. Must be a subset of the server's allowed_audiences allowlist,\nwhich is derived at reconcile time and not available on this CRD, so\nallowlist membership is validated at reconcile time, not admission.\nShape (a well-formed absolute HTTP(S) URI) is independent of that\nderived allowlist and is validated here. Distinct from Audiences: a\nresource permission does not imply the same value is also a permitted\ntoken audience, or vice versa.",
+                        "description": "Resources are RFC 8707 resource indicators this association may\nrequest. Must be a subset of the server's allowed_audiences allowlist,\nwhich is derived at reconcile time and not available on this CRD, so\nallowlist membership is validated at reconcile time, not admission.\nShape (a well-formed absolute HTTP(S) URI) is independent of that\nderived allowlist and is validated here. Required, with at least one\nentry, for every association: client_credentials and token exchange each\ntake exactly one resource per request and grant it as the token\naudience.",
                         "items": {
                           "maxLength": 2048,
                           "minLength": 1,
@@ -458,7 +607,6 @@
                       }
                     },
                     "required": [
-                      "audiences",
                       "clientId",
                       "methods",
                       "principalPattern",
@@ -470,6 +618,10 @@
                       {
                         "message": "principalPattern path must not contain . or .. segments",
                         "rule": "self.principalPattern.split('/').all(segment, segment != '.' && segment != '..')"
+                      },
+                      {
+                        "message": "resources is required",
+                        "rule": "has(self.resources) && size(self.resources) > 0"
                       }
                     ]
                   },
@@ -498,7 +650,7 @@
                             "x-kubernetes-list-type": "atomic"
                           },
                           "clientId": {
-                            "description": "ClientID is the OAuth client_id presented at the token endpoint.",
+                            "description": "ClientID is the OAuth client_id presented at the token endpoint. It must\nnot start with \"spiffe:\" (any case): that namespace is reserved for the\nSPIFFE IDs of SPIFFE clients.",
                             "maxLength": 256,
                             "minLength": 1,
                             "type": "string"
@@ -563,6 +715,7 @@
                             "type": "string"
                           },
                           "actorMatcher": {
+                            "description": "ActorMatcher is a CEL expression over the subject token's verified\nclaims map (bound as \"claims\") that authorizes a class of external\nactors alongside allowedActors. An expression that does not compile,\nor falls outside the shape rules described in\ndocs/arch/17-token-exchange-delegation.md (macros range only over\nclaims fields, no empty [] or {} literals, nesting at most 24 levels\ndeep), fails reconciliation.",
                             "maxLength": 4096,
                             "type": "string"
                           },
@@ -636,12 +789,12 @@
             },
             "insecureAllowConfidentialOverLoopbackHTTP": {
               "default": false,
-              "description": "InsecureAllowConfidentialOverLoopbackHTTP opts in to confidential\nDynamic Client Registration (DCR) and delegate clients when issuer is a\nplain-HTTP loopback URL (e.g. \"http://localhost:8080\"). Without this\nflag, that combination is rejected at reconcile time: a loopback http://\nissuer is normally fine for local development since the traffic never\nleaves the machine, but confidential clients send secrets over cleartext.\nForcing TLS onto every loopback deployment instead would just push\noperators toward insecureAllowHTTP, which is worse: that also disables\nthe non-loopback host check. Has no effect when there are no confidential\nclients or issuer is https.\n\nprivate_key_jwt registration has no equivalent flag or transport\nrestriction: unlike confidential registration, it never returns a\nclient_secret (or any other secret) in the DCR response, so there is\nnothing here for cleartext HTTP to expose.",
+              "description": "InsecureAllowConfidentialOverLoopbackHTTP opts in to confidential\nDynamic Client Registration (DCR), delegate clients and SPIFFE\nassociations that have spiffe_jwt in methods and client_credentials in\ngrantTypes on the same association, when issuer is a plain-HTTP loopback\nURL (e.g. \"http://localhost:8080\"). Without this\nflag, that combination is rejected at admission, and reconcile additionally\nrequires the issuer host to be loopback. A loopback http://\nissuer is normally fine for local development since the traffic never\nleaves the machine, but confidential clients send secrets over cleartext.\nForcing TLS onto every loopback deployment instead would just push\noperators toward insecureAllowHTTP, which is worse: that also disables\nthe non-loopback host check. Has no effect when there are no confidential\nclients or issuer is https.\n\nprivate_key_jwt registration has no equivalent flag or transport\nrestriction: unlike confidential registration, it never returns a\nclient_secret (or any other secret) in the DCR response, so there is\nnothing here for cleartext HTTP to expose.",
               "type": "boolean"
             },
             "insecureAllowHTTP": {
               "default": false,
-              "description": "InsecureAllowHTTP permits an http:// issuer URL for non-localhost hosts.\nOnly set this for in-cluster Kubernetes deployments where traffic between\npods traverses a trusted network (e.g. the in-cluster service mesh).\nProduction deployments reachable outside the cluster MUST use https://.\n\nOn VirtualMCPServer: when false (the default), http:// issuers for non-localhost\nhosts are rejected at reconcile time with an AuthServerConfigValidated=False condition.\n\nOn MCPServer and MCPRemoteProxy (via MCPExternalAuthConfig): this field is\nstructurally present but enforcement is deferred to pod startup via Config.Validate();\na misconfigured issuer will cause the pod to crash at startup rather than surface\nas an operator condition.\n\nOne combination is rejected at admission on all three CRDs regardless of the\nabove: setting this field alongside confidential client registration or\ndelegate clients, which would issue or use client secrets in cleartext over\nan unauthenticated endpoint (see the XValidation rule on\nEmbeddedAuthServerConfig).",
+              "description": "InsecureAllowHTTP permits an http:// issuer URL for non-localhost hosts.\nOnly set this for in-cluster Kubernetes deployments where traffic between\npods traverses a trusted network (e.g. the in-cluster service mesh).\nProduction deployments reachable outside the cluster MUST use https://.\n\nOn VirtualMCPServer: when false (the default), http:// issuers for non-localhost\nhosts are rejected at reconcile time with an AuthServerConfigValidated=False condition.\n\nOn MCPServer and MCPRemoteProxy (via MCPExternalAuthConfig): this field is\nstructurally present but enforcement is deferred to pod startup via Config.Validate();\na misconfigured issuer will cause the pod to crash at startup rather than surface\nas an operator condition.\n\nOne combination is rejected at admission on all three CRDs regardless of the\nabove: setting this field alongside confidential client registration or\ndelegate clients, or a SPIFFE association that has spiffe_jwt in methods and\nclient_credentials in grantTypes on the same association, which would issue\nor use client secrets or JWT-SVIDs in cleartext over an unauthenticated\nendpoint (see the XValidation rule on\nEmbeddedAuthServerConfig).",
               "type": "boolean"
             },
             "issuer": {
@@ -662,12 +815,20 @@
                 "maxTokens": {
                   "description": "MaxTokens is the maximum number of tokens (bucket capacity).\nThis is also the burst size: the maximum number of requests that can be served\ninstantaneously before the bucket is depleted.",
                   "format": "int32",
+                  "maximum": 2147483647,
                   "minimum": 1,
                   "type": "integer"
                 },
                 "refillPeriod": {
                   "description": "RefillPeriod is the duration to fully refill the bucket from zero to maxTokens.\nThe effective refill rate is maxTokens / refillPeriod tokens per second.\nFormat: Go duration string (e.g., \"1m0s\", \"30s\", \"1h0m0s\").",
-                  "type": "string"
+                  "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "refillPeriod must be a positive duration",
+                      "rule": "duration(self) > duration('0s')"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -707,12 +868,12 @@
               "x-kubernetes-list-type": "atomic"
             },
             "spiffeTrustDomains": {
-              "description": "SPIFFETrustDomains declares SPIFFE trust domains for\ninboundGrants.spiffeClientAuth associations. See SPIFFETrustDomainConfig's\ndoc comment for why declaring a domain does not by itself enable\nauthentication in this build.",
+              "description": "SPIFFETrustDomains declares SPIFFE trust domains for\ninboundGrants.spiffeClientAuth associations. Each declaration must be\nreferenced by an inboundGrants.spiffeClientAuth entry.",
               "items": {
-                "description": "SPIFFETrustDomainConfig declares one SPIFFE trust domain accepted by the\nembedded authorization server. Configuration is not authentication: no\nlive X.509-SVID or JWT-SVID validation exists yet, so a declared trust\ndomain does not by itself let any workload authenticate — RunConfig.Validate\n(pkg/authserver/config.go) currently hard-rejects any non-empty\nspiffeTrustDomains at authserver startup via validateSPIFFENotYetEnforced,\na deliberate placeholder until real SVID verification lands.",
+                "description": "SPIFFETrustDomainConfig declares one SPIFFE trust domain accepted by the\nembedded authorization server. A declared domain becomes usable only after\nthe configured source supplies trust material during auth-server startup.",
                 "properties": {
                   "bundleSource": {
-                    "description": "BundleSource declares exactly one trust-bundle source and is validated for\nshape here. The standalone file loader exists, but is not wired into SPIFFE\nauthentication.",
+                    "description": "BundleSource declares exactly one trust-bundle source and is validated for\nshape here. Only the file source is loaded in this build; bundle_endpoint\nand workload_api are rejected when the auth-server configuration is\nvalidated.",
                     "properties": {
                       "endpoint": {
                         "description": "Endpoint declares a HTTPS SPIFFE Bundle Endpoint. Required when Type is\n\"bundle_endpoint\".",
@@ -848,6 +1009,7 @@
                 "maxDCRClients": {
                   "description": "MaxDCRClients caps the number of live clients created by Dynamic Client\nRegistration (/oauth/register). At the cap, registration fails with HTTP\n503 until a client expires; no existing client is evicted. If omitted,\ndefaults to 10000. Operator-configured and CIMD clients are not counted.\nOn Redis the count is shared by every replica; with memory storage each\nreplica keeps its own count.\n\nA client never used for a token exchange lives 24 hours, so a caller\nregistering at the full registrationRateLimit keeps up to\nrate x replicas x 86400 unused clients alive; at the default rate one\nreplica fills the default cap in about 2.8 hours.\n\n0 means unlimited. The endpoint is unauthenticated, so 0 leaves stored\nclients bounded only by the per-replica registrationRateLimit, about\n86400 per replica per day at the default rate. Use 0 only temporarily,\nfor example while an existing client population above the cap drains;\na large finite value, such as two to three times the observed live\nclient count, keeps some protection.",
                   "format": "int32",
+                  "maximum": 2147483647,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -911,13 +1073,25 @@
                       "default": "5s",
                       "description": "DialTimeout is the timeout for establishing connections.\nFormat: Go duration string (e.g., \"5s\", \"1m\").",
                       "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                      "type": "string"
+                      "type": "string",
+                      "x-kubernetes-validations": [
+                        {
+                          "message": "must be a valid duration",
+                          "rule": "duration(self) >= duration('0s')"
+                        }
+                      ]
                     },
                     "readTimeout": {
                       "default": "3s",
                       "description": "ReadTimeout is the timeout for socket reads.\nFormat: Go duration string (e.g., \"3s\", \"1m\").",
                       "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                      "type": "string"
+                      "type": "string",
+                      "x-kubernetes-validations": [
+                        {
+                          "message": "must be a valid duration",
+                          "rule": "duration(self) >= duration('0s')"
+                        }
+                      ]
                     },
                     "sentinelConfig": {
                       "description": "SentinelConfig holds Redis Sentinel configuration.\nUse for self-managed Redis with Sentinel-based HA. Mutually exclusive with addr.",
@@ -926,6 +1100,8 @@
                           "default": 0,
                           "description": "DB is the Redis database number.",
                           "format": "int32",
+                          "maximum": 2147483647,
+                          "minimum": -2147483648,
                           "type": "integer"
                         },
                         "masterName": {
@@ -955,6 +1131,8 @@
                               "default": 26379,
                               "description": "Port of the Sentinel service.",
                               "format": "int32",
+                              "maximum": 2147483647,
+                              "minimum": -2147483648,
                               "type": "integer"
                             }
                           },
@@ -1029,7 +1207,13 @@
                       "default": "3s",
                       "description": "WriteTimeout is the timeout for socket writes.\nFormat: Go duration string (e.g., \"3s\", \"1m\").",
                       "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                      "type": "string"
+                      "type": "string",
+                      "x-kubernetes-validations": [
+                        {
+                          "message": "must be a valid duration",
+                          "rule": "duration(self) >= duration('0s')"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -1059,23 +1243,87 @@
               },
               "type": "object"
             },
+            "tlsListener": {
+              "description": "TLSListener configures an additional TLS listener on port 8443 that\nserves the embedded authorization server's routes. MCP traffic, health\nprobes and metrics stay on plain HTTP. Both certificateSecretRef and\nprivateKeySecretRef are required. It is required when\ninboundGrants.spiffeClientAuth enables spiffe_x509. That requirement is\nchecked when the resource is reconciled and reported in status conditions;\nthe API server does not reject it. The operator exposes the listener as an\nhttps-auth container port and Service port 8443. Updates to the referenced\nSecret contents are picked up without a pod restart.",
+              "properties": {
+                "certificateSecretRef": {
+                  "description": "CertificateSecretRef references the PEM-encoded TLS certificate.",
+                  "properties": {
+                    "key": {
+                      "description": "Key is the key within the secret",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name is the name of the secret",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "privateKeySecretRef": {
+                  "description": "PrivateKeySecretRef references the PEM-encoded TLS private key.",
+                  "properties": {
+                    "key": {
+                      "description": "Key is the key within the secret",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name is the name of the secret",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "certificateSecretRef",
+                "privateKeySecretRef"
+              ],
+              "type": "object"
+            },
             "tokenLifespans": {
               "description": "TokenLifespans configures the duration that various tokens are valid.\nIf not specified, defaults are applied (access: 1h, refresh: 7d, authCode: 10m).",
               "properties": {
                 "accessTokenLifespan": {
                   "description": "AccessTokenLifespan is the duration that access tokens are valid.\nFormat: Go duration string (e.g., \"1h\", \"30m\", \"24h\").\nIf empty, defaults to 1 hour.",
                   "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "must be a valid duration",
+                      "rule": "duration(self) >= duration('0s')"
+                    }
+                  ]
                 },
                 "authCodeLifespan": {
                   "description": "AuthCodeLifespan is the duration that authorization codes are valid.\nFormat: Go duration string (e.g., \"10m\", \"5m\").\nIf empty, defaults to 10 minutes.",
                   "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "must be a valid duration",
+                      "rule": "duration(self) >= duration('0s')"
+                    }
+                  ]
                 },
                 "refreshTokenLifespan": {
                   "description": "RefreshTokenLifespan is the duration that refresh tokens are valid.\nFormat: Go duration string (e.g., \"168h\", \"7d\" as \"168h\").\nIf empty, defaults to 7 days (168h).",
                   "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "must be a valid duration",
+                      "rule": "duration(self) >= duration('0s')"
+                    }
+                  ]
                 }
               },
               "type": "object"
@@ -1091,7 +1339,7 @@
                     "type": "string"
                   },
                   "actorMatcher": {
-                    "description": "ActorMatcher is an admin-authored CEL expression evaluated against the\nsubject token's complete signature-verified claims map (bound as\n\"claims\") to authorize a class of external actors, in addition to (not\ninstead of) allowedActors — either signal is sufficient. Must evaluate\nto a boolean; a non-boolean result denies the token at evaluation time,\nnot at reconcile time. A syntactically invalid expression fails\nreconciliation (surfaced via the AuthServerConfigValidated condition),\nnot admission — there is no validating webhook for this field.\nThis legacy field is deprecated; configure RFC 8693 policy under\ninboundGrants.tokenExchange.issuerPolicies.",
+                    "description": "ActorMatcher is a CEL expression evaluated against the subject token's\ncomplete signature-verified claims map (bound as \"claims\") to authorize\na class of external actors, in addition to (not instead of)\nallowedActors — either signal is sufficient. Must evaluate to a\nboolean; a non-boolean result denies the token at evaluation time, not\nat reconcile time. A syntactically invalid expression, or one outside\nthe shape rules described in docs/arch/17-token-exchange-delegation.md\n(macros range only over claims fields, no empty [] or {} literals,\nnesting at most 24 levels deep), fails reconciliation, not admission —\nthere is no validating webhook for this field. An MCPExternalAuthConfig\nreports it as Valid=False (reason ValidationFailed), a VirtualMCPServer\nas AuthServerConfigValidated=False, and an MCPServer or MCPRemoteProxy\nas Phase=Failed.\nThis legacy field is deprecated; configure RFC 8693 policy under\ninboundGrants.tokenExchange.issuerPolicies.",
                     "maxLength": 4096,
                     "type": "string"
                   },
@@ -1186,8 +1434,24 @@
                   "jwtBearerGrant": {
                     "description": "JWTBearerGrant enables the plain RFC 7523 JWT-bearer grant for this\nissuer. It is independent of RFC 8693 delegation policy.\nThis legacy field is deprecated; configure RFC 7523 policy under\ninboundGrants.jwtBearer.issuerPolicies.",
                     "properties": {
+                      "acceptedAssertionTypes": {
+                        "description": "AcceptedAssertionTypes selects which assertion form(s) this issuer's\njwt-bearer grant accepts. When omitted, both \"jwt_bearer\" and \"id_jag\"\nare accepted, which is the behavior before this field existed. Set\n[\"id_jag\"] to restrict an IdP issuer (e.g. Okta acting as a\nCross-App-Access IdP) to ID-JAG grants, so its other signed JWTs cannot\nbe redeemed on the credential-free plain jwt-bearer path. Set\n[\"jwt_bearer\"] to refuse ID-JAG.\n\nWhen \"id_jag\" or \"wag\" is listed explicitly and acceptedAudiences is set,\nit must include this AS's own issuer identifier (the assertion's \"aud\",\nper draft-ietf-oauth-identity-assertion-authz-grant §4.4.1 for ID-JAG),\nnot just the token endpoint URL. When acceptedAudiences is empty the\nissuer is accepted by default, unless it is also listed as an allowed\naudience (resource), which fails startup. Subject bindings are shared between the\nlisted forms, so each binding also authorizes a plain jwt-bearer assertion\nfrom that subject whenever \"jwt_bearer\" is accepted. When both\n\"jwt_bearer\" and \"wag\" are listed, acceptedAudiences must be omitted or\nempty, because a configured list would also let plain assertions name the\nissuer.\n\n\"wag\" accepts Workload Authorization Grants (typ oauth-wag+jwt) and is\nnever part of the default. Claim bindings require exactly [\"wag\"]. Each\nassertion is single use by jti; with in-memory auth server storage that\nholds per pod, so use Redis storage when the server runs more than one\nreplica.",
+                        "items": {
+                          "description": "JWTBearerAssertionType identifies one assertion form the RFC 7523\njwt-bearer grant may accept for a trusted issuer.",
+                          "enum": [
+                            "jwt_bearer",
+                            "id_jag",
+                            "wag"
+                          ],
+                          "type": "string"
+                        },
+                        "maxItems": 3,
+                        "minItems": 1,
+                        "type": "array",
+                        "x-kubernetes-list-type": "set"
+                      },
                       "acceptedAudiences": {
-                        "description": "AcceptedAudiences identifies this authorization server's accepted\nassertion audiences. When omitted, runtime validation defaults to the\ntoken endpoint.",
+                        "description": "AcceptedAudiences identifies this authorization server's accepted\nassertion audiences. When omitted, plain JWT-bearer assertions must name\nthe token endpoint, and ID-JAG assertions may name the token endpoint or\nthis server's issuer identifier, unless the issuer is also an allowed\nresource audience. WAG assertions use the same defaults as ID-JAG. A\nconfigured list replaces these defaults.",
                         "items": {
                           "maxLength": 2048,
                           "minLength": 1,
@@ -1200,15 +1464,20 @@
                       },
                       "maxAssertionAge": {
                         "description": "MaxAssertionAge caps the exp-iat interval independently of exp.",
+                        "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
                         "type": "string"
                       },
+                      "singleTenantIssuer": {
+                        "description": "SingleTenantIssuer declares that this issuer signs assertions for this\nserver's tenant only (for example a dedicated issuer URL per customer), so\nno tenant claim is needed. Use it instead of tenantClaim only when the\nissuer URL itself identifies the tenant. Requires wag in\nacceptedAssertionTypes (so [\"jwt_bearer\", \"wag\"] is possible only with\nthis field) and is mutually exclusive with tenantClaim.",
+                        "type": "boolean"
+                      },
                       "subjectBindings": {
-                        "description": "SubjectBindings maps an exact external subject to allowed RFC 8707\nresources.",
+                        "description": "SubjectBindings maps an exact external subject, or for WAG an asserted\nclaim value, to allowed RFC 8707 resources. Matching bindings combine.",
                         "items": {
-                          "description": "JWTBearerSubjectBinding configures the exact subject and allowed resources\nfor one RFC 7523 JWT-bearer assertion identity.",
+                          "description": "JWTBearerSubjectBinding authorizes RFC 7523 assertions for a set of\nresources. It matches either an exact subject or one asserted claim value.",
                           "properties": {
                             "allowedResources": {
-                              "description": "AllowedResources is the exact set of RFC 8707 resources this subject may\nrequest.",
+                              "description": "AllowedResources is the exact set of RFC 8707 resources this binding may\nrequest.",
                               "items": {
                                 "maxLength": 2048,
                                 "minLength": 1,
@@ -1220,6 +1489,50 @@
                               "type": "array",
                               "x-kubernetes-list-type": "atomic"
                             },
+                            "claim": {
+                              "description": "Claim matches a claim the agent platform asserts instead of the subject,\nso any agent with that claim value is authorized without being listed.\nOnly allowed when acceptedAssertionTypes is exactly [\"wag\"].",
+                              "properties": {
+                                "name": {
+                                  "description": "Name is the claim name.",
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "value": {
+                                  "description": "Value is the claim value to match. See the type description for how a\nsubject binding and a tenantClaim compare it.",
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "value"
+                              ],
+                              "type": "object",
+                              "x-kubernetes-validations": [
+                                {
+                                  "message": "claim name is reserved; use a claim the agent platform asserts",
+                                  "rule": "!(self.name in ['sub', 'iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'name', 'email', 'scope', 'scp', 'may_act', 'nickname', 'act', 'cnf', 'authorization_details', 'at_hash', 'c_hash'])"
+                                },
+                                {
+                                  "message": "claim name must not have leading or trailing white space",
+                                  "rule": "self.name == self.name.trim()"
+                                }
+                              ]
+                            },
+                            "scopes": {
+                              "description": "Scopes are the scopes this binding may grant for each of its\nallowedResources. Only allowed when acceptedAssertionTypes is exactly\n[\"wag\"]; the auth server refuses it otherwise when it validates the\npolicy. Every value must be in the server's supported scopes: the\noidcConfigRef scopes of the MCPServer or VirtualMCPServer that uses this\nconfig, or openid, profile, email and offline_access when those are empty.",
+                              "items": {
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "maxItems": 50,
+                              "minItems": 1,
+                              "type": "array",
+                              "x-kubernetes-list-type": "set"
+                            },
                             "subject": {
                               "description": "Subject is an exact assertion sub value. Wildcards are not supported.",
                               "maxLength": 256,
@@ -1229,15 +1542,52 @@
                             }
                           },
                           "required": [
-                            "allowedResources",
-                            "subject"
+                            "allowedResources"
                           ],
-                          "type": "object"
+                          "type": "object",
+                          "x-kubernetes-validations": [
+                            {
+                              "message": "exactly one of subject or claim must be set",
+                              "rule": "has(self.subject) != has(self.claim)"
+                            }
+                          ]
                         },
                         "maxItems": 50,
                         "minItems": 1,
                         "type": "array",
                         "x-kubernetes-list-type": "atomic"
+                      },
+                      "tenantClaim": {
+                        "description": "TenantClaim names the claim that tells this server's tenant apart from\nthe other customers of a shared agent platform issuer. Every WAG from\nthis issuer is refused unless the claim, taken from the verified\nassertion, is a JSON string exactly equal to value, before any subject\nor claim binding is evaluated. The comparison is case-sensitive, with no\ntrimming or normalization; arrays (even with one element), numbers,\nbooleans, null, objects and a missing claim never match. Unlike claim\nbindings, a tenant claim does not match array members.\n\nUse it when the issuer is shared by several customers (the usual case for\nan agent platform). Prefer the platform's partition claim, such as\n\"tenant\", and an immutable identifier over a display name. Be careful with\nclaims the customer can set themselves, such as aud_tenant. Use a value\nthat belongs to one customer only: a value that several customers of the\nplatform share does not separate them. Reserved claim names (sub, iss, aud and the like) are refused. Requires\nacceptedAssertionTypes to be exactly [\"wag\"], and is mutually exclusive\nwith singleTenantIssuer. No subject binding may select on this claim name;\nthe auth server refuses that when it validates the policy.",
+                        "properties": {
+                          "name": {
+                            "description": "Name is the claim name.",
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value is the claim value to match. See the type description for how a\nsubject binding and a tenantClaim compare it.",
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "claim name is reserved; use a claim the agent platform asserts",
+                            "rule": "!(self.name in ['sub', 'iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'name', 'email', 'scope', 'scp', 'may_act', 'nickname', 'act', 'cnf', 'authorization_details', 'at_hash', 'c_hash'])"
+                          },
+                          {
+                            "message": "claim name must not have leading or trailing white space",
+                            "rule": "self.name == self.name.trim()"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -1252,7 +1602,31 @@
                       },
                       {
                         "message": "subjectBindings must not contain duplicate subjects",
-                        "rule": "self.subjectBindings.all(binding, self.subjectBindings.filter(other, other.subject == binding.subject).size() == 1)"
+                        "rule": "self.subjectBindings.all(binding, !has(binding.subject) || self.subjectBindings.filter(other, has(other.subject) && other.subject == binding.subject).size() == 1)"
+                      },
+                      {
+                        "message": "claim bindings require acceptedAssertionTypes to be exactly [\"wag\"]",
+                        "rule": "!self.subjectBindings.exists(binding, has(binding.claim)) || (has(self.acceptedAssertionTypes) && self.acceptedAssertionTypes.all(t, t == 'wag'))"
+                      },
+                      {
+                        "message": "acceptedAssertionTypes lists wag, so set tenantClaim (the claim that names this server's tenant at a shared agent platform) or singleTenantIssuer: true (the issuer signs for this server's tenant only)",
+                        "rule": "!(has(self.acceptedAssertionTypes) && 'wag' in self.acceptedAssertionTypes) || has(self.tenantClaim) || (has(self.singleTenantIssuer) && self.singleTenantIssuer)"
+                      },
+                      {
+                        "message": "tenantClaim and singleTenantIssuer are mutually exclusive; set only one",
+                        "rule": "!(has(self.tenantClaim) && has(self.singleTenantIssuer) && self.singleTenantIssuer)"
+                      },
+                      {
+                        "message": "tenantClaim requires acceptedAssertionTypes to be exactly [\"wag\"]",
+                        "rule": "!has(self.tenantClaim) || (has(self.acceptedAssertionTypes) && self.acceptedAssertionTypes.all(t, t == 'wag'))"
+                      },
+                      {
+                        "message": "singleTenantIssuer requires wag in acceptedAssertionTypes",
+                        "rule": "!(has(self.singleTenantIssuer) && self.singleTenantIssuer) || (has(self.acceptedAssertionTypes) && 'wag' in self.acceptedAssertionTypes)"
+                      },
+                      {
+                        "message": "acceptedAudiences must be omitted or empty when acceptedAssertionTypes lists both jwt_bearer and wag; a configured list would also let plain assertions name the issuer",
+                        "rule": "!(has(self.acceptedAssertionTypes) && 'jwt_bearer' in self.acceptedAssertionTypes && 'wag' in self.acceptedAssertionTypes) || !has(self.acceptedAudiences) || size(self.acceptedAudiences) == 0"
                       }
                     ]
                   },
@@ -1299,7 +1673,7 @@
               "x-kubernetes-list-type": "atomic"
             },
             "upstreamProviders": {
-              "description": "UpstreamProviders configures connections to upstream Identity Providers.\nWhen configured, the embedded auth server delegates interactive authentication\nto these providers. It may be omitted only when delegateClients or a trusted\nissuer with jwtBearerGrant enables token-only operation.\nMCPServer and MCPRemoteProxy support a single upstream; VirtualMCPServer supports multiple.",
+              "description": "UpstreamProviders configures connections to upstream Identity Providers.\nWhen configured, the embedded auth server delegates interactive authentication\nto these providers. It may be omitted only when token-only operation is\nenabled by delegateClients (also under inboundGrants.tokenExchange),\ninboundGrants.spiffeClientAuth, or a trusted issuer with jwtBearerGrant\n(also under inboundGrants.jwtBearer).\nMCPServer and MCPRemoteProxy support a single upstream; VirtualMCPServer supports multiple.",
               "items": {
                 "description": "UpstreamProviderConfig defines configuration for an upstream Identity Provider.\n\nExactly one of OIDCConfig or OAuth2Config must be set and must match the\ndeclared Type: oidc-typed providers set OIDCConfig, oauth2-typed providers\nset OAuth2Config. The CEL rule below enforces the pairing at admission; the\nmatching Go-level check in validateUpstreamProvider provides defense-in-depth\nfor stored objects.\n\nThe rule is structured as a chain of equality checks ending in an explicit\n`false`, so adding a new UpstreamProviderType value without extending this\nrule fails admission instead of silently demanding the OAuth2 shape. When\nadding a new type, extend both this rule and validateUpstreamProvider.",
                 "properties": {
@@ -1398,6 +1772,12 @@
                       "dcrConfig": {
                         "description": "DCRConfig enables RFC 7591 Dynamic Client Registration against the upstream\nauthorization server. When set, the client credentials are obtained at\nruntime rather than being pre-provisioned, and ClientID must be left empty.\nMutually exclusive with ClientID.",
                         "properties": {
+                          "clientName": {
+                            "description": "ClientName is the optional RFC 7591 \"client_name\" registration metadata\nsent when ToolHive registers with the upstream. When empty, ToolHive\nregisters as \"ToolHive MCP Client\". It is display-only metadata: the\nupstream shows it on its authorization screen, and it is never used as\na key. Changing it does not rename an already-registered client; the\nnew value applies only the next time ToolHive registers a fresh client,\nfor example after rotating via RotationKey, or when the upstream\nrejects the cached registration. Names with leading or trailing\nwhitespace, or containing control or format characters, are rejected.",
+                            "maxLength": 256,
+                            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Z}]([^\\p{Cc}\\p{Cf}]*[^\\p{Cc}\\p{Cf}\\p{Z}])?$",
+                            "type": "string"
+                          },
                           "discoveryUrl": {
                             "description": "DiscoveryURL is the RFC 8414 / OIDC Discovery document URL. The resolver\nissues a single GET against this URL (no well-known-path fallback) and\nreads registration_endpoint, authorization_endpoint, token_endpoint,\ntoken_endpoint_auth_methods_supported, and scopes_supported from the\nresponse.\nMutually exclusive with RegistrationEndpoint.\nHTTPS is required because the registration endpoint resolved from this\ndocument carries the initial access token and the issued client_secret\n(RFC 7591 §3, RFC 8414 §3). MaxLength is a defensive size cap (etcd\nobject budget, regex evaluation cost) and matches the conventional URL\nlength cap.",
                             "maxLength": 2048,
@@ -1423,19 +1803,30 @@
                             "type": "object"
                           },
                           "registrationEndpoint": {
-                            "description": "RegistrationEndpoint is the RFC 7591 registration endpoint URL used\ndirectly, bypassing discovery. When using this field, the caller is\nexpected to also supply AuthorizationEndpoint, TokenEndpoint, and an\nexplicit Scopes list on the parent OAuth2UpstreamConfig.\nMutually exclusive with DiscoveryURL.\nHTTPS is required because the registration endpoint carries the initial\naccess token and the issued client_secret (RFC 7591 §3, RFC 8414 §3).\nMaxLength is a defensive size cap (etcd object budget, regex evaluation\ncost) and matches the conventional URL length cap.",
+                            "description": "RegistrationEndpoint is the RFC 7591 registration endpoint URL.\nFor an OAuth2 upstream it is used directly, bypassing discovery, and the\ncaller is expected to also supply AuthorizationEndpoint, TokenEndpoint,\nand an explicit Scopes list on the parent OAuth2UpstreamConfig. For an\nOIDC upstream the client registers here, while the authorization and\ntoken endpoints come from the issuer's discovery document\n({issuerUrl}/.well-known/openid-configuration); this endpoint replaces\nany registration_endpoint that document names.\nMutually exclusive with DiscoveryURL.\nHTTPS is required because the registration endpoint carries the initial\naccess token and the issued client_secret (RFC 7591 §3, RFC 8414 §3).\nMaxLength is a defensive size cap (etcd object budget, regex evaluation\ncost) and matches the conventional URL length cap.",
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s?#]+[^/\\s?#]$",
                             "type": "string"
                           },
                           "registrationProbe": {
-                            "description": "RegistrationProbe selects how ToolHive checks the cached upstream client\nat start. tokenEndpoint (the default) redeems a random authorization\ncode with the cached client and reads invalid_client as \"registration\ngone\"; it decides only for upstreams that authenticate the client\nbefore validating the grant. authorizationEndpoint sends an\nauthorization request for the cached client without following\nredirects and reads a direct 400, 401 or 403 that carries an RFC 6749\nJSON error object (error invalid_client, unauthorized_client or\ninvalid_request) as \"gone\" (RFC 6749 §4.1.2.1), for upstreams whose\ntoken endpoint answers invalid_grant for any client_id; an HTML page or\na bare gateway status is not a verdict. A false rejection re-registers\nat every start and, when registration also fails, fails startup. none\nskips the check; the registration is then retired only through\nRotationKey.",
+                            "description": "RegistrationProbe selects how ToolHive checks the cached upstream client\nat start. tokenEndpoint (the default) redeems a random authorization\ncode with the cached client and reads invalid_client as \"registration\ngone\"; it decides only for upstreams that authenticate the client\nbefore validating the grant. authorizationEndpoint sends an\nauthorization request for the cached client without following\nredirects and reads a direct 400, 401 or 403 that carries an RFC 6749\nJSON error object (error invalid_client, unauthorized_client or\ninvalid_request) as \"gone\" (RFC 6749 §4.1.2.1), for upstreams whose\ntoken endpoint answers invalid_grant for any client_id; an HTML page or\na bare gateway status is not a verdict. A false rejection re-registers\nat every start and, when registration also fails, fails startup. none\nskips the check: the upstream is not contacted, but a registration made\nwith another method than a configured tokenEndpointAuthMethod is still\nreplaced. Otherwise the registration is retired only through\nRotationKey.",
                             "enum": [
                               "tokenEndpoint",
                               "authorizationEndpoint",
                               "none"
                             ],
                             "type": "string"
+                          },
+                          "registrationProbeInterval": {
+                            "description": "RegistrationProbeInterval, when set, repeats the start-time check while\nthe proxy runs, as a duration of at least 1m; 5m to 15m suits most\nupstreams. ToolHive re-reads the cached registration, checks it with\nRegistrationProbe, replaces a rejected one or registers a missing one,\nand switches to the result in place when it differs from the client in\nuse, including when another replica replaced it. Without it, a\nregistration the upstream drops stays in use until the proxy restarts.\nEach check sends at most one RegistrationProbe request to the upstream\nfrom every replica (none with RegistrationProbe none), plus a\nregistration request when the probe rejects the client; the\ntokenEndpoint probe appears in upstream logs as a failed code\nredemption. A re-registration presents the initial access token the pod\nread at start, so an upstream that issues single-use initial access\ntokens still needs a restart to recover.",
+                            "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+                            "type": "string",
+                            "x-kubernetes-validations": [
+                              {
+                                "message": "registrationProbeInterval must be at least 1m",
+                                "rule": "duration(self) >= duration('1m')"
+                              }
+                            ]
                           },
                           "rotationKey": {
                             "description": "RotationKey is an optional operator-chosen label that is part of the\ncached registration's identity but is never sent to the upstream.\nChange it to make the proxies register a fresh client at their next\nstart instead of reusing the cached one: for example after the\nupstream has dropped the registration, or when a rotation is required.\nAt start ToolHive checks the cached client at the upstream (see\nRegistrationProbe) and registers a new one by itself when the upstream\nrejects it. Where the configured probe cannot tell, the stale client_id\nmay only be rejected in the user's browser, and changing this key is\nthe remedy. The previous registration's row stays in storage, and\nupstream refresh tokens bound to the previous client_id stop\nrefreshing, so affected users sign in again.",
@@ -1490,15 +1881,20 @@
                         "type": "object"
                       },
                       "insecureAllowHTTP": {
-                        "description": "InsecureAllowHTTP permits plain-HTTP authorization and token endpoint URLs\nfor this upstream. Only for in-cluster development environments (e.g. an\nOAuth2 provider served over HTTP in a kind cluster) where TLS is not\navailable. Never set this in production.",
+                        "description": "InsecureAllowHTTP permits plain-HTTP authorization, token and userinfo\nendpoint URLs, and a plain-HTTP issuer, for this upstream. Only for\nin-cluster development environments (e.g. an OAuth2 provider served over\nHTTP in a kind cluster) where TLS is not available. Never set this in\nproduction.",
                         "type": "boolean"
+                      },
+                      "issuer": {
+                        "description": "Issuer is the issuer identifier the upstream puts in the iss parameter of its\nauthorization responses (RFC 9207). It must be exactly the value the IdP sends in\niss, so no trailing slash unless the IdP sends one, and must not have a query or\nfragment. There are two cases:\n- Set it only for an upstream that sends iss in every authorization response\n  (GitHub, for one, does not): with more than one provider, a response without iss\n  is then refused. With it, the provider can share a callback route with other\n  providers, because iss tells its responses apart (see redirectUri).\n- A provider that is a second client at the authorization server of an OIDC\n  provider (Google sign-in plus an OAuth 2.0 provider for Google Drive) does not need\n  it when both use the same token endpoint: its responses, which carry the OIDC\n  provider's issuer, are accepted. With a different token endpoint, set it, or those\n  responses are refused as the other provider's.",
+                        "pattern": "^https?://.*$",
+                        "type": "string"
                       },
                       "omitScopeOnRefresh": {
                         "description": "OmitScopeOnRefresh stops the scope parameter from being sent on\nrefresh_token grant requests to the upstream provider's token endpoint.\nScopes are still sent on the authorization request.\nBy default (false), the configured scopes are sent on refresh as well,\nwhich some providers require to avoid narrowing the refreshed token.\nSet it for providers that reject scope on refresh, such as Salesforce\n(\"invalid_request - scope parameter not supported\").",
                         "type": "boolean"
                       },
                       "redirectUri": {
-                        "description": "RedirectURI is the callback URL where the upstream IdP will redirect after authentication.\nWhen not specified, defaults to `{resourceUrl}/oauth/callback` where `resourceUrl` is the\nURL associated with the resource (e.g., MCPServer or vMCP) using this config.\nIts hostname must match the browser-facing authorization endpoint (`issuer`, or\n`authorizationEndpointBaseUrl` when set): the callback is bound to the browser that\nstarted the login by a host-only cookie, so a different host rejects every browser login.",
+                        "description": "RedirectURI is the callback URL where the upstream IdP will redirect after authentication.\nWhen not specified, defaults to `{resourceUrl}/oauth/callback` where `resourceUrl` is the\nURL associated with the resource (e.g., MCPServer or vMCP) using this config.\nA path ending in `/oauth/callback/{segment}` points at that per-provider callback route.\nWith more than one provider, the route a response arrives on and its RFC 9207 iss are\nhow the auth server tells which provider answered. Give each provider whose IdP does\nnot send iss (an OAuth 2.0 provider without `issuer`, such as GitHub) its own route,\n`{resourceUrl}/oauth/callback/{name}`: providers that share a route and send no iss\ncannot be told apart, and the auth server logs a warning at startup naming each such\nprovider and the URI to register. A later release will refuse those layouts and default\nevery provider after the first to its own route. With two or more providers, a\nper-provider route followed by a slash fails validation.\nRegister this URI with the upstream IdP. Its hostname must match the browser-facing authorization endpoint (the auth server's `issuer`, or\n`authorizationEndpointBaseUrl` when set): the callback is bound to the browser that\nstarted the login by a host-only cookie, so a different host rejects every browser login.",
                         "type": "string"
                       },
                       "scopes": {
@@ -1515,7 +1911,7 @@
                         "type": "string"
                       },
                       "tokenEndpointAuthMethod": {
-                        "description": "TokenEndpointAuthMethod selects how the client authenticates at the OAuth token\nendpoint. When empty, credentials are sent in the request body (the historical\nclient_secret_post-shaped default). Set this to client_secret_basic explicitly\nfor providers that require HTTP Basic auth. Public clients without a secret use\nthe \"none\" method.",
+                        "description": "TokenEndpointAuthMethod selects how the client authenticates at the OAuth token\nendpoint. When empty, credentials are sent in the request body (the historical\nclient_secret_post-shaped default). Set this to client_secret_basic explicitly\nfor providers that require HTTP Basic auth. Public clients without a secret use\nthe \"none\" method.\nWith DCRConfig, it is the method the client registers with, in place of the one\nToolHive picks from the upstream's advertised methods (client_secret_basic, then\nclient_secret_post, then none). Set it for an upstream whose token endpoint does\nnot accept the method ToolHive picks. A cached registration made with another\nmethod is replaced with a new one at the next start.",
                         "enum": [
                           "none",
                           "client_secret_basic",
@@ -1527,20 +1923,20 @@
                         "description": "TokenResponseMapping configures custom field extraction from non-standard token responses.\nSome OAuth providers (e.g., GovSlack) nest token fields under non-standard paths\ninstead of returning them at the top level. When set, ToolHive performs the token\nexchange HTTP call directly and extracts fields using the configured dot-notation paths.\nIf nil, standard OAuth 2.0 token response parsing is used.\nFor extracting user identity from the token response, see IdentityFromToken.",
                         "properties": {
                           "accessTokenPath": {
-                            "description": "AccessTokenPath is the dot-notation path to the access token in the response.\nExample: \"authed_user.access_token\"",
+                            "description": "AccessTokenPath is the dot-notation path to the access token in the response.\nExample: \"authed_user.access_token\"\nSign-in fails when the authorization code response has nothing at this path;\na refresh response without it is read from its top-level access_token and\nrefresh_token.",
                             "minLength": 1,
                             "type": "string"
                           },
                           "expiresInPath": {
-                            "description": "ExpiresInPath is the dot-notation path to the expires_in value (in seconds).\nIf not specified, defaults to \"expires_in\".",
+                            "description": "ExpiresInPath is the dot-notation path to the expires_in value (in seconds).\nIf not specified, defaults to \"expires_in\" next to the access token.\nWhen nothing is at the path, the top-level expires_in is used.",
                             "type": "string"
                           },
                           "refreshTokenPath": {
-                            "description": "RefreshTokenPath is the dot-notation path to the refresh token in the response.\nIf not specified, defaults to \"refresh_token\".",
+                            "description": "RefreshTokenPath is the dot-notation path to the refresh token in the response.\nIf not specified, defaults to \"refresh_token\" next to the access token (for\naccessTokenPath \"authed_user.access_token\", \"authed_user.refresh_token\").\nWhen the access token is found at its path, a refresh token missing at this\npath is left unset rather than taken from the top level of the response.",
                             "type": "string"
                           },
                           "scopePath": {
-                            "description": "ScopePath is the dot-notation path to the scope string in the response.\nIf not specified, defaults to \"scope\".",
+                            "description": "ScopePath is the dot-notation path to the scope string in the response.\nIf not specified, defaults to \"scope\" next to the access token (for\naccessTokenPath \"authed_user.access_token\", \"authed_user.scope\").\nWhen nothing is at the path, the top-level scope is used.",
                             "type": "string"
                           }
                         },
@@ -1710,8 +2106,14 @@
                         "type": "object"
                       },
                       "dcrConfig": {
-                        "description": "DCRConfig enables RFC 7591 Dynamic Client Registration. When set, ClientID\nand ClientSecretRef must be omitted. If neither discoveryUrl nor\nregistrationEndpoint is set, discovery is derived from issuerUrl.",
+                        "description": "DCRConfig enables RFC 7591 Dynamic Client Registration. When set, ClientID\nand ClientSecretRef must be omitted. If discoveryUrl is not set, discovery\nis derived from issuerUrl, also when registrationEndpoint is set; the\nclient then registers at registrationEndpoint instead of the endpoint the\ndiscovery document names.",
                         "properties": {
+                          "clientName": {
+                            "description": "ClientName is the optional RFC 7591 \"client_name\" registration metadata\nsent when ToolHive registers with the upstream. When empty, ToolHive\nregisters as \"ToolHive MCP Client\". It is display-only metadata: the\nupstream shows it on its authorization screen, and it is never used as\na key. Changing it does not rename an already-registered client; the\nnew value applies only the next time ToolHive registers a fresh client,\nfor example after rotating via RotationKey, or when the upstream\nrejects the cached registration. Names with leading or trailing\nwhitespace, or containing control or format characters, are rejected.",
+                            "maxLength": 256,
+                            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Z}]([^\\p{Cc}\\p{Cf}]*[^\\p{Cc}\\p{Cf}\\p{Z}])?$",
+                            "type": "string"
+                          },
                           "discoveryUrl": {
                             "description": "DiscoveryURL is the RFC 8414 / OIDC Discovery document URL. The resolver\nissues a single GET against this URL (no well-known-path fallback) and\nreads registration_endpoint, authorization_endpoint, token_endpoint,\ntoken_endpoint_auth_methods_supported, and scopes_supported from the\nresponse.\nMutually exclusive with RegistrationEndpoint.\nHTTPS is required because the registration endpoint resolved from this\ndocument carries the initial access token and the issued client_secret\n(RFC 7591 §3, RFC 8414 §3). MaxLength is a defensive size cap (etcd\nobject budget, regex evaluation cost) and matches the conventional URL\nlength cap.",
                             "maxLength": 2048,
@@ -1737,19 +2139,30 @@
                             "type": "object"
                           },
                           "registrationEndpoint": {
-                            "description": "RegistrationEndpoint is the RFC 7591 registration endpoint URL used\ndirectly, bypassing discovery. When using this field, the caller is\nexpected to also supply AuthorizationEndpoint, TokenEndpoint, and an\nexplicit Scopes list on the parent OAuth2UpstreamConfig.\nMutually exclusive with DiscoveryURL.\nHTTPS is required because the registration endpoint carries the initial\naccess token and the issued client_secret (RFC 7591 §3, RFC 8414 §3).\nMaxLength is a defensive size cap (etcd object budget, regex evaluation\ncost) and matches the conventional URL length cap.",
+                            "description": "RegistrationEndpoint is the RFC 7591 registration endpoint URL.\nFor an OAuth2 upstream it is used directly, bypassing discovery, and the\ncaller is expected to also supply AuthorizationEndpoint, TokenEndpoint,\nand an explicit Scopes list on the parent OAuth2UpstreamConfig. For an\nOIDC upstream the client registers here, while the authorization and\ntoken endpoints come from the issuer's discovery document\n({issuerUrl}/.well-known/openid-configuration); this endpoint replaces\nany registration_endpoint that document names.\nMutually exclusive with DiscoveryURL.\nHTTPS is required because the registration endpoint carries the initial\naccess token and the issued client_secret (RFC 7591 §3, RFC 8414 §3).\nMaxLength is a defensive size cap (etcd object budget, regex evaluation\ncost) and matches the conventional URL length cap.",
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s?#]+[^/\\s?#]$",
                             "type": "string"
                           },
                           "registrationProbe": {
-                            "description": "RegistrationProbe selects how ToolHive checks the cached upstream client\nat start. tokenEndpoint (the default) redeems a random authorization\ncode with the cached client and reads invalid_client as \"registration\ngone\"; it decides only for upstreams that authenticate the client\nbefore validating the grant. authorizationEndpoint sends an\nauthorization request for the cached client without following\nredirects and reads a direct 400, 401 or 403 that carries an RFC 6749\nJSON error object (error invalid_client, unauthorized_client or\ninvalid_request) as \"gone\" (RFC 6749 §4.1.2.1), for upstreams whose\ntoken endpoint answers invalid_grant for any client_id; an HTML page or\na bare gateway status is not a verdict. A false rejection re-registers\nat every start and, when registration also fails, fails startup. none\nskips the check; the registration is then retired only through\nRotationKey.",
+                            "description": "RegistrationProbe selects how ToolHive checks the cached upstream client\nat start. tokenEndpoint (the default) redeems a random authorization\ncode with the cached client and reads invalid_client as \"registration\ngone\"; it decides only for upstreams that authenticate the client\nbefore validating the grant. authorizationEndpoint sends an\nauthorization request for the cached client without following\nredirects and reads a direct 400, 401 or 403 that carries an RFC 6749\nJSON error object (error invalid_client, unauthorized_client or\ninvalid_request) as \"gone\" (RFC 6749 §4.1.2.1), for upstreams whose\ntoken endpoint answers invalid_grant for any client_id; an HTML page or\na bare gateway status is not a verdict. A false rejection re-registers\nat every start and, when registration also fails, fails startup. none\nskips the check: the upstream is not contacted, but a registration made\nwith another method than a configured tokenEndpointAuthMethod is still\nreplaced. Otherwise the registration is retired only through\nRotationKey.",
                             "enum": [
                               "tokenEndpoint",
                               "authorizationEndpoint",
                               "none"
                             ],
                             "type": "string"
+                          },
+                          "registrationProbeInterval": {
+                            "description": "RegistrationProbeInterval, when set, repeats the start-time check while\nthe proxy runs, as a duration of at least 1m; 5m to 15m suits most\nupstreams. ToolHive re-reads the cached registration, checks it with\nRegistrationProbe, replaces a rejected one or registers a missing one,\nand switches to the result in place when it differs from the client in\nuse, including when another replica replaced it. Without it, a\nregistration the upstream drops stays in use until the proxy restarts.\nEach check sends at most one RegistrationProbe request to the upstream\nfrom every replica (none with RegistrationProbe none), plus a\nregistration request when the probe rejects the client; the\ntokenEndpoint probe appears in upstream logs as a failed code\nredemption. A re-registration presents the initial access token the pod\nread at start, so an upstream that issues single-use initial access\ntokens still needs a restart to recover.",
+                            "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+                            "type": "string",
+                            "x-kubernetes-validations": [
+                              {
+                                "message": "registrationProbeInterval must be at least 1m",
+                                "rule": "duration(self) >= duration('1m')"
+                              }
+                            ]
                           },
                           "rotationKey": {
                             "description": "RotationKey is an optional operator-chosen label that is part of the\ncached registration's identity but is never sent to the upstream.\nChange it to make the proxies register a fresh client at their next\nstart instead of reusing the cached one: for example after the\nupstream has dropped the registration, or when a rotation is required.\nAt start ToolHive checks the cached client at the upstream (see\nRegistrationProbe) and registers a new one by itself when the upstream\nrejects it. Where the configured probe cannot tell, the stale client_id\nmay only be rejected in the user's browser, and changing this key is\nthe remedy. The previous registration's row stays in storage, and\nupstream refresh tokens bound to the previous client_id stop\nrefreshing, so affected users sign in again.",
@@ -1786,7 +2199,7 @@
                         "type": "boolean"
                       },
                       "redirectUri": {
-                        "description": "RedirectURI is the callback URL where the upstream IdP will redirect after authentication.\nWhen not specified, defaults to `{resourceUrl}/oauth/callback` where `resourceUrl` is the\nURL associated with the resource (e.g., MCPServer or vMCP) using this config.\nIts hostname must match the browser-facing authorization endpoint (`issuer`, or\n`authorizationEndpointBaseUrl` when set): the callback is bound to the browser that\nstarted the login by a host-only cookie, so a different host rejects every browser login.",
+                        "description": "RedirectURI is the callback URL where the upstream IdP will redirect after authentication.\nWhen not specified, defaults to `{resourceUrl}/oauth/callback` where `resourceUrl` is the\nURL associated with the resource (e.g., MCPServer or vMCP) using this config.\nA path ending in `/oauth/callback/{segment}` points at that per-provider callback route.\nWith more than one provider, the route a response arrives on and its RFC 9207 iss are\nhow the auth server tells which provider answered. Give each provider whose IdP does\nnot send iss (an OAuth 2.0 provider without `issuer`, such as GitHub) its own route,\n`{resourceUrl}/oauth/callback/{name}`: providers that share a route and send no iss\ncannot be told apart, and the auth server logs a warning at startup naming each such\nprovider and the URI to register. A later release will refuse those layouts and default\nevery provider after the first to its own route. With two or more providers, a\nper-provider route followed by a slash fails validation.\nRegister this URI with the upstream IdP. Its hostname must match the browser-facing authorization endpoint (the auth server's `issuer`, or\n`authorizationEndpointBaseUrl` when set): the callback is bound to the browser that\nstarted the login by a host-only cookie, so a different host rejects every browser login.",
                         "type": "string"
                       },
                       "scopes": {
@@ -1964,16 +2377,16 @@
               "rule": "!has(self.inboundGrants) || !has(self.inboundGrants.spiffeClientAuth) || self.inboundGrants.spiffeClientAuth.all(client, !client.clientId.matches('^[A-Za-z][A-Za-z0-9+.-]*://.+'))"
             },
             {
-              "message": "insecureAllowHTTP cannot be combined with confidential client registration or delegateClients; client secrets would be issued or used in cleartext over an unauthenticated endpoint",
-              "rule": "!(has(self.insecureAllowHTTP) && self.insecureAllowHTTP && ((has(self.allowConfidentialClientRegistration) && self.allowConfidentialClientRegistration) || (has(self.delegateClients) && size(self.delegateClients) > 0) || (has(self.inboundGrants) && has(self.inboundGrants.tokenExchange) && has(self.inboundGrants.tokenExchange.delegateClients) && size(self.inboundGrants.tokenExchange.delegateClients) > 0)))"
+              "message": "insecureAllowHTTP cannot be combined with confidential client registration, delegateClients or JWT-SVID SPIFFE associations that grant client_credentials; client secrets or JWT-SVIDs would be issued or used in cleartext over an unauthenticated endpoint",
+              "rule": "!(has(self.insecureAllowHTTP) && self.insecureAllowHTTP && ((has(self.allowConfidentialClientRegistration) && self.allowConfidentialClientRegistration) || (has(self.delegateClients) && size(self.delegateClients) > 0) || (has(self.inboundGrants) && has(self.inboundGrants.tokenExchange) && has(self.inboundGrants.tokenExchange.delegateClients) && size(self.inboundGrants.tokenExchange.delegateClients) > 0) || (has(self.inboundGrants) && has(self.inboundGrants.spiffeClientAuth) && self.inboundGrants.spiffeClientAuth.exists(a, 'spiffe_jwt' in a.methods && has(a.grantTypes) && 'client_credentials' in a.grantTypes))))"
             },
             {
               "message": "forceConfidentialRedirectUris requires allowConfidentialClientRegistration to be true",
               "rule": "(!has(self.forceConfidentialRedirectUris) || size(self.forceConfidentialRedirectUris) == 0) || (has(self.allowConfidentialClientRegistration) && self.allowConfidentialClientRegistration)"
             },
             {
-              "message": "confidential client registration or delegateClients with an HTTP issuer require insecureAllowConfidentialOverLoopbackHTTP to be explicitly enabled; the issuer must still be loopback",
-              "rule": "!self.issuer.startsWith('http://') || (has(self.insecureAllowConfidentialOverLoopbackHTTP) && self.insecureAllowConfidentialOverLoopbackHTTP) || ((!has(self.allowConfidentialClientRegistration) || !self.allowConfidentialClientRegistration) && (!has(self.delegateClients) || size(self.delegateClients) == 0) && (!has(self.inboundGrants) || !has(self.inboundGrants.tokenExchange) || !has(self.inboundGrants.tokenExchange.delegateClients) || size(self.inboundGrants.tokenExchange.delegateClients) == 0))"
+              "message": "confidential client registration, delegateClients or JWT-SVID SPIFFE associations that grant client_credentials with an HTTP issuer require insecureAllowConfidentialOverLoopbackHTTP to be explicitly enabled; the issuer must still be loopback",
+              "rule": "!self.issuer.startsWith('http://') || (has(self.insecureAllowConfidentialOverLoopbackHTTP) && self.insecureAllowConfidentialOverLoopbackHTTP) || ((!has(self.allowConfidentialClientRegistration) || !self.allowConfidentialClientRegistration) && (!has(self.delegateClients) || size(self.delegateClients) == 0) && (!has(self.inboundGrants) || !has(self.inboundGrants.tokenExchange) || !has(self.inboundGrants.tokenExchange.delegateClients) || size(self.inboundGrants.tokenExchange.delegateClients) == 0) && !(has(self.inboundGrants) && has(self.inboundGrants.spiffeClientAuth) && self.inboundGrants.spiffeClientAuth.exists(a, 'spiffe_jwt' in a.methods && has(a.grantTypes) && 'client_credentials' in a.grantTypes)))"
             },
             {
               "message": "canonical tokenExchange conflicts with legacy delegateClients or RFC 8693 trusted issuer policy",
@@ -2039,10 +2452,10 @@
           "type": "object"
         },
         "obo": {
-          "description": "OBO configures On-Behalf-Of (OBO) authentication.\nOnly used when Type is \"obo\". Setting this field on an upstream-only build\ncauses the MCPExternalAuthConfig to transition to\nstatus.conditions[Valid] = False with Reason: EnterpriseRequired, because\nno OBO handler is registered. See OBOConfig for the field-to-runtime\ncontract mapping.",
+          "description": "OBO configures Microsoft Entra On-Behalf-Of (OBO) authentication.\nOnly used when Type is \"obo\". See OBOConfig for the field-to-runtime\ncontract mapping.",
           "properties": {
             "audience": {
-              "description": "Audience is the backend target identifier requested in the exchanged\ntoken. Used as the exchange target when Scopes is empty. At least one of\naudience or scopes must be set; the operator enforces that at reconcile\n(it is not an admission-time rule — see the type doc).",
+              "description": "Audience is the backend resource the exchanged token is for: its\nApplication ID URI (e.g. api://backend) or application (client) ID. Used\nwhen Scopes is empty, as the scope <audience>/.default (a trailing \"/\" is\ndropped, and a value already ending in /.default is sent as is), because\nthe Entra v2.0 endpoint accepts only scopes. To request specific delegated\npermissions, use Scopes instead. At least one of audience or scopes must be\nset; the operator enforces that at reconcile (it is not an admission-time\nrule — see the type doc).",
               "type": "string"
             },
             "authority": {
@@ -2051,8 +2464,15 @@
               "type": "string"
             },
             "cacheSkew": {
-              "description": "CacheSkew overrides the OBO token cache's default expiry skew (the margin\nby which a cached token is treated as expired before its real expiry),\ne.g. \"30s\". The operator converts it to the runtime contract's\ninteger-seconds cacheSkewSeconds. Should not be negative, but the schema\ndoes not enforce that — metav1.Duration carries no numeric minimum — and\nupstream builds do not reject it. A negative value is rejected only by an\nenterprise build's OBO handler once that handler validates the converted\nparameters; it is not enforced at admission or in upstream-only builds.\nWhen omitted, the cache default applies.",
-              "type": "string"
+              "description": "CacheSkew overrides the OBO token cache's default expiry skew (the margin\nby which a cached token is treated as expired before its real expiry),\ne.g. \"30s\". The operator converts it to the runtime contract's\ninteger-seconds cacheSkewSeconds (truncated toward zero). Must be between\nzero and 2147483647 seconds (math.MaxInt32); admission enforces both\nbounds, and the operator re-checks them at reconcile (Valid=False,\nReason: InvalidConfig). When omitted, the cache default applies.",
+              "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+              "type": "string",
+              "x-kubernetes-validations": [
+                {
+                  "message": "cacheSkew must be at most 2147483647s",
+                  "rule": "duration(self) <= duration('2147483647s')"
+                }
+              ]
             },
             "clientId": {
               "description": "ClientID is the confidential client's application (client) ID registered\nin Entra. Emitted verbatim as the runtime contract's clientId.\nOptional at the CRD level so future client-authentication methods (e.g.\ncertificate or workload-identity credentials, planned fast-follows) can be\nadded without a breaking schema change. The operator enforces that clientId\nand clientSecretRef are both present for the v1 shared-secret flow.",
@@ -2088,14 +2508,14 @@
               "x-kubernetes-list-type": "atomic"
             },
             "subjectTokenProviderName": {
-              "description": "SubjectTokenProviderName selects the source of the OBO subject (assertion)\ntoken from the request's authenticated Identity:\n  - Omitted: use the inbound end-user token the client presented\n    (Identity.Token) — the deployment with no embedded auth server, where\n    the client holds an Entra token directly.\n  - Set: use the named upstream provider's token\n    (Identity.UpstreamTokens[<name>]) — the embedded-auth-server\n    deployment, where the inbound token is the proxy's own session token.\n    The value must match a configured upstream provider name.\nThe subject is always sourced from the authenticated Identity, never from\nan inbound request header, so the upstream auth middleware must run first.",
+              "description": "SubjectTokenProviderName selects the source of the OBO subject (assertion)\ntoken from the request's authenticated Identity:\n  - Omitted, with no embedded auth server: use the inbound end-user token\n    the client presented (Identity.Token), where the client holds an Entra\n    token directly.\n  - Omitted, behind an embedded auth server: defaults to its upstream\n    provider, since the inbound token is then the proxy's own session\n    token. A VirtualMCPServer whose embedded auth server has more than one\n    upstream must set it explicitly.\n  - Set: use the named upstream provider's token\n    (Identity.UpstreamTokens[<name>]) — the embedded-auth-server\n    deployment, where the inbound token is the proxy's own session token.\n    The value must match a configured upstream provider name.\nThe subject is always sourced from the authenticated Identity, never from\nan inbound request header, so the upstream auth middleware must run first.",
               "maxLength": 63,
               "minLength": 1,
               "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
               "type": "string"
             },
             "tenantId": {
-              "description": "TenantID is the Microsoft Entra (Azure AD) directory (tenant) identifier.\nOptional at the CRD level (see the type doc); the operator enforces its\npresence, since an OBO confidential-client exchange must target a specific\ntenant. When set, it must be one of the two forms the Entra v2.0 token\nendpoint addresses: a directory GUID, or a verified domain name (e.g.\ncontoso.onmicrosoft.com). Well-known aliases such as \"common\",\n\"organizations\", and \"consumers\" are NOT accepted. The operator\ninterpolates it into the token endpoint\n(<authority>/<tenantId>/oauth2/v2.0/token), so the value is constrained to\nthe GUID/domain shape (no path metacharacters); the pattern and 253-char\ncap mirror the enterprise exchanger's validateTenant, so any tenantId\nadmitted here is one the runtime can consume.",
+              "description": "TenantID is the Microsoft Entra (Azure AD) directory (tenant) identifier.\nOptional at the CRD level (see the type doc); the operator enforces its\npresence, since an OBO confidential-client exchange must target a specific\ntenant. When set, it must be one of the two forms the Entra v2.0 token\nendpoint addresses: a directory GUID, or a verified domain name (e.g.\ncontoso.onmicrosoft.com). Well-known aliases such as \"common\",\n\"organizations\", and \"consumers\" are NOT accepted. The operator\ninterpolates it into the token endpoint\n(<authority>/<tenantId>/oauth2/v2.0/token), so the value is constrained to\nthe GUID/domain shape (no path metacharacters); the pattern and 253-char\ncap mirror the Entra exchanger's tenant validation, so any tenantId\nadmitted here is one the runtime can consume.",
               "maxLength": 253,
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,})$",
               "type": "string"
@@ -2165,7 +2585,7 @@
           "type": "object"
         },
         "type": {
-          "description": "Type is the type of external authentication to configure.\nWhen set to \"obo\", the cluster must run a build that has registered an\nOBO handler via controllerutil.RegisterOBOHandler; upstream-only builds\nsurface status.conditions[Valid] = False with Reason: EnterpriseRequired\nfor obo-typed configs.",
+          "description": "Type is the type of external authentication to configure.\nConsumer support is as follows:\n  - tokenExchange and unauthenticated: MCPServer, MCPRemoteProxy,\n    MCPServerEntry, and VirtualMCPServer outgoing authentication.\n  - headerInjection, upstreamInject, and xaa: MCPServerEntry and\n    VirtualMCPServer outgoing authentication. An MCPServer or\n    MCPRemoteProxy may reference them too, but does not apply them\n    itself: they take effect when a VirtualMCPServer discovers that\n    backend.\n  - bearerToken: MCPRemoteProxy.\n  - embeddedAuthServer: MCPServer and MCPRemoteProxy.\n  - awsSts: MCPRemoteProxy, MCPServerEntry, and VirtualMCPServer outgoing\n    authentication.\n  - obo: all four consumers. An MCPServer or MCPRemoteProxy that\n    references an obo config must also set oidcConfigRef.\n\nUnsupported consumer/type combinations are reported on the consuming\nresource with Reason: UnsupportedAuthType.",
           "enum": [
             "tokenExchange",
             "headerInjection",

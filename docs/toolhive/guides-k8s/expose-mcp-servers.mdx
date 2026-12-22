@@ -1,0 +1,1096 @@
+---
+title: Expose MCP servers in Kubernetes
+description:
+  Expose MCPServer, MCPRemoteProxy, and vMCP endpoints with Ingress, Gateway
+  API, or in-cluster DNS, then hand the URL to your MCP clients.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import RemoteEndpointClients from '../_partials/_remote-endpoint-clients.mdx';
+
+The ToolHive operator gives every MCPServer, MCPRemoteProxy, and
+VirtualMCPServer a Kubernetes Service. Applications in the cluster can call that
+Service directly. To reach it from outside the cluster, you publish it through
+an Ingress or the Gateway API with TLS. This guide covers both paths, shows how
+to verify the endpoint, and ends with the details your MCP clients need to
+connect.
+
+```mermaid
+flowchart TB
+  subgraph External["External clients"]
+    UI["ToolHive UI"]
+    CLI["ToolHive CLI"]
+    Other["Other MCP clients"]
+  end
+
+  subgraph K8s["Kubernetes cluster"]
+    Ingress["Ingress/Gateway"]
+
+    subgraph NS["MCP Namespace"]
+      ProxyService["Service: MCP proxy"]
+      ProxyPod["Pod: ToolHive proxy"]
+      MCPPod["Pod: MCP server"]
+    end
+
+    subgraph AppNS["App namespace"]
+      App["Your application"]
+    end
+  end
+
+  UI -->|HTTPS| Ingress
+  CLI -->|HTTPS| Ingress
+  Other -->|HTTPS| Ingress
+  Ingress --> ProxyService
+  ProxyService --> ProxyPod
+  ProxyPod --> MCPPod
+
+  App -->|HTTP| ProxyService
+```
+
+## Prerequisites
+
+- A Kubernetes cluster with an MCPServer, MCPRemoteProxy, or VirtualMCPServer
+  deployed (see [Run MCP servers in Kubernetes](./run-mcp-k8s.mdx))
+- For external access, an Ingress controller or Gateway API implementation
+  installed in your cluster
+
+## Service names and ports
+
+The operator names each Service after the resource's `metadata.name`:
+
+| Resource         | Service name              | Port                            | MCP endpoint path                  |
+| ---------------- | ------------------------- | ------------------------------- | ---------------------------------- |
+| MCPServer        | `mcp-<NAME>-proxy`        | `spec.proxyPort` (default 8080) | `/mcp` (Streamable HTTP) or `/sse` |
+| MCPRemoteProxy   | `mcp-<NAME>-remote-proxy` | `spec.proxyPort` (default 8080) | `/mcp` (Streamable HTTP) or `/sse` |
+| VirtualMCPServer | `vmcp-<NAME>`             | 4483                            | `/mcp`                             |
+
+For example, an MCPServer named `fetch` gets a Service named `mcp-fetch-proxy`.
+The Services are `ClusterIP` by default. A VirtualMCPServer can also use a
+`LoadBalancer` or `NodePort` Service; see
+[Expose the service](../guides-vmcp/configuration.mdx#expose-the-service).
+
+The examples on this page use an MCPServer named `fetch` with `proxyPort: 8080`.
+For an MCPRemoteProxy or VirtualMCPServer, substitute its Service name and port.
+
+## Connect from within the cluster
+
+Applications running in the cluster can call the Service directly through
+Kubernetes DNS, without going through an Ingress. The full DNS name follows the
+standard Kubernetes pattern:
+
+```text
+<SERVICE_NAME>.<NAMESPACE>.svc.cluster.local:<PORT>
+```
+
+For example, if you have an MCPServer named `fetch` in the `toolhive-system`
+namespace with `proxyPort: 8080`, the full URL is:
+
+```text
+http://mcp-fetch-proxy.toolhive-system.svc.cluster.local:8080/mcp
+```
+
+Within the same namespace, you can use the short form:
+
+```text
+http://mcp-fetch-proxy:8080/mcp
+```
+
+### Example: Configuring applications
+
+When you deploy applications like AI agents in the same cluster, configure them
+to use the Service DNS name. This example passes the connection URL as an
+environment variable:
+
+```yaml title="agent-app.yaml"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-agent-app
+  namespace: my-app
+spec:
+  # ... other deployment configuration ...
+  template:
+    spec:
+      containers:
+        - name: app
+          image: my-agent-app:latest
+          env:
+            - name: MCP_SERVER_URL
+              # Different namespace: use full DNS name
+              value: 'http://mcp-fetch-proxy.toolhive-system.svc.cluster.local:8080/mcp'
+              # Same namespace: use short name
+              # value: 'http://mcp-fetch-proxy:8080/mcp'
+```
+
+### Network policies for cross-namespace access
+
+If your cluster uses network policies, you may need to create a policy to allow
+traffic between namespaces. The operator labels proxy pods with
+`app.kubernetes.io/name` set to the resource kind (`mcpserver`,
+`mcpremoteproxy`, or `virtualmcpserver`) and `app.kubernetes.io/instance` set to
+the resource name. This policy admits traffic to the `fetch` MCPServer's proxy.
+Once any policy selects a pod, Kubernetes denies all ingress to that pod that no
+policy allows, so add rules for every other caller, such as a vMCP in
+`toolhive-system`:
+
+```yaml title="allow-cross-namespace.yaml"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-mcp
+  namespace: toolhive-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mcpserver
+      app.kubernetes.io/instance: fetch
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: my-app # Your app's namespace must have this label
+```
+
+<span id='connect-from-outside-the-cluster' />
+
+## Expose servers outside the cluster
+
+To make an MCP server reachable from outside the cluster, publish its Service
+through an Ingress resource or the Gateway API.
+
+:::warning[Security requirements]
+
+When exposing MCP servers externally, you should:
+
+- Always use HTTPS with valid TLS certificates
+- Configure authentication to control access (see
+  [Authentication and authorization](./auth-k8s.mdx))
+- Consider network policies to restrict traffic
+
+Running MCP servers without authentication on public networks is a security
+risk.
+
+:::
+
+### Use Ingress
+
+Ingress provides a stable API for exposing HTTP/HTTPS services. This example
+shows a generic Ingress configuration that works with popular Ingress
+controllers like Traefik, Contour, and HAProxy, as well as cloud provider
+implementations like AWS Load Balancer Controller, Google Cloud Load Balancer,
+and Azure Application Gateway.
+
+First, ensure you have an MCP server deployed. This example uses the `fetch`
+server:
+
+```yaml title="fetch-server.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: fetch
+  namespace: toolhive-system
+spec:
+  image: ghcr.io/stackloklabs/gofetch/server:latest
+  transport: streamable-http
+  mcpPort: 8080
+  proxyPort: 8080
+```
+
+Create an Ingress resource to expose the MCP server proxy. You can use either
+host-based routing (separate subdomain per server) or path-based routing (single
+domain with paths):
+
+<Tabs groupId='routing-method' queryString='routing-method'>
+<TabItem value='host-based' label='Host-based routing' default>
+
+Each MCP server gets its own subdomain:
+
+```yaml title="fetch-ingress.yaml"
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fetch-mcp-ingress
+  namespace: toolhive-system
+  annotations:
+    cert-manager.io/cluster-issuer: 'letsencrypt-prod'
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - fetch-mcp.example.com
+      secretName: fetch-mcp-tls
+  rules:
+    - host: fetch-mcp.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-fetch-proxy
+                port:
+                  number: 8080
+```
+
+The MCP server is accessible at `https://fetch-mcp.example.com/mcp`.
+
+</TabItem>
+<TabItem value='path-based' label='Path-based routing'>
+
+With path-based routing, multiple MCP servers share a single domain using path
+prefixes. This approach requires URL rewriting to strip the path prefix before
+forwarding to the backend service.
+
+:::note
+
+Path rewriting support and syntax varies by Ingress controller. Check your
+controller's documentation for the correct annotations or resources.
+
+:::
+
+```yaml title="mcp-ingress.yaml"
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-servers-ingress
+  namespace: toolhive-system
+  annotations:
+    cert-manager.io/cluster-issuer: 'letsencrypt-prod'
+    # Traefik example: strip path prefix
+    traefik.ingress.kubernetes.io/router.middlewares: toolhive-system-strip-mcp-prefix@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - mcp.example.com
+      secretName: mcp-tls
+  rules:
+    - host: mcp.example.com
+      http:
+        paths:
+          # Fetch MCP server
+          - path: /fetch
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-fetch-proxy
+                port:
+                  number: 8080
+          # Another MCP server
+          - path: /<SERVER_NAME>
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-<SERVER_NAME>-proxy
+                port:
+                  number: 8080
+---
+# Traefik Middleware to strip path prefixes
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-mcp-prefix
+  namespace: toolhive-system
+spec:
+  stripPrefix:
+    prefixes:
+      - /fetch
+      - /<SERVER_NAME>
+```
+
+The MCP servers are accessible at `https://mcp.example.com/fetch/mcp` and
+`https://mcp.example.com/<SERVER_NAME>/mcp`.
+
+</TabItem>
+<TabItem value='path-based-auth' label='Path-based routing with OAuth'>
+
+Path-based routing with OAuth is the same as path-based routing, but the Ingress
+includes additional rules to direct the `.well-known` path for each MCP server
+to the corresponding backend. This is necessary when using OAuth authentication
+since the OAuth flow requires access to the `.well-known` endpoint for
+discovery.
+
+First, in the MCPServer spec for each server, ensure the `resourceUrl` property
+is set to the full client-facing URL via `oidcConfigRef`:
+
+```yaml title="fetch-server-oauth.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+# ...
+spec:
+  oidcConfigRef:
+    name: my-oidc
+    resourceUrl: https://mcp.example.com/<SERVER_NAME>/mcp
+    audience: https://mcp.example.com/<SERVER_NAME>/mcp
+```
+
+Set `audience` to match `resourceUrl`, the server's own canonical URL. Each
+server needs a unique audience so a token issued for one server can't be
+replayed against another. See [Authentication and authorization](./auth-k8s.mdx)
+for full OIDC setup instructions.
+
+Configure the Ingress with additional rules for the `.well-known` paths of each
+MCP server that has OAuth enabled:
+
+:::note
+
+Path rewriting support and syntax varies by Ingress controller. Check your
+controller's documentation for the correct annotations or resources.
+
+:::
+
+```yaml {28-34,43-49} title="mcp-ingress.yaml"
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-servers-ingress
+  namespace: toolhive-system
+  annotations:
+    cert-manager.io/cluster-issuer: 'letsencrypt-prod'
+    # Traefik example: strip path prefix
+    traefik.ingress.kubernetes.io/router.middlewares: toolhive-system-strip-mcp-prefix@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - mcp.example.com
+      secretName: mcp-tls
+  rules:
+    - host: mcp.example.com
+      http:
+        paths:
+          # Fetch MCP server
+          - path: /fetch
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-fetch-proxy
+                port:
+                  number: 8080
+          - path: /.well-known/oauth-protected-resource/fetch/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: mcp-fetch-proxy
+                port:
+                  number: 8080
+          # Another MCP server
+          - path: /<SERVER_NAME>
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-<SERVER_NAME>-proxy
+                port:
+                  number: 8080
+          - path: /.well-known/oauth-protected-resource/<SERVER_NAME>/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: mcp-<SERVER_NAME>-proxy
+                port:
+                  number: 8080
+---
+# Traefik Middleware to strip path prefixes
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-mcp-prefix
+  namespace: toolhive-system
+spec:
+  stripPrefix:
+    prefixes:
+      - /fetch
+      - /<SERVER_NAME>
+```
+
+The MCP servers are accessible at `https://mcp.example.com/fetch/mcp` and
+`https://mcp.example.com/<SERVER_NAME>/mcp`.
+
+</TabItem>
+</Tabs>
+
+Apply the resources:
+
+```bash
+kubectl apply -f fetch-server.yaml
+kubectl apply -f fetch-ingress.yaml  # or mcp-ingress.yaml for path-based
+```
+
+Verify the Ingress is configured:
+
+```bash
+kubectl get ingress -n toolhive-system
+```
+
+### Use Gateway API
+
+The [Gateway API](https://gateway-api.sigs.k8s.io/) is a more expressive way to
+expose services and is the successor to Ingress. This example works with Gateway
+API implementations like Cilium, Istio, Envoy Gateway, and Traefik, as well as
+cloud provider implementations like AWS Gateway API Controller, Google
+Kubernetes Engine (GKE) Gateway controller, and Azure Application Gateway for
+Containers. See the
+[full list of implementations](https://gateway-api.sigs.k8s.io/implementations/).
+
+:::tip
+
+For a complete working example using the ngrok Gateway API implementation, see
+the
+[Configure secure ingress for MCP servers on Kubernetes](./ingress-ngrok.mdx)
+tutorial.
+
+:::
+
+Many Gateway API implementations create a Gateway resource automatically during
+installation. For example, Traefik's Helm chart creates a `traefik-gateway` in
+the default namespace when enabled. Check if a Gateway already exists:
+
+```bash
+kubectl get gateway --all-namespaces
+```
+
+If a Gateway exists, note its name and namespace to use in your HTTPRoute. If
+you need to create a new Gateway, use this example:
+
+```yaml title="mcp-gateway.yaml"
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mcp-gateway
+  namespace: toolhive-system
+spec:
+  gatewayClassName: traefik # Change to match your Gateway implementation
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: mcp-gateway-cert
+      allowedRoutes:
+        namespaces:
+          from: Same
+```
+
+Create an HTTPRoute to expose your MCP server. You can use either host-based
+routing (separate subdomain per server) or path-based routing (single domain
+with paths):
+
+<Tabs groupId='routing-method' queryString='routing-method'>
+<TabItem value='host-based' label='Host-based routing' default>
+
+Each MCP server gets its own subdomain:
+
+```yaml title="fetch-route.yaml"
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fetch-mcp-route
+  namespace: toolhive-system
+spec:
+  parentRefs:
+    - name: mcp-gateway # Reference your Gateway name (e.g., traefik-gateway)
+      # namespace: default # Uncomment if Gateway is in a different namespace
+  hostnames:
+    - fetch-mcp.example.com # Change to your domain
+  rules:
+    - backendRefs:
+        - name: mcp-fetch-proxy # Format: mcp-<SERVER_NAME>-proxy
+          port: 8080 # This matches the proxyPort
+```
+
+The MCP server is accessible at `https://fetch-mcp.example.com/mcp`.
+
+</TabItem>
+<TabItem value='path-based' label='Path-based routing'>
+
+With path-based routing, multiple MCP servers share a single domain using path
+prefixes. This approach uses URL rewriting to strip the path prefix before
+forwarding to the backend service.
+
+```yaml title="mcp-routes.yaml"
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-servers-route
+  namespace: toolhive-system
+spec:
+  parentRefs:
+    - name: mcp-gateway # Reference your Gateway name (e.g., traefik-gateway)
+      # namespace: default # Uncomment if Gateway is in a different namespace
+  hostnames:
+    - mcp.example.com # Change to your domain
+  rules:
+    # Fetch MCP server
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /fetch
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: mcp-fetch-proxy # Format: mcp-<SERVER_NAME>-proxy
+          port: 8080 # This matches the proxyPort
+    # Another MCP server
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /<SERVER_NAME>
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: mcp-<SERVER_NAME>-proxy
+          port: 8080
+```
+
+The MCP servers are accessible at `https://mcp.example.com/fetch/mcp` and
+`https://mcp.example.com/<SERVER_NAME>/mcp`.
+
+The `URLRewrite` filter removes the path prefix (e.g., `/fetch`) before
+forwarding requests to the backend service, so the MCP server receives requests
+at `/mcp` as expected.
+
+</TabItem>
+<TabItem value='path-based-auth' label='Path-based routing with OAuth'>
+
+Path-based routing with OAuth is the same as path-based routing, but the
+HTTPRoute includes additional rules to direct the `.well-known` path for each
+MCP server to the corresponding backend. This is necessary when using OAuth
+authentication since the OAuth flow requires access to the `.well-known`
+endpoint for discovery.
+
+First, in the MCPServer spec for each server, ensure the `resourceUrl` property
+is set to the full client-facing URL via `oidcConfigRef`:
+
+```yaml title="fetch-server-oauth.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+# ...
+spec:
+  oidcConfigRef:
+    name: my-oidc
+    resourceUrl: https://mcp.example.com/<SERVER_NAME>/mcp
+    audience: https://mcp.example.com/<SERVER_NAME>/mcp
+```
+
+Set `audience` to match `resourceUrl`, the server's own canonical URL. Each
+server needs a unique audience so a token issued for one server can't be
+replayed against another. See [Authentication and authorization](./auth-k8s.mdx)
+for full OIDC setup instructions.
+
+Configure the HTTPRoute with additional rules for the `.well-known` paths of
+each MCP server that has OAuth enabled:
+
+```yaml {27-33,48-54} title="mcp-routes.yaml"
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-servers-route
+  namespace: toolhive-system
+spec:
+  parentRefs:
+    - name: mcp-gateway # Reference your Gateway name (e.g., traefik-gateway)
+      # namespace: default # Uncomment if Gateway is in a different namespace
+  hostnames:
+    - mcp.example.com # Change to your domain
+  rules:
+    # Fetch MCP server
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /fetch
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: mcp-fetch-proxy # Format: mcp-<SERVER_NAME>-proxy
+          port: 8080 # This matches the proxyPort
+    - matches:
+        - path:
+            type: Exact
+            value: /.well-known/oauth-protected-resource/fetch/mcp
+      backendRefs:
+        - name: mcp-fetch-proxy
+          port: 8080
+    # Another MCP server
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /<SERVER_NAME>
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: mcp-<SERVER_NAME>-proxy
+          port: 8080
+    - matches:
+        - path:
+            type: Exact
+            value: /.well-known/oauth-protected-resource/<SERVER_NAME>/mcp
+      backendRefs:
+        - name: mcp-<SERVER_NAME>-proxy
+          port: 8080
+```
+
+The MCP servers are accessible at `https://mcp.example.com/fetch/mcp` and
+`https://mcp.example.com/<SERVER_NAME>/mcp`.
+
+The `URLRewrite` filter removes the path prefix (e.g., `/fetch`) before
+forwarding requests to the backend service, so the MCP server receives requests
+at `/mcp` as expected.
+
+</TabItem>
+</Tabs>
+
+Apply the resources:
+
+```bash
+kubectl apply -f mcp-gateway.yaml  # If creating a new Gateway
+kubectl apply -f fetch-route.yaml  # or mcp-routes.yaml for path-based
+```
+
+Verify the route is configured:
+
+```bash
+kubectl get httproute -n toolhive-system
+```
+
+### Proxy URL settings behind an ingress
+
+Streamable HTTP servers need no extra settings behind an ingress, including
+path-based routing that strips a prefix. This covers MCPServer resources with
+`transport: streamable-http` and stdio servers with the default
+`proxyMode: streamable-http`. Clients send every request to the single `/mcp`
+endpoint, and the proxy doesn't return URLs for them to follow.
+
+SSE servers work differently. The client opens `/sse`, and the server replies
+with a message endpoint URL that the client posts to. When the ingress strips a
+path prefix, that URL must include the prefix again, or the client posts to a
+path the ingress doesn't route. Two fields on MCPServer and MCPRemoteProxy
+handle this:
+
+| Field                                              | Applies to                                                | What it does                                                                                                             |
+| -------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `endpointPrefix`<br/>(string, no default)          | `transport: sse`                                          | Prepends a fixed path prefix to the message endpoint URLs the server returns                                             |
+| `trustProxyHeaders`<br/>(boolean, default `false`) | `transport: sse`, and stdio servers with `proxyMode: sse` | Builds the message endpoint URLs from the `X-Forwarded-Host`, `X-Forwarded-Prefix`, and related headers the ingress sets |
+
+This example restores the `/<SERVER_NAME>` prefix that a path-based ingress
+strips from an SSE server:
+
+```yaml title="sse-server-ingress.yaml"
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: <SERVER_NAME>
+  namespace: toolhive-system
+spec:
+  # ...
+  transport: sse
+  endpointPrefix: /<SERVER_NAME>
+```
+
+Clients connect to `https://mcp.example.com/<SERVER_NAME>/sse`, and the message
+endpoint URL in the response starts with `/<SERVER_NAME>`. When both fields are
+set, `endpointPrefix` takes precedence over the `X-Forwarded-Prefix` header.
+
+For a stdio server with `proxyMode: sse`, the proxy ignores `endpointPrefix`.
+Set `trustProxyHeaders: true` instead and configure your ingress to send the
+stripped prefix in the `X-Forwarded-Prefix` header.
+
+OAuth discovery doesn't depend on these fields. The proxy builds the protected
+resource metadata URL from the `resourceUrl` in `oidcConfigRef`, as shown in the
+**Path-based routing with OAuth** tabs.
+
+### TLS certificates
+
+For production deployments, use valid TLS certificates from a trusted
+certificate authority. The most common approaches are:
+
+<Tabs groupId='cert-method'>
+<TabItem value='cert-manager' label='cert-manager' default>
+
+[cert-manager](https://cert-manager.io/) automates certificate management in
+Kubernetes. Install cert-manager and create a ClusterIssuer:
+
+```yaml title="letsencrypt-issuer.yaml"
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: your-email@example.com # Change to your email
+    privateKeySecretRef:
+      name: letsencrypt-prod
+    solvers:
+      - http01:
+          ingress:
+            class: traefik # Change to match your Ingress controller
+```
+
+Apply it:
+
+```bash
+kubectl apply -f letsencrypt-issuer.yaml
+```
+
+The Ingress example above already includes the cert-manager annotation. Once
+cert-manager is installed, it will automatically provision and renew
+certificates.
+
+</TabItem>
+<TabItem value='manual' label='Manual certificates'>
+
+If you have existing certificates, create a Kubernetes Secret:
+
+```bash
+kubectl create secret tls fetch-mcp-tls \
+  --cert=path/to/tls.crt \
+  --key=path/to/tls.key \
+  -n toolhive-system
+```
+
+Reference this secret in your Ingress or Gateway configuration as shown in the
+examples above.
+
+</TabItem>
+</Tabs>
+
+## Verify the endpoint
+
+### Test external connectivity
+
+If you have the ToolHive CLI installed, you can test connectivity to your MCP
+server:
+
+```bash
+thv mcp list tools --server https://fetch-mcp.example.com/mcp
+```
+
+Or use `curl` to send a JSON-RPC request:
+
+```bash
+# Host-based routing
+curl -X POST https://fetch-mcp.example.com/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+
+# Path-based routing
+curl -X POST https://mcp.example.com/fetch/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+```
+
+You should receive a JSON response with a list of available tools.
+
+:::tip
+
+If you've configured authentication on your MCP server, see the
+[Authentication and authorization](./auth-k8s.mdx) guide for how to test
+authenticated connections.
+
+:::
+
+### Test internal connectivity
+
+Test connectivity from within the cluster:
+
+```bash
+# Port-forward to test locally
+kubectl port-forward -n toolhive-system service/mcp-fetch-proxy 8080:8080
+
+# In another terminal, test the connection
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+```
+
+### Verify the connection path
+
+Check that the Ingress or Gateway is properly configured and the Service has
+running pods:
+
+```bash
+# For Ingress: verify it exists and has an address
+kubectl get ingress -n toolhive-system fetch-mcp-ingress
+
+# For Gateway API: check HTTPRoute status (look for "Accepted: True" in conditions)
+kubectl describe httproute -n toolhive-system fetch-mcp-route
+
+# Verify the Service exists
+kubectl get service -n toolhive-system mcp-fetch-proxy
+
+# Check that the proxy pod is running
+kubectl get pods -n toolhive-system -l app.kubernetes.io/instance=fetch
+```
+
+If the Ingress shows an address or the HTTPRoute status shows "Accepted: True",
+and the pod is running, the connection path is properly configured.
+
+<span id='authentication-for-external-clients' />
+
+## Connect clients
+
+Once the endpoint passes these checks, give your MCP clients the following
+details.
+
+**Endpoint:** the URL clients connect to, including the transport path. For the
+examples on this page:
+
+- Host-based routing: `https://fetch-mcp.example.com/mcp`
+- Path-based routing: `https://mcp.example.com/fetch/mcp`
+- Inside the cluster:
+  `http://mcp-fetch-proxy.toolhive-system.svc.cluster.local:8080/mcp`
+
+SSE servers use `/sse` in place of `/mcp`.
+
+**Credentials:** without an `oidcConfigRef` or `authServerRef`, the endpoint
+accepts unauthenticated requests. With OIDC, clients need a token from your
+issuer whose audience matches the `audience` you set, which should match
+`resourceUrl`. Clients that support MCP authorization discover the issuer at
+`/.well-known/oauth-protected-resource/<PATH>` and run the sign-in flow. That
+metadata uses `resourceUrl`, which defaults to the in-cluster Service URL, so
+set it to the external URL as the **Path-based routing with OAuth** tabs show.
+Other clients send the token in an `Authorization: Bearer <TOKEN>` header. See
+[Authentication and authorization](./auth-k8s.mdx), or
+[vMCP authentication](../guides-vmcp/authentication.mdx) for a VirtualMCPServer.
+
+**Client support:** choose how each client connects:
+
+<RemoteEndpointClients />
+
+**Verify:** from the client's network, run the checks in
+[Verify the endpoint](#verify-the-endpoint), then ask the client to call one of
+the server's tools.
+
+## Next steps
+
+- For an MCPServer or MCPRemoteProxy,
+  [configure authentication and authorization](./auth-k8s.mdx), then
+  [enable audit logging](./logging.mdx) to track requests.
+- For a VirtualMCPServer,
+  [configure vMCP authentication](../guides-vmcp/authentication.mdx), then
+  [enable vMCP audit logging](../guides-vmcp/audit-logging.mdx).
+
+## Related information
+
+- [Run MCP servers in Kubernetes](./run-mcp-k8s.mdx) - Deploy MCP servers in
+  your cluster
+- [Proxy remote MCP servers](./remote-mcp-proxy.mdx) - Create proxies for
+  external MCP servers
+- [Client compatibility](../reference/client-compatibility.mdx) - Supported MCP
+  clients and configuration
+- [Kubernetes CRD reference](../reference/crds/mcpserver.mdx) - Full MCPServer
+  specification
+- [Configure secure ingress tutorial](./ingress-ngrok.mdx) - Complete tutorial
+  using ngrok and Gateway API
+
+## Troubleshooting
+
+<details>
+<summary>Ingress returns 503 Service Unavailable</summary>
+
+A 503 from the Ingress means the controller has no healthy backend to forward
+to. Check the Service exists and has endpoints:
+
+```bash
+kubectl describe svc -n toolhive-system mcp-fetch-proxy
+kubectl get endpoints -n toolhive-system mcp-fetch-proxy
+kubectl get pods -n toolhive-system -l app.kubernetes.io/instance=fetch --show-labels
+kubectl logs -n toolhive-system -l app.kubernetes.io/instance=fetch
+```
+
+If the Service is missing, the operator hasn't reconciled the MCPServer yet (see
+[Run MCP servers in Kubernetes › Troubleshooting](./run-mcp-k8s.mdx#troubleshooting)).
+If endpoints are empty, possible causes include:
+
+- The proxy pod isn't Ready. The pod logs show why.
+- The Service selector doesn't match the proxy pod's labels (compare
+  `kubectl describe svc` selector with `kubectl get pods --show-labels`).
+- The Ingress backend Service name doesn't match the
+  [service naming convention](#service-names-and-ports) (for example,
+  `mcp-<MCPSERVER_NAME>-proxy`).
+- The Ingress backend port doesn't match `spec.proxyPort` on the MCPServer.
+
+</details>
+
+<details>
+<summary>TLS certificate issues</summary>
+
+If you see certificate errors when connecting:
+
+```bash
+# Check the certificate secret exists
+kubectl get secret -n toolhive-system fetch-mcp-tls
+
+# Describe the secret to verify it contains tls.crt and tls.key
+kubectl describe secret -n toolhive-system fetch-mcp-tls
+
+# If using cert-manager, check certificate status
+kubectl get certificate -n toolhive-system
+
+# Check cert-manager logs
+kubectl logs -n cert-manager -l app=cert-manager
+```
+
+Common causes:
+
+- **Certificate not ready**: Wait for cert-manager to provision the certificate
+  (can take a few minutes)
+- **DNS not configured**: Ensure your domain points to the Ingress load balancer
+- **Challenge validation failing**: Check cert-manager logs for ACME challenge
+  errors
+- **Wrong ClusterIssuer**: Verify the cert-manager annotation references an
+  existing ClusterIssuer
+
+</details>
+
+<details>
+<summary>Authentication failures</summary>
+
+If OAuth authentication is failing when connecting to your MCP server:
+
+```bash
+# Test if the OAuth metadata endpoint is accessible
+# For host-based routing
+curl https://fetch-mcp.example.com/.well-known/oauth-protected-resource
+
+# For path-based routing
+curl https://mcp.example.com/.well-known/oauth-protected-resource/fetch/mcp
+
+# Check proxy logs for authentication errors
+kubectl logs -n toolhive-system -l app.kubernetes.io/instance=fetch
+
+# Verify the MCPServer OIDC configuration
+kubectl get mcpserver -n toolhive-system fetch -o yaml | grep -A15 oidcConfigRef
+```
+
+Common causes:
+
+- **`.well-known` endpoint not accessible**: When using path-based routing with
+  OAuth, you must configure your Ingress or HTTPRoute to forward the
+  `.well-known` path to the backend. See the "Path-based routing with OAuth" tab
+  in the Ingress or Gateway API sections above for configuration examples.
+- **Missing or incorrect `resourceUrl`**: Ensure the `resourceUrl` in your
+  MCPServer's `oidcConfigRef` matches the client-facing URL (e.g.,
+  `https://mcp.example.com/fetch/mcp` for path-based routing).
+
+For token validation failures, such as `aud` or `iss` mismatches or an
+unreachable JWKS endpoint, see the
+[authentication troubleshooting section](./auth-k8s.mdx#troubleshooting).
+
+</details>
+
+<details>
+<summary>Cannot connect from within the cluster</summary>
+
+If a pod can't reach the proxy Service, first confirm the Service exists and has
+endpoints:
+
+```bash
+kubectl describe svc -n toolhive-system mcp-fetch-proxy
+kubectl get endpoints -n toolhive-system mcp-fetch-proxy
+kubectl get pods -n toolhive-system -l app.kubernetes.io/instance=fetch --show-labels
+```
+
+If endpoints are empty, the proxy pod isn't Ready, or the Service selector
+doesn't match the proxy pod's labels (compare the `Selector:` line from
+`describe svc` with the labels from `get pods`). If endpoints look correct, test
+DNS and connectivity from a temporary pod:
+
+```bash
+kubectl run test-dns -n toolhive-system --image=busybox --restart=Never -- \
+  nslookup mcp-fetch-proxy.toolhive-system.svc.cluster.local
+kubectl logs -n toolhive-system test-dns
+kubectl delete pod -n toolhive-system test-dns
+
+kubectl run test-curl -n toolhive-system --image=curlimages/curl --restart=Never -- \
+  curl -sS -X POST http://mcp-fetch-proxy:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+kubectl logs -n toolhive-system test-curl
+kubectl delete pod -n toolhive-system test-curl
+```
+
+If DNS fails, verify the [service naming convention](#service-names-and-ports)
+and use the full `<SERVICE>.<NAMESPACE>.svc.cluster.local` form for
+cross-namespace calls. If DNS resolves but the request hangs or is refused, a
+NetworkPolicy is the most likely cause. See
+[Network policies for cross-namespace access](#network-policies-for-cross-namespace-access).
+
+</details>
+
+<details>
+<summary>Gateway API not working</summary>
+
+If using Gateway API and connections fail:
+
+```bash
+# Check Gateway status
+kubectl get gateway -n toolhive-system mcp-gateway
+
+# Check HTTPRoute status
+kubectl get httproute -n toolhive-system fetch-mcp-route
+
+# Describe the HTTPRoute for detailed status
+kubectl describe httproute -n toolhive-system fetch-mcp-route
+
+# Check Gateway implementation logs (example for Istio)
+kubectl logs -n istio-system -l app=istio-ingressgateway
+```
+
+Common causes:
+
+- **Gateway not ready**: Wait for the Gateway to be accepted and programmed by
+  the controller
+- **Wrong gateway class**: Ensure `gatewayClassName` matches your installed
+  Gateway API implementation
+- **Listener configuration issues**: Verify the Gateway listener configuration
+  matches the HTTPRoute requirements
+- **Certificate issues**: For HTTPS, ensure the certificate reference exists and
+  is valid
+
+</details>
+
+<details>
+<summary>Cross-namespace access denied</summary>
+
+If cross-namespace connections fail:
+
+```bash
+# Check network policies in the MCP server namespace
+kubectl get networkpolicy -n toolhive-system
+
+# Describe network policies to see rules
+kubectl describe networkpolicy -n toolhive-system
+
+# Check if the app namespace has the required labels
+kubectl get namespace my-app --show-labels
+```
+
+Solutions:
+
+- Create or update network policies to allow traffic from your app namespace
+- Add required labels to your application namespace
+- Test connectivity using a debug pod in the app namespace
+
+</details>

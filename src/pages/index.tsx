@@ -99,7 +99,7 @@ export default function Home(): ReactNode {
         <ProductGrid layout='fixed-1'>
           <ProductCard
             contentType='logo'
-            href='/platform'
+            href='/enterprise'
             logo='/img/logos/stacklok-default-black.svg'
             logoDark='/img/logos/stacklok-default-white.svg'
             logoAlt='Stacklok logo'
@@ -158,7 +158,7 @@ export default function Home(): ReactNode {
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/ai-gateway'
+            href='/enterprise/ai-gateway'
             title='AI Gateway'
             linkText='Control LLM access'
             icon={{
@@ -178,7 +178,7 @@ export default function Home(): ReactNode {
         <ProductGrid layout='fixed-2'>
           <ProductCard
             contentType='text'
-            href='/platform/enterprise-platform'
+            href='/enterprise/install'
             title='Deploy & operate'
             linkText='Set up the platform'
             icon={{
@@ -191,12 +191,12 @@ export default function Home(): ReactNode {
             }}
           >
             Stand up Stacklok Enterprise on Kubernetes and run its platform
-            services, the Enterprise Manager, Cloud UI, and managed clients, in
-            production.
+            services, the Enterprise Manager, the console, and managed clients,
+            in production.
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/platform/enterprise-authz'
+            href='/enterprise/toolhive/authorization'
             title='Govern & secure'
             linkText='Set policy'
             icon={{
@@ -277,24 +277,6 @@ export default function Home(): ReactNode {
             The OCI Registry MCP server provides tools for querying OCI
             registries and image references.
           </ProductCard>
-          <ProductCard
-            contentType='text'
-            href='https://github.com/StacklokLabs/plotting-mcp'
-            title='Plotting MCP server'
-            linkText='Go to project'
-          >
-            The Plotting MCP server transforms CSV data into beautiful
-            visualizations.
-          </ProductCard>
-          <ProductCard
-            contentType='text'
-            href='https://github.com/StacklokLabs/sqlite-mcp'
-            title='SQLite MCP server'
-            linkText='Go to project'
-          >
-            The SQLite MCP server provides tools and resources that allow you to
-            interact with SQLite databases.
-          </ProductCard>
         </ProductGrid>
 
         <h1 className='text--center'>Other MCP projects</h1>
@@ -341,7 +323,7 @@ export default function Home(): ReactNode {
           </ProductCard>
           <ProductCard
             contentType='text'
-            href='/toolhive/tutorials/mcp-optimizer'
+            href='/toolhive/guides-vmcp/optimizer-tutorial'
             title='MCP Optimizer'
             linkText='Read the docs'
             icon={{
@@ -384,20 +366,6 @@ export default function Home(): ReactNode {
           >
             A collection of GitHub Actions to install ToolHive and run MCP
             servers in your CI/CD workflows.
-          </ProductCard>
-          <ProductCard
-            contentType='text'
-            href='https://github.com/StacklokLabs/toolhive-buildkite-plugin'
-            title='ToolHive Buildkite Plugin'
-            linkText='Go to project'
-            icon={{
-              src: '/img/mcp-servers/buildkite-logo.svg',
-              alt: 'Buildkite logo',
-              style: { marginLeft: '0.5rem' },
-            }}
-          >
-            A Buildkite plugin to run MCP servers in your CI/CD pipelines using
-            ToolHive.
           </ProductCard>
         </ProductGrid>
       </main>

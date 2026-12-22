@@ -346,6 +346,12 @@ OWNER_DUTY_SOLO = (
     "cut this release and owns this PR: review and merge. "
     "Target: 2 business days."
 )
+# Drafted content during Beta: the owner coordinates review now and merges only
+# after Stable promotion, so the generic "collect approvals and merge" duty would
+# contradict the merge gate printed above it.
+OWNER_DUTY_CONTENT_BETA = (
+    "owns this PR: coordinate review before Stable, then merge after promotion."
+)
 NO_OWNER_LINE = (
     "*No owner resolved* - nobody is assigned to merge this. "
     "A docs maintainer needs to adopt it."
@@ -365,7 +371,9 @@ def build_message(content, pr_url, login_to_slack_id):
     not sent a review request.
 
     Reference-only syncs include the linked headline, scope bullets,
-    and an optional owner, without review duties or an owner warning.
+    and optional owners, without review duties or an owner warning.
+    Their requested reviewers join the owner line: any one of them can
+    review and merge generated references.
 
     The owner line comes before the reviewer list because "who merges
     this" is the question the message exists to answer; a five-person
@@ -391,11 +399,24 @@ def build_message(content, pr_url, login_to_slack_id):
         owner_login = owner.strip()
 
     if content.get("reference_only") is True:
-        if owner_login:
+        owners = [owner_login] if owner_login else []
+        reviewers = content.get("reviewers")
+        for reviewer in reviewers if isinstance(reviewers, list) else []:
+            if not isinstance(reviewer, dict):
+                continue
+            login = str(reviewer.get("login") or "").strip()
+            if login and normalize_handle(login) not in {
+                normalize_handle(owner) for owner in owners
+            }:
+                owners.append(login)
+        tags = [reviewer_tag(login, login_to_slack_id) for login in owners]
+        if len(tags) == 1:
+            lines.extend(["", "*Owner:* {}".format(tags[0])])
+        elif tags:
             lines.extend([
                 "",
-                "*Owner:* {}".format(
-                    reviewer_tag(owner_login, login_to_slack_id)
+                "*Owners:* {} - {} of you can review and merge.".format(
+                    " ".join(tags), "either" if len(tags) == 2 else "any"
                 ),
             ])
         return "\n".join(lines)
@@ -427,9 +448,12 @@ def build_message(content, pr_url, login_to_slack_id):
 
     lines.append("")
     if owner_login:
-        duty = (
-            OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
-        )
+        if content.get("content_stage") == "beta":
+            duty = OWNER_DUTY_CONTENT_BETA
+        else:
+            duty = (
+                OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
+            )
         lines.append(
             "*Owner:* {} {}".format(
                 reviewer_tag(owner_login, login_to_slack_id), duty

@@ -1,0 +1,382 @@
+---
+title: Budgets and pricing
+sidebar_label: Budgets and pricing
+description:
+  Cap model spend in USD for users, groups, and service accounts, set model
+  pricing, and monitor spend in the console or through the API.
+---
+
+A _budget_ caps model spend in USD for a directory user, group, or
+[service account](../users-and-access/service-accounts.mdx). Before the AI
+Gateway calls a provider, it asks the budgets service in the Enterprise Manager
+to admit the request. After the response, it reports the provider's usage so the
+service can charge it.
+
+Manage budgets on the console's **Budgets** screen, or through the
+[Enterprise Manager API](../reference/apis/enterprise-manager.mdx) for
+automation, bulk import, and pricing. Budgets live in the Enterprise Manager, so
+they also apply to the legacy AI Gateway; see
+[Enforce budgets at the legacy AI Gateway](./legacy/budget-enforcement.mdx).
+
+## Cover every caller first
+
+Budget enforcement refuses every caller without an applicable budget. Before
+users send traffic, either
+[set an organization default](#set-the-organization-default), which covers
+directory users without an explicit budget, or create budgets individually. Use
+the [bulk import](#import-in-bulk) for an existing user and group inventory.
+
+Service accounts need budgets of their own or through their groups; see
+[Which budget gets charged](#which-budget-gets-charged).
+
+## Which budget gets charged
+
+The gateway charges budgets in this order:
+
+1. The caller's own budget. For a user without one, the organization default.
+2. The first group budget with remaining capacity, ordered by ascending
+   `precedence`.
+
+The organization default funds only directory users, never a service account, so
+a service account draws only on its own budget and its groups' budgets. The
+gateway denies the request when no applicable budget has capacity. Because a
+group budget takes over when the caller's own budget runs out, a user's budget
+caps their spend only when none of their groups has a budget with capacity.
+
+## Manage budgets in the console
+
+### User budgets
+
+The **User budgets** tab lists each user's **Budget source**, **Period**, and
+**Limit**. **Default** identifies the organization default, and **Custom**
+identifies a custom budget for that user.
+
+Each row's actions menu changes the user's budget:
+
+- **Set a custom budget** gives a user on the default their own limit and
+  period.
+- **Edit custom budget** changes an existing custom budget.
+- **Revert to default** discards the custom budget and returns the user to the
+  organization default, after you confirm. When no organization default exists,
+  the action is **Remove personal budget**, and the user has no user budget
+  afterward.
+
+Changes take effect on the next request.
+
+#### Set the organization default
+
+On the **User budgets** tab, select **Defaults**, then set the budget amount and
+period applied to users without a custom budget.
+
+### Group budgets
+
+The **Group budgets** tab lists each group's **Priority**, **Period**,
+**Budget**, **Used**, and **Utilization**. Select **Create group budget**, then
+choose a group, daily, monthly, or yearly period, and limit. Budget periods
+align with the calendar.
+
+To change a group budget's limit or period, or remove it, use **Edit budget** or
+**Delete budget** in the row's actions menu.
+
+Priority, called `precedence` in the API, orders group budgets for charging. To
+reorder them, select **Edit Budgets**, drag the rows into the order you want,
+and select **Done**. See [Which budget gets charged](#which-budget-gets-charged)
+for the full charge order.
+
+### Service account budgets
+
+The **Service accounts** tab lists each
+[service account](../users-and-access/service-accounts.mdx)'s own **Period**,
+**Budget**, **Used**, and **Utilization**. Select **Create budget**, then choose
+a service account, period, and limit. Each account has at most one budget of its
+own.
+
+On a service account's page, opened from **Service Accounts**, the **Budgets**
+tab shows its budgets in the order they're charged. A group budget's **Service
+accounts** tab shows the accounts that pool funds and what each has spent.
+
+## Manage budgets with the API
+
+Each budget has a USD limit and a daily, monthly, or yearly calendar period. The
+budgets endpoints are part of the
+[Enterprise Manager API](../reference/apis/enterprise-manager.mdx). In the
+examples on this page, replace `<ENTERPRISE_MANAGER_URL>` with its
+[base URL](../reference/apis/enterprise-manager.mdx#base-url) and
+`<ADMIN_TOKEN>` with a
+[platform administrator's access token](../reference/apis/enterprise-manager.mdx#authenticate).
+
+The API identifies a budget by scope and subject. `scope` is `user`, `group`, or
+`service_account`. `subject_id` is the directory UUID of the user, group, or
+service account. Find a user's UUID in the `id` field that `GET /v1/users`
+returns. That endpoint accepts an `email` filter. Find a service account's UUID
+in the `id` field that `GET /v1/service-accounts` returns. `limit_usd` is a
+decimal string and `period` is `day`, `month`, or `year`.
+
+### Set the organization default with the API
+
+Set the organization default:
+
+```bash
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets/default \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"limit_usd": "350.000000000", "period": "day"}'
+```
+
+Setting the default replaces its previous value. Deleting it leaves users
+without explicit budgets uncovered. Moving a user between the default and an
+explicit budget preserves their current-period usage.
+
+### Update one budget
+
+Use the user, group, or service account endpoint to create or update one budget:
+
+```bash
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets/users/<USER_UUID> \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"limit_usd": "5.000000000", "period": "day"}'
+
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets/groups/<GROUP_UUID> \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"limit_usd": "500.000000000", "period": "month", "precedence": 1}'
+
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets/service-accounts/<SERVICE_ACCOUNT_UUID> \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"limit_usd": "20.000000000", "period": "month"}'
+```
+
+Group budgets use 1-based `precedence`. See
+[Which budget gets charged](#which-budget-gets-charged) for how it orders them.
+
+### Import in bulk
+
+`PUT /v1/budgets` replaces the **entire** collection: budgets in the request are
+created or updated, and **budgets absent from the request are deleted**. Use it
+only for complete imports.
+
+```bash
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "budgets": [
+      {"scope": "user",  "subject_id": "<USER_UUID>", "limit_usd": "5.000000000",   "period": "day"},
+      {"scope": "group", "subject_id": "<GROUP_UUID>", "limit_usd": "500.000000000", "period": "month"}
+    ]
+  }'
+```
+
+Bulk replacement preserves spend counters. A bulk import takes no `precedence`
+field. Group budgets are charged in the order their entries appear in the
+request, and the import renumbers every group, replacing any precedence you set
+through the per-group endpoint.
+
+`GET /v1/budgets` returns the collection with an `ETag`. Send it back as
+`If-Match` on your next write to detect a concurrent change; a `412` response
+means re-read and retry.
+
+## Update the pricing catalog
+
+Enterprise Manager ships a baseline catalog generated weekly from public model
+pricing, and each upgrade refreshes every rate you haven't changed. To override
+a price, update one model's entry at a time through the API. Changes take effect
+without a restart.
+
+`GET /v1/budgets/pricing` returns the active catalog with an `ETag` header. Send
+that value as `If-Match` with a `PUT` to the entry's address,
+`/v1/budgets/pricing/entries/<PROVIDER>/<MODEL>`. Use the provider and model
+exactly as they appear in the catalog. A model name can contain `/`. The body
+carries exactly one rate block: `anthropic`, `openai`, or `google`.
+
+```bash
+curl -i <ENTERPRISE_MANAGER_URL>/v1/budgets/pricing \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+curl -X PUT <ENTERPRISE_MANAGER_URL>/v1/budgets/pricing/entries/anthropic/claude-sonnet-4-6 \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H 'If-Match: <ETAG>' \
+  -H "Content-Type: application/json" \
+  -d '{"anthropic": {"inputUsdPerMillion": "3", "outputUsdPerMillion": "15"}}'
+```
+
+The `ETag` identifies the whole catalog version, so a write to any entry changes
+it. A request without `If-Match` returns `428`, and a stale value returns `412`.
+Read the catalog again and retry.
+
+Each write publishes a new complete catalog version, effective immediately. The
+entry you write stops tracking the baseline, so later upgrades leave its rate
+alone. Every other entry keeps tracking the baseline.
+
+To withdraw or restore a rate, use these requests, which also require
+`If-Match`:
+
+- `DELETE` on the entry removes its rate. The gateway denies requests for that
+  model until you price it again, and upgrades don't restore it.
+- `POST` to `/v1/budgets/pricing/entries/<PROVIDER>/<MODEL>/revert` returns the
+  entry to the baseline's current rate. It returns `409` when the baseline
+  doesn't price that model.
+
+`GET /v1/budgets/pricing/versions` lists published catalog versions, and
+`GET /v1/budgets/pricing/versions/<EFFECTIVE_FROM>` returns one of them. To
+restore an earlier rate, read it from that version and `PUT` it on the entry.
+
+### Rate fields by provider
+
+Set provider-specific rates for cache creation, reasoning, audio, prompt-size
+tiers, and server-side tools when the model reports those usage categories. The
+examples below show entries as the catalog stores them. In a `PUT` body, send
+only the provider block. The provider and model come from the URL.
+
+Anthropic reports cache-creation tokens split by time to live, so declare each
+rate separately:
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "anthropic": {
+    "inputUsdPerMillion": "3",
+    "cacheCreation5mInputUsdPerMillion": "3.75",
+    "cacheCreation1hInputUsdPerMillion": "6",
+    "cachedInputUsdPerMillion": "0.3",
+    "outputUsdPerMillion": "15"
+  }
+}
+```
+
+OpenAI reasoning models report reasoning tokens, and the audio families report
+audio input and output separately:
+
+```json
+{
+  "provider": "openai",
+  "model": "gpt-4o-audio-preview",
+  "openai": {
+    "inputUsdPerMillion": "2.5",
+    "cachedInputUsdPerMillion": "1.25",
+    "outputUsdPerMillion": "10",
+    "audioInputUsdPerMillion": "40",
+    "audioOutputUsdPerMillion": "80"
+  }
+}
+```
+
+Some models charge a higher rate above a prompt-size threshold. Encode that with
+`promptSizeTiers`:
+
+```json
+{
+  "provider": "google",
+  "model": "gemini-2.5-pro",
+  "google": {
+    "inputUsdPerMillion": "1.25",
+    "cachedInputUsdPerMillion": "0.125",
+    "outputUsdPerMillion": "10",
+    "thoughtsOutputUsdPerMillion": "10",
+    "promptSizeTiers": [
+      {
+        "aboveTokens": 200000,
+        "inputUsdPerMillion": "2.5",
+        "cachedInputUsdPerMillion": "0.25",
+        "outputUsdPerMillion": "15"
+      }
+    ]
+  }
+}
+```
+
+Server-side tools that bill per thousand calls appear in the catalog's `tools`
+block, per provider rather than per model. These fees come from the baseline
+catalog, and the API can't change them:
+
+```json
+{
+  "entries": ["...per-model entries..."],
+  "tools": {
+    "anthropic": { "webSearchUsdPerThousand": "10" },
+    "openai": {
+      "webSearchUsdPerThousand": "10",
+      "fileSearchUsdPerThousand": "2.5"
+    },
+    "google": { "groundingSearchUsdPerThousand": "35" }
+  }
+}
+```
+
+### Match provider kinds to catalog entries
+
+Each catalog entry is keyed on a provider and a model. Most AI Gateway provider
+kinds use the same name in the catalog. The exceptions are `bedrock-anthropic`,
+which maps to `awsanthropic`, and `gemini-aistudio` and `vertex`, which both map
+to `google`.
+
+Bedrock models have their own prices, so `awsanthropic` and `bedrock-openai`
+entries are separate from `anthropic` and `openai` entries. The baseline catalog
+includes `bedrock-openai` rates. Pricing a model under `openai` doesn't price
+the same model on `bedrock-openai`, so confirm each Bedrock model's entry as
+described in step 3 of
+[Add a provider](./providers-and-models.mdx#add-a-provider).
+
+The model in a catalog entry must match the model string in `providers[].models`
+exactly. The gateway refuses requests for a model with no catalog entry, so
+confirm that a model is priced before you
+[add it to a provider](./providers-and-models.mdx).
+
+## Monitor spend
+
+The **Organization** screen, under **Cost Management**, is the overview of AI
+spend across your organization. Use it to see where spend is going and who is
+near or over budget.
+
+The **Total spend** card charts daily spend through the current day, covering
+the usage history the Enterprise Manager retains, four weeks by default; see
+[Configure usage history retention](../operate/usage-retention.mdx). It also
+compares spend over the last 7 days with the 7 days before.
+
+Below the chart, the usage table's **Groups**, **Users**, and **Service
+accounts** tabs list each group's, user's, or service account's spend, budget,
+and utilization. Search by name, or filter by utilization: **All**, **Under
+80%**, **80–100%**, or **Over 100%**. The **Users** tab doesn't list spend
+charged to the organization default budget, so it's empty when every user is on
+the default.
+
+For finance reports and external dashboards, use the API:
+
+| Endpoint                    | Returns                                                          |
+| --------------------------- | ---------------------------------------------------------------- |
+| `GET /v1/budgets/summary`   | Used, limit, and remaining per principal for the period          |
+| `GET /v1/budgets/spend`     | A spend time series, for charting                                |
+| `GET /v1/budgets/breakdown` | Current-period spend for one budget, by user, model, or provider |
+| `GET /v1/budgets/charges`   | Recorded charges, newest first, with the exact amount charged    |
+| `GET /v1/budgets/events`    | Raw usage events, including those that resolved to no charge     |
+
+`GET /v1/budgets/groups/<ID>` and `GET /v1/budgets/users/<ID>` return the same
+breakdown addressed per budget, with a `dimension` query parameter.
+
+Any authenticated caller can read their own events, charges, summary, and spend
+series at `/v1/me/budgets/events`, `/charges`, `/summary`, and `/spend` without
+an admin grant. The admin routes above require the platform admin grant, the
+same one directory administration requires; there is no separate budgets role.
+
+## When a budget runs out
+
+The AI Gateway refuses the request with `402` before it calls the provider. The
+error message tells an exhausted budget (`budget exhausted`) apart from missing
+coverage (`no applicable budget`). Check the caller in the console to see which
+budgets apply.
+
+Access resumes when the calendar period resets. To restore access immediately,
+raise the limit. The change applies on the next request and preserves the usage
+counter.
+
+## Next steps
+
+- [Control model access](./control-model-access.mdx) to limit which models each
+  user and group can call.
+- [Users and groups](../users-and-access/users-and-groups.mdx) for the records
+  budgets are addressed to.
+- [Roll out gateway clients](../users-and-access/roll-out.mdx) to bring your
+  users onto the gateway.

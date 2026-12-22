@@ -1,0 +1,66 @@
+name: Autogen Docs Slack Reminder
+
+# Each weekday, reminds #documentation about autogen-docs PRs that have been
+# ready for review for more than 2 business days. Posts nothing when none are
+# overdue. Uses the same SLACK_BOT_TOKEN and handle mapping as
+# autogen-docs-notify.yml.
+
+on:
+  schedule:
+    - cron: '0 15 * * 1-5' # 15:00 UTC, Monday to Friday
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the message instead of posting it'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.repository == 'stacklok/docs-website' && github.ref == 'refs/heads/main'
+    env:
+      PRS_FILE: ${{ github.workspace }}/.autogen-docs-prs.json
+    steps:
+      - name: Checkout reminder script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch open autogen-docs PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # $q in the single-quoted query is a GraphQL variable.
+          # shellcheck disable=SC2016
+          gh api graphql -f q="repo:$GITHUB_REPOSITORY is:pr is:open label:autogen-docs" -f query='
+            query($q: String!) {
+              search(query: $q, type: ISSUE, first: 50) {
+                nodes {
+                  ... on PullRequest {
+                    number title url isDraft createdAt reviewDecision
+                    author { login }
+                    assignees(first: 10) { nodes { login } }
+                    reviewRequests(first: 20) {
+                      nodes { requestedReviewer { ... on User { login } } }
+                    }
+                    timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) {
+                      nodes { ... on ReadyForReviewEvent { createdAt } }
+                    }
+                  }
+                }
+              }
+            }' > "$PRS_FILE"
+
+      # Only this step receives the Slack token.
+      - name: Post reminder to Slack
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          DOCS_SLACK_CHANNEL_ID: C06SZA9HBHU
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python3 .github/scripts/remind_autogen_docs_slack.py

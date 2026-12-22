@@ -54,6 +54,15 @@ function removeFencedSection(body) {
   return before + after.replace(/^\n+/, '');
 }
 
+/** Wraps the screenshot tables in a collapsed section so they don't take
+ * over the PR description. Blank lines keep GitHub rendering the Markdown
+ * headings inside the HTML block. */
+function collapsed(summary) {
+  const count = (summary.match(/<table>/g) ?? []).length;
+  const label = `Show ${count} changed snapshot${count === 1 ? '' : 's'}`;
+  return `<details>\n<summary>${label}</summary>\n\n${summary}\n\n</details>`;
+}
+
 function main() {
   const prNumber = requiredEnv('PR_NUMBER');
   const baseSha = requiredEnv('BASE_SHA');
@@ -65,15 +74,16 @@ function main() {
     { encoding: 'utf-8' }
   ).trim();
 
-  const currentBody = gh([
-    'pr',
-    'view',
-    prNumber,
-    '--json',
-    'body',
-    '-q',
-    '.body',
-  ]);
+  const currentPR = JSON.parse(
+    gh(['pr', 'view', prNumber, '--json', 'body,headRefOid,state'])
+  );
+  if (currentPR.headRefOid !== headSha || currentPR.state !== 'OPEN') {
+    console.log(
+      'PR head or state changed — skipping stale screenshot summary.'
+    );
+    return;
+  }
+  const currentBody = currentPR.body;
 
   let newBody;
   if (summary.startsWith('No visual-regression')) {
@@ -86,7 +96,7 @@ function main() {
       'No snapshot changes remain — removing the stale screenshot summary.'
     );
   } else {
-    const fenced = `${FENCE_START}\n${FENCE_HEADING}\n\n${FENCE_NOTE}\n\n${summary}\n${FENCE_END}`;
+    const fenced = `${FENCE_START}\n${FENCE_HEADING}\n\n${FENCE_NOTE}\n\n${collapsed(summary)}\n${FENCE_END}`;
     newBody = withFencedSection(currentBody, fenced);
     if (newBody === currentBody) {
       console.log('Screenshot summary unchanged — skipping PR body update.');

@@ -1,0 +1,512 @@
+---
+title: Install with Helm
+description:
+  Install the Stacklok Enterprise platform chart with the Enterprise Manager
+  directory, the console, and the ToolHive Operator, then sign in as an admin.
+---
+
+This guide installs the core of Stacklok Enterprise in one Helm release: the
+Enterprise Manager with its directory, the console, and the ToolHive Operator.
+When you finish, you can sign in to the console as an administrator. You then
+add the Registry Server and the gateways you need with `helm upgrade` on the
+same release.
+
+For a complete, working values file, see the `kind-keycloak` architecture in the
+[Stacklok Enterprise reference architectures](https://github.com/stacklok/enterprise-reference-architectures),
+which runs the platform on a local cluster. Its `values/sep.yaml`, at the tag
+for your release, makes some choices this page doesn't, such as naming its
+identity provider `keycloak` and turning on audit events, and its comments
+explain each one.
+
+## Before you begin
+
+- Prepare the services in [Plan your deployment](./plan-deployment.mdx):
+  PostgreSQL, cert-manager with a CA issuer, and an ingress or Gateway API
+  controller.
+- Register the console and Stacklok CLI clients, the platform audience, and a
+  `groups` claim in your identity provider, as described in
+  [Connect your identity provider](./identity-provider.mdx).
+- Install `helm` and `kubectl`, with a kubeconfig for the target cluster.
+
+This guide uses the release name `stacklok-enterprise` in the namespace
+`stacklok-system`. Several values embed those names, so adjust them together if
+yours differ.
+
+## Step 1: Authenticate to the registry
+
+Stacklok distributes the platform through the install portal at
+[install.stacklok.com](https://install.stacklok.com). Log in with the
+credentials Stacklok provides during onboarding. The portal's **Existing cluster
+with Helm** instructions show your channel slug and the current chart version;
+note both for the install command.
+
+Log in to the OCI registry with your license email as the username and your
+**License ID** as the password:
+
+```bash
+helm registry login oci.stacklok.com \
+  --username <YOUR_EMAIL> \
+  --password <LICENSE_ID>
+```
+
+## Step 2: Prepare the database
+
+The directory stores its data in a PostgreSQL database of its own, accessed
+through three roles. Create them on your PostgreSQL instance:
+
+```sql
+CREATE ROLE enterprise_manager LOGIN PASSWORD '<APP_PASSWORD>';
+CREATE ROLE enterprise_manager_migrator LOGIN PASSWORD '<MIGRATION_PASSWORD>' CREATEROLE;
+CREATE ROLE enterprise_manager_admin LOGIN PASSWORD '<ADMIN_PASSWORD>' BYPASSRLS;
+CREATE DATABASE enterprise_manager OWNER enterprise_manager_migrator;
+```
+
+Each role has one job, and the Enterprise Manager checks their attributes at
+startup:
+
+- **`enterprise_manager`** handles normal reads and writes. Keep it a plain
+  role. The directory keeps each user's data separate with row-level security,
+  and the Enterprise Manager refuses to start if this role has `BYPASSRLS`.
+- **`enterprise_manager_migrator`** owns the schema and runs migrations. It
+  needs `CREATEROLE`, because the Enterprise Manager creates a role of its own
+  at startup.
+- **`enterprise_manager_admin`** serves administrator actions that span users,
+  such as managing every user's connectors. It needs `BYPASSRLS`. Only a
+  superuser, or a role that itself has `BYPASSRLS`, can grant that attribute.
+
+These are the chart's default role and database names. To use other names, set
+`enterprise-manager.database.name`, `.user`, `.migration.user`, and
+`.admin.user`.
+
+## Step 3: Create Secrets
+
+Create the namespace, then the Secrets the chart reads. None of them have a
+plaintext fallback in values.
+
+```bash
+kubectl create namespace stacklok-system
+```
+
+**Identity provider client secret.** The console's confidential client secret
+from [Connect your identity provider](./identity-provider.mdx):
+
+```bash
+kubectl create secret generic stacklok-idp-client \
+  --namespace stacklok-system \
+  --from-literal=client-secret='<CONSOLE_CLIENT_SECRET>'
+```
+
+**Enterprise Manager signing key.** The Enterprise Manager signs the
+[client policies](../toolhive/client-policies/index.mdx) it sends the Stacklok
+CLI with an EC P-256 key. Clients verify the signature, so keep the key stable;
+replacing it invalidates every cached policy:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out signing.pem
+kubectl create secret generic stacklok-em-signing-key \
+  --namespace stacklok-system \
+  --from-file=signing.pem=./signing.pem
+```
+
+**Database passwords.** One Secret holds all three, each under the key the chart
+looks for:
+
+```bash
+kubectl create secret generic stacklok-em-db \
+  --namespace stacklok-system \
+  --from-literal=postgres-password='<APP_PASSWORD>' \
+  --from-literal=postgres-migration-password='<MIGRATION_PASSWORD>' \
+  --from-literal=postgres-admin-password='<ADMIN_PASSWORD>'
+```
+
+**SCIM token.** Your identity provider pushes users and groups into the
+directory over SCIM, authenticating with a static bearer token. Generate one
+now; you give the same value to your identity provider when you
+[provision users](#step-9-provision-users):
+
+```bash
+kubectl create secret generic stacklok-scim-token \
+  --namespace stacklok-system \
+  --from-literal=token="$(openssl rand -hex 32)"
+```
+
+The chart generates the console's session secret itself on a live
+`helm install`. If you deploy with Argo CD or another render-and-apply tool,
+create it yourself instead; see
+[Manage generated secrets with GitOps](./advanced-configuration.mdx#manage-generated-secrets-with-gitops).
+
+## Step 4: Configure values
+
+Create `values.yaml`. Component switches and platform-wide settings go under
+`global`; each component's own settings go under its key.
+
+```yaml title="values.yaml"
+# Turns your license into the enterprise-pull-secret image pull secret
+replicated:
+  enabled: true
+
+toolhiveOperator:
+  enabled: true
+cloudUi:
+  enabled: true
+
+global:
+  stacklok:
+    # Public URL of the console
+    consoleUrl: 'https://console.example.com'
+    # Your corporate identity provider, configured once for every component
+    primaryIdp:
+      issuer: 'https://idp.example.com'
+      clientId: '<CONSOLE_CLIENT_ID>'
+      cliClientId: '<STACKLOK_CLI_CLIENT_ID>'
+      clientSecretRef:
+        name: 'stacklok-idp-client'
+      scopes: 'openid,profile,email'
+      # The claim that identifies each user, such as uid for Okta
+      subjectClaim: '<SUBJECT_CLAIM>'
+    enterpriseManager:
+      # Serve the directory over TLS, and connect the gateways to it
+      grpcTls:
+        enabled: true
+  # The cert-manager CA issuer for TLS between platform components
+  webhooks:
+    issuerRef:
+      name: '<CA_CLUSTER_ISSUER>'
+      kind: ClusterIssuer
+  postgres:
+    host: 'postgres.example.com'
+    sslMode: 'require'
+
+enterprise-manager:
+  idpConfig:
+    audience: '<PLATFORM_AUDIENCE>'
+    requiredScope: 'toolhive:config:read'
+  signingConfig:
+    existingSecret: 'stacklok-em-signing-key'
+  # Public URL of the Enterprise Manager, where the Stacklok CLI finds it
+  resourceURL: 'https://em.example.com'
+  grpc:
+    callerAuth:
+      clusterOidcIssuer: '<CLUSTER_OIDC_ISSUER>'
+  database:
+    existingSecret: 'stacklok-em-db'
+    migration:
+      existingSecret: 'stacklok-em-db'
+    admin:
+      existingSecret: 'stacklok-em-db'
+  directory:
+    scimExternalBaseURL: 'https://em.example.com'
+    primaryIdpIssuer:
+      scimBearerTokenRef:
+        name: 'stacklok-scim-token'
+```
+
+Fill in the placeholders:
+
+- **`<PLATFORM_AUDIENCE>`** is the audience your identity provider puts in the
+  access tokens users' clients send. Every platform component that checks an
+  audience uses this value; see
+  [Choose the platform audience](./identity-provider.mdx#choose-the-platform-audience).
+- **`<SUBJECT_CLAIM>`** is the token claim that holds each user's stable,
+  immutable ID: `uid` for Okta, `sub` for most other providers. For a Microsoft
+  Entra ID issuer, leave it out; the chart detects Entra ID and uses `oid`. The
+  directory binds each user to this value, so choose it before anyone signs in.
+- **`<CA_CLUSTER_ISSUER>`** is a cert-manager `ClusterIssuer` of type CA.
+  cert-manager issues the certificates for the directory's TLS listener and,
+  once you add the AI Gateway, for its budget receiver. Every component trusts
+  the issuer's CA automatically. A `SelfSigned` issuer doesn't work, because its
+  certificates don't carry a separate CA.
+- **`<CLUSTER_OIDC_ISSUER>`** is your cluster's ServiceAccount token issuer. The
+  Enterprise Manager uses it to verify the tokens the gateways present. Print it
+  with:
+
+  ```bash
+  kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
+  ```
+
+  On managed clusters such as Amazon EKS, the issuer is a public URL, so allow
+  egress to it from the Enterprise Manager pods.
+
+By default, the Enterprise Manager reads groups from the `groups` claim, and
+detects Microsoft Entra ID issuers to also read roles from the `roles` claim. To
+read other claims, set `idpConfig.groupsClaim` and `idpConfig.rolesClaim`. The
+rest of the console's and the Stacklok CLI's settings, including their URLs and
+client IDs, derive from these values.
+
+:::warning[Keep one top-level `global` block]
+
+YAML keeps only the last of two top-level keys with the same name, so a second
+`global:` block silently discards the first, including `primaryIdp`. When you
+add values from later guides, merge their `global` keys into this block.
+
+:::
+
+## Step 5: Run preflight checks
+
+Preflight checks catch cluster and configuration problems before Helm installs
+anything: the Kubernetes version, node capacity, identity provider reachability,
+and the signing key Secret.
+
+Install the `preflight` plugin release that Stacklok validates its checks
+against:
+
+```bash
+PREFLIGHT_VERSION=v0.131.1
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+if [ "$os" = "darwin" ]; then
+  asset="preflight_darwin_all.tar.gz"
+else
+  arch=$(uname -m); [ "$arch" = "x86_64" ] && arch=amd64
+  asset="preflight_${os}_${arch}.tar.gz"
+fi
+curl -fsSL -o preflight.tar.gz \
+  "https://github.com/replicatedhq/troubleshoot/releases/download/${PREFLIGHT_VERSION}/${asset}"
+tar -xzf preflight.tar.gz preflight
+sudo install -m 0755 preflight /usr/local/bin/kubectl-preflight
+```
+
+Render the chart with your values and pipe it to the plugin. Pass
+`--auto-update=false` so the plugin stays at the validated version, and the same
+`--namespace` you install into, so the signing key check looks in the right
+place:
+
+```bash
+helm template stacklok-enterprise \
+  oci://oci.stacklok.com/stacklok-enterprise/<CHANNEL>/stacklok-enterprise-platform \
+  --version <VERSION> \
+  --namespace stacklok-system \
+  --values values.yaml \
+  | kubectl preflight --auto-update=false -
+```
+
+Resolve every `fail` result before you install. The checks are advisory, so a
+failure doesn't block `helm install` on its own. The identity provider check
+runs from your workstation, so an issuer that only the cluster can reach fails
+here; run the checks in the cluster instead, as described in
+[Enforce preflight checks in the cluster](./advanced-configuration.mdx#enforce-preflight-checks-in-the-cluster).
+
+<details>
+<summary>What preflight checks, and what it can't</summary>
+
+| Check                          | Runs when                                                                               | Outcome                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Kubernetes version             | Always                                                                                  | `fail` below 1.30                         |
+| Node capacity (CPU and memory) | Always                                                                                  | `warn` below 4 allocatable cores or 6 GiB |
+| Distribution                   | Always                                                                                  | `warn` on OpenShift OCP                   |
+| Egress reachability            | `preflight.checkEgress=true`                                                            | `warn` only; always fails in an air gap   |
+| Registry database reachability | The Registry Server is on and `toolhive-registry-server.preflightDatabaseUri` is passed | `fail` if unreachable                     |
+| OIDC issuer reachability       | `global.stacklok.primaryIdp.issuer` is set                                              | `fail` if unreachable or misconfigured    |
+| Signing key Secret exists      | `enterprise-manager.signingConfig.existingSecret` is set                                | `fail` if the Secret is missing           |
+
+Preflight can't check your own permissions. Confirm them with the kubeconfig
+context you install with; each command must print `yes`:
+
+```bash
+kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io
+kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
+kubectl auth can-i create clusterrolebindings.rbac.authorization.k8s.io
+kubectl auth can-i '*' '*' -n stacklok-system
+```
+
+It also can't detect custom resource definitions left by a previous install. If
+you're reinstalling, check `kubectl get crd | grep toolhive` for version
+conflicts.
+
+</details>
+
+## Step 6: Install the chart
+
+```bash
+helm install stacklok-enterprise \
+  oci://oci.stacklok.com/stacklok-enterprise/<CHANNEL>/stacklok-enterprise-platform \
+  --version <VERSION> \
+  --namespace stacklok-system \
+  --values values.yaml \
+  --wait --timeout 10m
+```
+
+`--wait` keeps Helm running until the workloads are ready, and returns an error
+if they aren't ready within the timeout. Then check the pods:
+
+```bash
+kubectl get pods -n stacklok-system
+```
+
+Every pod should show all of its containers ready, such as `1/1`, with a restart
+count that stays at zero. For a pod stuck in `Pending`, `ImagePullBackOff`, or
+`CrashLoopBackOff`, the events and logs name the cause:
+
+```bash
+kubectl describe pod <POD_NAME> -n stacklok-system
+kubectl logs <POD_NAME> -n stacklok-system
+```
+
+## Step 7: Publish the endpoints
+
+The chart creates ClusterIP Services and no ingress. Route the console and the
+Enterprise Manager through your ingress or Gateway API controller, at the
+hostnames you set in `consoleUrl` and `resourceURL`:
+
+| Component          | Service and port                             | Reached by                                                |
+| ------------------ | -------------------------------------------- | --------------------------------------------------------- |
+| Console            | `stacklok-enterprise-toolhive-cloud-ui`, 80  | Browsers                                                  |
+| Enterprise Manager | `stacklok-enterprise-enterprise-manager`, 80 | The Stacklok CLI and your identity provider's SCIM client |
+
+The console reaches the Enterprise Manager inside the cluster, so it needs no
+other route. Confirm the Enterprise Manager answers at its public hostname:
+
+```bash
+curl -sf https://em.example.com/.well-known/toolhive-configuration | jq .
+```
+
+## Step 8: Grant administrator access
+
+Administrators are the members of an identity provider group that a
+`ClusterPlatformRoleBinding` grants the platform admin action. The Enterprise
+Manager matches the binding against the group claim in each user's token,
+`groups` by default. Create the role and bind it to your administrators' group:
+
+```yaml title="platform-admin.yaml"
+apiVersion: platform.enterprise.stacklok.com/v1alpha1
+kind: ClusterPlatformRole
+metadata:
+  name: platform-admin
+spec:
+  description: Stacklok Enterprise platform administrator
+  productActions:
+    - apiGroup: admin.enterprise.stacklok.com
+      actions: ['admin']
+---
+apiVersion: platform.enterprise.stacklok.com/v1alpha1
+kind: ClusterPlatformRoleBinding
+metadata:
+  name: platform-admin
+spec:
+  bindings:
+    - roleRef:
+        kind: ClusterPlatformRole
+        name: platform-admin
+      from:
+        - groups: ['<ADMIN_GROUP>']
+```
+
+```bash
+kubectl apply -f platform-admin.yaml
+```
+
+Confirm that both resources were created:
+
+```bash
+kubectl get clusterplatformrole,clusterplatformrolebinding platform-admin
+```
+
+The `READY` and `ROLES` columns stay blank. The Enterprise Manager reads these
+objects directly, and the controller fills in `ROLES` only for bindings that an
+MCP server's authorization policy references. You'll confirm the binding works
+when **Administration** appears in the console in [Step 10](#step-10-sign-in).
+
+The `admin` action under `admin.enterprise.stacklok.com` covers the console's
+administration experience and the Enterprise Manager's administration API,
+including connector and directory management. It's separate from the
+`enterprise_manager_admin` database role in
+[Step 2](#step-2-prepare-the-database), which the Enterprise Manager uses
+internally.
+
+## Step 9: Provision users
+
+The console admits only users who have an active record in the directory,
+including administrators. Set up your identity provider's SCIM client to push
+users and groups to the directory:
+
+- **Endpoint:** `https://em.example.com/scim/primary-idp/v2`
+- **Token:** the value in the `stacklok-scim-token` Secret, which you can read
+  with:
+
+  ```bash
+  kubectl get secret stacklok-scim-token -n stacklok-system \
+    -o jsonpath='{.data.token}' | base64 -d
+  ```
+
+For provider-specific setup, see
+[SCIM provisioning](../users-and-access/scim-provisioning.mdx), or
+[Okta directory sync](../users-and-access/okta-directory-sync.mdx) to have the
+directory pull from Okta instead.
+
+## Step 10: Sign in
+
+Once your account is provisioned, open the console URL and sign in through your
+identity provider. As a member of the admin group, you can select
+**Administration** under **Experience** in the account menu, where **User
+Management** lists the users and groups your identity provider pushed.
+
+## Step 11: Prepare workload namespaces
+
+Run MCP server and vMCP workloads in their own namespaces. The ToolHive Operator
+gives every workload pod the `enterprise-pull-secret` image pull secret, which
+exists only in `stacklok-system`. Copy it to each workload namespace:
+
+```bash
+kubectl create namespace <WORKLOAD_NAMESPACE>
+
+kubectl get secret enterprise-pull-secret -n stacklok-system \
+  -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d \
+  | kubectl create secret generic enterprise-pull-secret \
+      --namespace <WORKLOAD_NAMESPACE> \
+      --type kubernetes.io/dockerconfigjson \
+      --from-file=.dockerconfigjson=/dev/stdin
+```
+
+## Next steps
+
+Add the components you need to the same release:
+
+- [Registry Server](./registry-server.mdx) for an approved MCP server and skills
+  catalog
+- [AI Gateway](./ai-gateway.mdx) to govern model traffic
+- [Connector Gateway](./connector-gateway.mdx) to govern MCP tool access
+
+## Related information
+
+- [Advanced configuration](./advanced-configuration.mdx) for shared Redis and
+  PostgreSQL settings, GitOps-managed keys, and other optional settings
+- [Install from a private registry](./airgap-install.mdx) for clusters that
+  can't reach Stacklok's registries
+- [Platform Helm values reference](../reference/helm/index.mdx)
+
+## Troubleshooting
+
+<details>
+<summary>`helm install` times out</summary>
+
+Inspect the pods as described in [Step 6](#step-6-install-the-chart). The
+release stays installed, so its events and logs are available. After you fix the
+cause, run `helm upgrade` with the same values and wait options.
+
+</details>
+
+<details>
+<summary>Every pod reports `ImagePullBackOff`</summary>
+
+Confirm that `enterprise-pull-secret` exists in `stacklok-system` and that
+`replicated.enabled` is `true` in your values.
+
+</details>
+
+<details>
+<summary>The Enterprise Manager exits at startup</summary>
+
+The log names the cause. `permission denied to create role` means the migration
+role lacks `CREATEROLE`. An error mentioning `BYPASSRLS` means the application
+role has the attribute or the admin role lacks it. See
+[Step 2](#step-2-prepare-the-database).
+
+</details>
+
+<details>
+<summary>Sign-in to the console fails for a valid user</summary>
+
+The user has no active directory record. Check that your identity provider's
+SCIM client has pushed them, as described in [Step 9](#step-9-provision-users),
+and that the directory bound them on the claim set in `subjectClaim`.
+
+</details>

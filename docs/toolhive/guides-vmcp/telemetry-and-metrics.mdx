@@ -1,31 +1,24 @@
 ---
-title: Telemetry and metrics
+title: Telemetry and metrics for vMCP
+sidebar_label: Telemetry and metrics
 description:
-  How to enable OpenTelemetry traces and metrics for Virtual MCP Server.
+  Enable OpenTelemetry traces and Prometheus metrics for a VirtualMCPServer to
+  monitor backend calls, workflows, and the optimizer.
 ---
 
-Virtual MCP Server (vMCP) provides comprehensive observability through
-OpenTelemetry instrumentation. You can export traces and metrics to monitor
-backend operations and workflow executions.
-
-## Telemetry types
-
-vMCP supports two types of telemetry:
-
-- **Traces**: Track requests across vMCP and its backends, showing the full path
-  of tool calls, resource reads, and workflow executions
-- **Metrics**: Counters and histograms for backend request rates, error rates,
-  and latency distributions
-
-For general ToolHive observability concepts including trace structure and
-metrics, see the [observability overview](../concepts/observability.mdx).
+Virtual MCP Server (vMCP) records OpenTelemetry traces and metrics for requests
+from clients and for each call it makes to a backend, so a trace follows a
+request from the client through vMCP to the backend that handled it. For how
+ToolHive telemetry works, see [Observability](../concepts/observability.mdx).
 
 ## Enable telemetry
 
-Configure telemetry by creating a shared MCPTelemetryConfig resource, then
-referencing it from your VirtualMCPServer. This enables reuse across multiple
-resources, Kubernetes-native secret references for OTLP auth headers, CA bundle
-ConfigMap references, and per-server `serviceName` overrides.
+On Kubernetes, the operator configures vMCP telemetry from an MCPTelemetryConfig
+resource that the VirtualMCPServer references with `telemetryConfigRef`. The
+same resource can serve your MCPServer and MCPRemoteProxy resources, and it
+supports Secret-backed OTLP auth headers and CA bundle ConfigMaps.
+
+Create an MCPTelemetryConfig resource:
 
 ```yaml title="telemetry-config.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -47,6 +40,8 @@ spec:
     enabled: true
 ```
 
+Reference it from your VirtualMCPServer:
+
 ```yaml title="virtualmcpserver.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: VirtualMCPServer
@@ -65,172 +60,110 @@ spec:
     type: anonymous
 ```
 
-The `serviceName` field on `telemetryConfigRef` overrides the telemetry service
-name for this specific VirtualMCPServer, giving it a distinct identity in your
-observability backend. If omitted, it defaults to the server name with a `thv-`
-prefix.
+The `serviceName` field on `telemetryConfigRef` sets the telemetry service name
+for this VirtualMCPServer, giving it a distinct identity in your observability
+backend. If you omit it, the service name is the VirtualMCPServer name.
 
 When you update the MCPTelemetryConfig resource, the operator detects the change
 and triggers a rolling update of affected deployments.
 
-### MCPTelemetryConfig fields
+For the endpoint format, authentication headers, CA bundles, and the other
+MCPTelemetryConfig settings, see
+[Configuration details](../guides-k8s/telemetry-and-metrics.mdx#configuration-details)
+in the Kubernetes telemetry guide and the
+[MCPTelemetryConfig reference](../reference/crds/mcptelemetryconfig.mdx).
 
-| Field                                     | Description                                      | Default  |
-| ----------------------------------------- | ------------------------------------------------ | -------- |
-| `spec.openTelemetry.enabled`              | Enable OpenTelemetry export                      | `false`  |
-| `spec.openTelemetry.endpoint`             | OTLP collector endpoint (hostname:port)          | -        |
-| `spec.openTelemetry.insecure`             | Use HTTP instead of HTTPS                        | `false`  |
-| `spec.openTelemetry.tracing.enabled`      | Enable tracing                                   | `false`  |
-| `spec.openTelemetry.tracing.samplingRate` | Trace sampling rate (0.0-1.0)                    | `"0.05"` |
-| `spec.openTelemetry.metrics.enabled`      | Enable OTLP metrics export                       | `false`  |
-| `spec.prometheus.enabled`                 | Expose `/metrics` endpoint                       | `false`  |
-| `spec.prometheus.metricsOnTransportPort`  | Also serve `/metrics` on the vMCP transport port | `true`   |
+:::tip[Local vMCP]
 
-Prometheus metrics are served on the vMCP pod's dedicated diagnostics port
-`9464`. Set `spec.prometheus.metricsOnTransportPort: false` to stop duplicating
-the endpoint on the vMCP transport port; the transport-port default is expected
-to flip in a future release.
+When you run vMCP locally with `thv vmcp serve --config`, configure telemetry in
+the top-level `telemetry` section of the
+[configuration file](./local-cli.mdx#config-file-mode). That section also
+accepts `prometheusPort` to change the diagnostics port from `9464`.
 
-For inline `VirtualMCPServer` telemetry (`spec.config.telemetry`), the same
-`metricsOnTransportPort` field applies, and an optional
-`spec.config.telemetry.prometheusPort` overrides the diagnostics port (`9464` by
-default). The `MCPTelemetryConfig` resource does not expose a port override.
+:::
 
-## Export to observability backends
+## Send telemetry to a collector
 
-### Export to Jaeger via OpenTelemetry Collector
+Point `spec.openTelemetry.endpoint` at the OTLP HTTP receiver port (default
+`4318`) of an OpenTelemetry Collector or any OTLP-compatible backend, as in the
+example above. To deploy a collector with Jaeger, Prometheus, and Grafana in a
+local cluster, follow the
+[Collect telemetry for MCP workloads](../concepts/opentelemetry.mdx) tutorial
+and reference its MCPTelemetryConfig from your VirtualMCPServer.
 
-Deploy an OpenTelemetry Collector configured to export to Jaeger:
+## Scrape metrics with Prometheus
 
-```yaml title="otel-collector-config.yaml"
-receivers:
-  otlp:
-    protocols:
-      http:
-        endpoint: 0.0.0.0:4318
+With `spec.prometheus.enabled: true`, the vMCP pod serves `/metrics` on the
+dedicated diagnostics port `9464`. By default, it also serves `/metrics` on the
+vMCP transport port for compatibility. Set
+`spec.prometheus.metricsOnTransportPort: false` on the MCPTelemetryConfig to
+stop serving the duplicate; the transport-port default is expected to flip in a
+future release.
 
-processors:
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
+To scrape the diagnostics port and restrict who can reach it, use the pod-based
+discovery and `NetworkPolicy` examples in the
+[Kubernetes telemetry guide](../guides-k8s/telemetry-and-metrics.mdx#prometheus).
 
-exporters:
-  otlp/jaeger:
-    endpoint: jaeger:4317
-    tls:
-      insecure: true
+## What vMCP records
 
-service:
-  pipelines:
-    traces:
-      receivers: [otlp]
-      processors: [batch]
-      exporters: [otlp/jaeger]
+vMCP emits the same request metrics and server spans as the ToolHive proxy for
+requests from clients. It also records:
+
+- **Backend metrics**, such as `toolhive_vmcp_backend_requests`,
+  `toolhive_vmcp_backend_errors`, and `mcp.client.operation.duration`, labeled
+  with the target backend
+- **Workflow metrics** for composite tool executions, errors, and duration
+- **Optimizer metrics** for `find_tool` and `call_tool` calls, including token
+  savings, when the [optimizer](./optimizer.mdx) is enabled
+- **Code mode metrics** for script executions, when [code mode](./code-mode.mdx)
+  is enabled
+- **Rate limit metrics**, when
+  [rate limiting](../guides-k8s/rate-limiting.mdx#rate-limit-a-virtualmcpserver)
+  is configured
+
+For traces, vMCP creates a client span for each backend call, named after the
+MCP method and target, such as `tools/call <TOOL_NAME>`. Each client span
+carries the target backend's workload name and URL, so you can see which backend
+served a request and how long it took.
+
+The [Telemetry reference](../reference/telemetry.mdx#vmcp-metrics) lists every
+vMCP metric, span name, and attribute.
+
+vMCP logs a backend's tool error text only at the debug level, because it can
+repeat the caller's input. Use `toolhive_vmcp_backend_tool_errors` to monitor
+tool calls that a backend answers with an `isError` result.
+
+## Monitor code mode scripts
+
+A [code mode](./code-mode.mdx) script that fails still returns HTTP 200 with an
+`isError` result, so use `toolhive_vmcp_script_executions` to track script
+outcomes:
+
+```promql
+sum by (status) (rate(toolhive_vmcp_script_executions_total{status!="success"}[5m]))
 ```
 
-Then create an MCPTelemetryConfig resource that points to the collector:
+To count script calls, query `toolhive_mcp_tool_calls_total` with
+`tool="execute_tool_script"`. When the optimizer is enabled, clients run scripts
+through `call_tool`, so query `toolhive_vmcp_optimizer_call_tool_requests_total`
+with `tool_name="execute_tool_script"` instead. This query works in both cases:
 
-```yaml
-apiVersion: toolhive.stacklok.dev/v1beta1
-kind: MCPTelemetryConfig
-metadata:
-  name: jaeger-otel
-  namespace: toolhive-system
-spec:
-  openTelemetry:
-    enabled: true
-    endpoint: otel-collector:4318
-    insecure: true
-    tracing:
-      enabled: true
-    metrics:
-      enabled: true
+```promql
+sum(
+  rate(toolhive_mcp_tool_calls_total{tool="execute_tool_script"}[5m])
+  or rate(toolhive_vmcp_optimizer_call_tool_requests_total{tool_name="execute_tool_script"}[5m])
+)
 ```
 
-## Metrics collection
+Tool calls made from inside a script don't appear in `toolhive_mcp_tool_calls`.
+`toolhive_vmcp_script_tool_calls` counts them, and
+`toolhive_vmcp_backend_requests` counts them per backend.
 
-vMCP supports two methods for collecting metrics:
-
-- **Push via OpenTelemetry**: Set `spec.openTelemetry.metrics.enabled: true` to
-  push metrics to your OTel Collector via OTLP.
-- **Pull via Prometheus**: Set `spec.prometheus.enabled: true` to expose a
-  `/metrics` endpoint on the dedicated diagnostics port (`9464` by default,
-  overridable via `spec.config.telemetry.prometheusPort` on the
-  `VirtualMCPServer`). By default, the endpoint is also served on the vMCP
-  transport port for compatibility; set `metricsOnTransportPort: false` to
-  disable the duplicate.
-
-### Backend metrics
-
-These metrics track requests to individual MCP server backends:
-
-| Metric                                    | Type      | Description                                                                   |
-| ----------------------------------------- | --------- | ----------------------------------------------------------------------------- |
-| `toolhive_vmcp_backends_discovered`       | Gauge     | Number of backends discovered                                                 |
-| `toolhive_vmcp_backend_requests`          | Counter   | Total requests per backend                                                    |
-| `toolhive_vmcp_backend_errors`            | Counter   | Total errors per backend                                                      |
-| `toolhive_vmcp_backend_requests_duration` | Histogram | Duration of backend requests                                                  |
-| `mcp.client.operation.duration`           | Histogram | MCP client operation duration (`mcp_client_operation_duration` on `/metrics`) |
-
-### Workflow metrics
-
-These metrics track workflow execution across backends:
-
-| Metric                              | Type      | Description                     |
-| ----------------------------------- | --------- | ------------------------------- |
-| `toolhive_vmcp_workflow_executions` | Counter   | Total workflow executions       |
-| `toolhive_vmcp_workflow_errors`     | Counter   | Total workflow execution errors |
-| `toolhive_vmcp_workflow_duration`   | Histogram | Duration of workflow executions |
-
-### Rate limit metrics
-
-When [rate limiting](../guides-k8s/rate-limiting.mdx) is enabled on the
-VirtualMCPServer, these metrics track token bucket decisions and the health of
-the Redis backend that stores the buckets. Each metric carries `namespace` and
-`server` attributes identifying the resource:
-
-| Metric                              | Type      | Description                                                                                                                                            |
-| ----------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `toolhive_rate_limit_decisions`     | Counter   | Bucket decisions. Additional attributes: `decision` (`allowed` or `rejected`), `scope` (`shared` or `per_user`), `operation_type` (`server` or `tool`) |
-| `toolhive_rate_limit_redis_errors`  | Counter   | Redis errors during rate limit checks. Additional attribute: `error_type` (`timeout`, `connection`, `auth`, or `other`)                                |
-| `toolhive_rate_limit_fail_open`     | Counter   | Requests allowed because the rate limit check failed open after a Redis error. Additional attribute: `error_type` (matches `redis_errors`)             |
-| `toolhive_rate_limit_check_latency` | Histogram | Duration of the atomic Redis Lua rate limit check, in seconds (each check, including failures)                                                         |
-
-For the counting semantics (allowed increments per bucket, rejected only for the
-first rejected bucket) and example PromQL queries, see
-[Observe rate limit activity](../guides-k8s/rate-limiting.mdx#observe-rate-limit-activity)
-in the rate limiting guide.
-
-### Optimizer metrics
-
-When the vMCP optimizer is enabled, these metrics track tool-finding and
-tool-calling performance:
-
-| Metric                                          | Type      | Description                             |
-| ----------------------------------------------- | --------- | --------------------------------------- |
-| `toolhive_vmcp_optimizer_find_tool_requests`    | Counter   | Total FindTool calls                    |
-| `toolhive_vmcp_optimizer_find_tool_errors`      | Counter   | Total FindTool errors                   |
-| `toolhive_vmcp_optimizer_find_tool_duration`    | Histogram | Duration of FindTool calls              |
-| `toolhive_vmcp_optimizer_find_tool_results`     | Histogram | Number of tools returned per call       |
-| `toolhive_vmcp_optimizer_token_savings_percent` | Histogram | Token savings percentage per call       |
-| `toolhive_vmcp_optimizer_call_tool_requests`    | Counter   | Total CallTool calls                    |
-| `toolhive_vmcp_optimizer_call_tool_errors`      | Counter   | Total CallTool errors                   |
-| `toolhive_vmcp_optimizer_call_tool_not_found`   | Counter   | CallTool calls where tool was not found |
-| `toolhive_vmcp_optimizer_call_tool_duration`    | Histogram | Duration of CallTool calls              |
-
-## Distributed tracing
-
-vMCP creates client-side spans for backend operations with the following span
-names:
-
-- `tools/call <tool_name>` - Tool calls to backends
-- `resources/read` - Resource reads from backends
-- `prompts/get <prompt_name>` - Prompt retrieval from backends
-- `list_capabilities` - Backend capability discovery
-
-Each span includes attributes for the target backend (`target.workload_id`,
-`target.workload_name`, `target.base_url`) and the relevant MCP attributes
-(`mcp.method.name`, `gen_ai.tool.name`, `mcp.resource.uri`).
+When code mode is enabled, each `execute_tool_script` call creates a
+`codemode.ExecuteToolScript` span, with a `codemode.CallTool` child span for
+each tool call the script makes. The script span records the outcome, tool call
+count, step count, `parallel()` usage, and a hash of the script, but never the
+script body or error text.
 
 ## Next steps
 
@@ -241,7 +174,9 @@ Each span includes attributes for the target backend (`target.workload_id`,
 
 - [Observability concepts](../concepts/observability.mdx) - overview of
   ToolHive's observability architecture
+- [Telemetry reference](../reference/telemetry.mdx) - vMCP metrics, span names,
+  and attributes
 - [Kubernetes telemetry guide](../guides-k8s/telemetry-and-metrics.mdx) -
   telemetry for MCPServer resources
-- [OpenTelemetry tutorial](../integrations/opentelemetry.mdx) - set up a local
+- [OpenTelemetry tutorial](../concepts/opentelemetry.mdx) - set up a local
   observability stack

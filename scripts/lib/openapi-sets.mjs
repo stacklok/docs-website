@@ -10,7 +10,7 @@ export const openapiSets = [
     id: 'enterprise-manager',
     name: 'Enterprise Manager',
     source: 'static/api-specs/enterprise-manager-api.json',
-    outputDir: 'docs/platform/reference/enterprise-manager-api',
+    outputDir: 'docs/enterprise/reference/apis/enterprise-manager',
     localPort: 80,
   },
   {
@@ -26,7 +26,7 @@ export const openapiSets = [
     urlVariable: 'connectorGatewayUrl',
     name: 'Connector Gateway',
     source: 'static/api-specs/connector-gateway-api.json',
-    outputDir: 'docs/connector-gateway/reference/api-endpoints',
+    outputDir: 'docs/enterprise/reference/apis/connector-gateway',
     localPort: 8090,
   },
   {
@@ -34,7 +34,7 @@ export const openapiSets = [
     urlVariable: 'aiGatewayUrl',
     name: 'AI Gateway management API',
     source: 'static/api-specs/ai-gateway-management-api.yaml',
-    outputDir: 'docs/ai-gateway/reference/api-endpoints',
+    outputDir: 'docs/enterprise/ai-gateway/legacy/management-api',
     localPort: 8080,
   },
 ];

@@ -6,9 +6,7 @@ description:
 ---
 
 [Agent skills](https://agentskills.io/) are reusable bundles of instructions,
-scripts, and resources that teach AI agents how to perform specific tasks. While
-MCP servers provide **tools** (the raw capabilities an agent can call), skills
-provide the **knowledge** of when, why, and how to use those tools effectively.
+scripts, and resources that teach AI agents how to perform specific tasks.
 
 ToolHive lets you install skills from a
 [ToolHive Registry Server](../guides-registry/skills.mdx) (by name), OCI
@@ -68,11 +66,18 @@ thv skill install toolhive-cli-user
 ### Install from an OCI registry
 
 To install a specific version of a skill from an OCI registry, provide the full
-OCI reference:
+OCI reference, including the registry host:
 
 ```bash
 thv skill install ghcr.io/<OWNER>/skills/<SKILL_NAME>:<TAG>
 ```
+
+A reference without a registry host, such as `my-skill:v1.0.0`, resolves only
+from your local builds. To install from Docker Hub, include the host explicitly,
+for example `docker.io/<OWNER>/<SKILL_NAME>:<TAG>`.
+
+Skills can't be installed from registries addressed as `localhost` or by a
+loopback or private IP address.
 
 ### Install from a Git repository
 
@@ -84,6 +89,19 @@ thv skill install git://github.com/anthropics/skills@main#skills/webapp-testing
 
 The URL format is `git://host/owner/repo[@ref][#path/to/skill]`, where `@ref` is
 a branch, tag, or commit hash, and `#path` points to the skill subdirectory.
+
+To install from a private repository, set a token in the environment where the
+ToolHive API server runs (`thv serve` or the ToolHive UI):
+
+- `GITHUB_TOKEN` is sent only to `github.com`.
+- `GITLAB_TOKEN` is sent only to `gitlab.com`.
+- `GIT_TOKEN` is for other Git hosts. Set `GIT_TOKEN_HOSTS` to a comma-separated
+  list of the hosts it's for, such as `git.example.com`. If `GIT_TOKEN_HOSTS`
+  isn't set, ToolHive sends `GIT_TOKEN` to any host and logs a warning. This
+  fallback is deprecated, so set `GIT_TOKEN_HOSTS` whenever you use `GIT_TOKEN`.
+
+The same variables apply to plugins installed from Git with
+`thv ai-plugin install`.
 
 :::info[What's happening?]
 
@@ -102,12 +120,31 @@ directory.
 
 ### Overwrite an existing skill
 
-If a skill is already installed and you want to replace it, use the `--force`
-flag:
+Running `thv skill install` again for a skill that's already installed from the
+same source updates it in place. ToolHive refuses to replace a skill in these
+cases unless you pass the `--force` flag:
+
+- The skill is installed from a different source, such as another Git repository
+  or fork, OCI repository, or local build. This applies even when the new source
+  has the same commit or digest.
+- The target skills directory already exists but ToolHive doesn't manage it.
 
 ```bash
-thv skill install my-skill --force
+thv skill install git://github.com/<FORK_OWNER>/<REPO>#skills/my-skill --force
 ```
+
+With `--force`, ToolHive replaces the skill's files and records the new source,
+so later installs and upgrades use it.
+
+The `--force` flag applies only to the skill you name. If one of its
+dependencies (listed under `toolhive.requires`) is already installed from a
+different source, the install fails. Install that dependency on its own with
+`--force` first, then retry.
+
+When a Git install would replace an installed skill that has no recorded source,
+the `name` in its `SKILL.md` file must match the skill name in the Git reference
+(or the registry entry, when you install by name). A mismatch fails the install
+unless you pass `--force`.
 
 ### Target a specific client
 
@@ -362,6 +399,10 @@ name, and must not start or end with a hyphen.
 You can also add optional files in `scripts/`, `references/`, and `assets/`
 subdirectories for executable code, documentation, and static resources.
 
+ToolHive installs skill files without executable permissions, so tell the agent
+to run bundled scripts through an interpreter, such as `bash scripts/check.sh`
+or `python3 scripts/report.py`, instead of `./scripts/check.sh`.
+
 For the full list of frontmatter fields (version, license, allowed-tools, and
 more) and directory structure details, see
 [Understanding skills](../concepts/skills.mdx#skill-structure).
@@ -386,6 +427,50 @@ This verifies that:
 - The `name` matches the directory name
 - No symlinks or path traversal issues exist
 
+Validation also reports warnings for problems that pass these checks but break
+the skill once it's installed. Warnings never make a skill invalid or change the
+exit code:
+
+- `ref-unresolved`: a relative link or image in `SKILL.md`, or in a Markdown
+  file it links to, points at a file that doesn't exist.
+- `ref-escapes-root`: a link or path leaves the skill directory, for example
+  `../shared/notes.md`. Only the skill directory is installed, so the target
+  won't exist on the user's machine.
+- `script-direct-exec`: the instructions run a bundled script directly, such as
+  `./scripts/check.sh`. Installed skill files aren't executable, so run the
+  script through an interpreter instead, such as `bash scripts/check.sh`.
+- `allowed-tools-comma`: the `allowed-tools` field is comma-delimited instead of
+  space-delimited.
+- `skill-md-too-long`: `SKILL.md` is longer than 500 lines.
+
+For machine-readable results, for example in CI or an editor integration, add
+`--format json`. Alongside the `errors` and `warnings` strings, the output
+includes a `findings` array with the severity, a stable rule ID, the file, and
+the line of each issue:
+
+```bash
+thv skill validate ./my-skill --format json
+```
+
+```json
+{
+  "valid": true,
+  "warnings": ["link \"references/setup.md\" does not exist"],
+  "findings": [
+    {
+      "severity": "warning",
+      "rule": "ref-unresolved",
+      "file": "SKILL.md",
+      "line": 12,
+      "message": "link \"references/setup.md\" does not exist"
+    }
+  ]
+}
+```
+
+The `line` is `0` when a check doesn't apply to a specific line. Rule IDs are
+stable, so you can filter on them in scripts.
+
 ### Build an OCI artifact
 
 Package your skill into an OCI artifact:
@@ -394,18 +479,25 @@ Package your skill into an OCI artifact:
 thv skill build ./my-skill
 ```
 
-To specify a custom tag:
+The build command stores the artifact in your local OCI store and prints the
+reference. Without `--tag`, the artifact is tagged `<name>:latest` using the
+skill's `name`, and a bare tag such as `--tag v1.0.0` is stored as
+`my-skill:v1.0.0`.
+
+To push the skill later, build it with a reference that includes the registry
+host:
 
 ```bash
 thv skill build ./my-skill --tag ghcr.io/my-org/skills/my-skill:v1.0.0
 ```
 
-The build command stores the artifact in your local OCI store and prints the
-reference.
+If the tag already belongs to a different skill or plugin in the local store,
+the build fails. Add `--force` to overwrite it.
 
 ### Push to a registry
 
-After building, push the artifact to a remote OCI registry:
+After building, push the artifact to a remote OCI registry. The reference must
+include the registry host:
 
 ```bash
 thv skill push ghcr.io/my-org/skills/my-skill:v1.0.0
@@ -531,7 +623,8 @@ pointing to that digest are removed.
 ## Next steps
 
 - [Manage AI-tool plugins](./ai-plugins.mdx) to distribute commands, agents,
-  skills, and hooks as portable bundles for Claude Code and Codex
+  skills, and hooks as portable bundles for Claude Code, Codex, and Google
+  Antigravity
 - [Configure your AI client](./client-configuration.mdx) to register clients
   with ToolHive for automatic MCP server and skill configuration
 - [Manage skills in the registry](../guides-registry/skills.mdx) to publish
@@ -619,6 +712,10 @@ Common issues include:
 - Missing `name` or `description` in the frontmatter
 - Skill `name` doesn't match the directory name
 - Symlinks present in the skill directory (not allowed for security)
+
+Warnings such as `ref-unresolved` or `script-direct-exec` don't fail validation,
+but they point at links or commands that won't work once the skill is installed.
+See [Validate a skill](#validate-a-skill) for what each warning means.
 
 </details>
 

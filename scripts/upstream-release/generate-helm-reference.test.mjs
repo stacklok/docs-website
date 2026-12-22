@@ -15,6 +15,8 @@ import {
   renderPage,
   renderDescription,
   validateDescriptions,
+  resolveHelmCharts,
+  validateHelmInputs,
 } from './generate-helm-reference.mjs';
 
 const chart = {
@@ -89,6 +91,93 @@ test('coverage validation reports every missing value across charts', () => {
       return true;
     }
   );
+});
+
+test('release chart selection supports legacy and current gateway layouts', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-release-layout-'));
+  try {
+    const { projects } = yaml.parse(
+      fs.readFileSync(
+        new URL('../../.github/upstream-projects.yaml', import.meta.url),
+        'utf8'
+      )
+    );
+    const project = projects.find(
+      (p) => p.id === 'stacklok-enterprise-platform'
+    );
+    const metadata = path.join(root, project.helm_version_source);
+    fs.mkdirSync(path.dirname(metadata), { recursive: true });
+    for (const [version, legacy] of [
+      ['0.25.0', true],
+      ['0.26.0', false],
+      ['0.26.1', false],
+      ['0.27.0', false],
+      ['0.28.0', false],
+      ['0.28.1', false],
+      ['0.100.0', false],
+    ]) {
+      fs.writeFileSync(metadata, yaml.stringify({ version }));
+      const charts = resolveHelmCharts(project, root);
+      const sources = charts.map((chart) => chart.source);
+      assert.equal(
+        sources.includes('enterprise/ai-gateway/helm/operator'),
+        legacy
+      );
+      assert.equal(
+        sources.includes('enterprise/ai-gateway/helm/operator-crds'),
+        legacy
+      );
+      assert.equal(sources.includes('enterprise/sprout/helm'), legacy);
+      assert.equal(sources.includes('enterprise/ai-gateway/helm'), !legacy);
+      assert.equal(charts.length, legacy ? 10 : 8);
+      const platform = charts.find((chart) =>
+        chart.page.endsWith('/platform.mdx')
+      );
+      assert.equal(
+        Boolean(platform.description_overrides?.['workspace.production']),
+        version.startsWith('0.26.')
+      );
+      assert.equal(
+        Boolean(platform.description_overrides?.['workspace.postgres.enabled']),
+        version.startsWith('0.26.')
+      );
+      assert.equal(
+        Boolean(
+          platform.description_overrides?.['workspace.genuiServer.enabled']
+        ),
+        ['0.27.0', '0.28.0'].includes(version)
+      );
+    }
+    fs.writeFileSync(metadata, 'version: invalid\n');
+    assert.throws(
+      () => resolveHelmCharts(project, root),
+      /Invalid Helm release version/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('missing Helm inputs are reported together before generation', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-missing-inputs-'));
+  try {
+    fs.mkdirSync(path.join(root, 'first'));
+    fs.writeFileSync(path.join(root, 'first/Chart.yaml'), 'name: first\n');
+    fs.writeFileSync(path.join(root, 'first/values.yaml'), '');
+    assert.throws(
+      () =>
+        validateHelmInputs([{ source: 'first' }, { source: 'second' }], root),
+      (error) => {
+        assert.match(error.message, /first\/values.yaml/);
+        assert.match(error.message, /second\/Chart.yaml/);
+        assert.match(error.message, /second\/values.yaml/);
+        assert.doesNotMatch(error.message, /first\/Chart.yaml/);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('check mode validates all charts without writing pages or formatting', () => {
@@ -260,6 +349,29 @@ test('private sources retain provenance without inaccessible repository links', 
     /github\.com\/stacklok\/stacklok-enterprise-platform/
   );
   await compile(page.replace(/^---\n[\s\S]*?\n---\n/, ''));
+});
+
+test('in-page anchors resolve to the upstream chart README at the tag', async () => {
+  const rows = [
+    {
+      Key: 'configOverrides',
+      Type: 'string',
+      Default: '`""`',
+      AutoDescription:
+        'See [Config overrides](#config-overrides). Keep `[a](#b)` as code.',
+    },
+  ];
+  const page = render(rows);
+  assert.match(
+    page,
+    /\[Config overrides\]\(https:\/\/github\.com\/stacklok\/toolhive\/blob\/v1\.0\.0\/deploy\/charts\/operator\/README\.md#config-overrides\)/
+  );
+  assert.match(page, /`\[a\]\(#b\)`/);
+  await compile(page.replace(/^---\n[\s\S]*?\n---\n/, ''));
+  assert.throws(
+    () => renderPage(chart, metadata, rows, 'stacklok/private', 'abc', false),
+    /configOverrides links to #config-overrides in a private README/
+  );
 });
 
 test('YAML examples retain unindented parents and leading comments', async () => {

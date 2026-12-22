@@ -6,8 +6,8 @@ name: Upstream Release Docs
 # the flow is identical:
 #
 #   1. Renovate opens a version-bump PR
-#   2. This workflow fires on the PR event, detects which project
-#      changed, shallow-clones the upstream at the new tag
+#   2. dispatch-release-docs.yml dispatches this workflow on main, which
+#      detects the changed project and shallow-clones upstream at the new tag
 #   3. Syncs declared upstream assets into static/ via sync-assets.mjs
 #      (release-asset downloads, tarball extractions, file-from-clone
 #      copies — see `assets:` in upstream-projects.yaml)
@@ -23,9 +23,11 @@ name: Upstream Release Docs
 #      upstream-release-docs skill, then a fresh-context editorial
 #      pass running docs-review over the changed files. Both have
 #      `gh` CLI access so they can fetch PR descriptions and linked
-#      issues for product context.
-#   6. Auto-fixes prettier/eslint on the skill-touched files,
-#      commits everything to the PR branch, augments the PR body,
+#      issues for product context. Neither session has git write
+#      tools; their edits stay uncommitted in the working tree.
+#   6. Auto-fixes prettier/eslint, stages the sessions' edits
+#      (dropping scratch files), commits them as one content
+#      commit on the PR branch, augments the PR body,
 #      assigns the release owner, and requests reviews from the
 #      contributors whose changes the skill classified as docs-facing
 #      (see the "WHO GETS A REVIEW REQUEST" comment on the
@@ -35,14 +37,10 @@ name: Upstream Release Docs
 # so we can push commits without force-push races.
 
 on:
-  pull_request:
-    types: [opened, reopened]
-    paths:
-      - '.github/upstream-projects.yaml'
   workflow_dispatch:
     inputs:
       pr_number:
-        description: 'Retry-only: PR number to re-augment (must be an open Renovate PR). Leave blank to bootstrap a new PR via project_id + new_tag.'
+        description: 'PR number to augment (open Renovate or release-docs bot PR). Leave blank to bootstrap a new PR via project_id + new_tag.'
         required: false
         type: string
       project_id:
@@ -55,9 +53,9 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
-  # Required by anthropics/claude-code-action@v1 for OIDC token exchange.
+  # Required for OctoSTS token exchanges before publication and each session.
   id-token: write
 
 concurrency:
@@ -70,18 +68,8 @@ jobs:
   augment:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # Gate: two accepted entry points.
-    #   - pull_request: Renovate-authored PR touching upstream-projects.yaml
-    #     (the `paths:` filter on the trigger already narrows to YAML edits).
-    #   - workflow_dispatch: human manually retries or bootstraps.
-    # Human-authored PRs that happen to edit the YAML are out of scope and
-    # should be reviewed normally without skill augmentation.
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      (
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.user.login == 'renovate[bot]'
-      )
+    # Both automatic dispatches and manual retries use the reviewed workflow.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -105,44 +93,28 @@ jobs:
       - name: Resolve PR number and head ref
         id: pr
         env:
-          EVENT: ${{ github.event_name }}
           DISPATCH_PR: ${{ github.event.inputs.pr_number }}
-          PROJECT_ID_IN: ${{ github.event.inputs.project_id }}
-          NEW_TAG_IN: ${{ github.event.inputs.new_tag }}
-          EVENT_PR: ${{ github.event.pull_request.number }}
-          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          case "$EVENT" in
-            pull_request)
-              PR_NUMBER="$EVENT_PR"
-              HEAD_REF="$EVENT_HEAD_REF"
-              MODE="react"
-              ;;
-            workflow_dispatch)
-              if [ -n "$DISPATCH_PR" ]; then
-                PR_NUMBER="$DISPATCH_PR"
-                # --repo is required because this step runs before the
-                # actions/checkout below — gh otherwise looks for a
-                # local .git context and fails with "not a git repository".
-                HEAD_REF=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
-                AUTHOR=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json author --jq '.author.login')
-                case "$AUTHOR" in
-                  app/renovate|renovate[bot]|app/github-actions|github-actions[bot])
-                    ;;
-                  *)
-                    echo "::error::PR #$PR_NUMBER author '$AUTHOR' is not an accepted bot. Retry mode accepts renovate[bot] or github-actions[bot]; use bootstrap (project_id + new_tag) for a fresh manual PR."
-                    exit 1
-                    ;;
-                esac
-                MODE="retry"
-              else
-                # Bootstrap: branch and PR are created in the next step.
-                PR_NUMBER=""
-                HEAD_REF=""
-                MODE="bootstrap"
-              fi
-              ;;
-          esac
+          if [ -n "$DISPATCH_PR" ]; then
+            PR_JSON=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$DISPATCH_PR")
+            if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and .head.repo.full_name == $repo and
+              .base.ref == "main" and
+              (.user.login == "renovate[bot]" or
+               .user.login == "github-actions[bot]" or
+               .user.login == "stacklok-octosts[bot]")
+            ' <<< "$PR_JSON" >/dev/null; then
+              echo "::error::Expected an open, same-repository release bot PR targeting main."
+              exit 1
+            fi
+            PR_NUMBER="$DISPATCH_PR"
+            HEAD_REF=$(jq -r '.head.ref' <<< "$PR_JSON")
+            MODE="retry"
+          else
+            PR_NUMBER=""
+            HEAD_REF=""
+            MODE="bootstrap"
+          fi
           {
             echo "number=$PR_NUMBER"
             echo "head_ref=$HEAD_REF"
@@ -150,40 +122,42 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Mode: $MODE"
 
-      # Bootstrap: a human manually dispatched with project_id + new_tag.
-      # Check out the dispatching branch (main in production; any branch
-      # for pre-merge testing — just dispatch via `gh workflow run --ref
-      # <branch>`), bump the YAML, create the PR, and emit its number +
-      # branch so the rest of the workflow proceeds as if Renovate had
-      # opened it.
-      # persist-credentials must stay true here: the "Bootstrap
-      # branch and PR" step below pushes a new branch with this
-      # checkout's credential. No artifact upload runs in this job,
-      # and only trusted, pinned actions run afterward.
+      # Bootstrap uses main as its base. Checkouts retain no write credential;
+      # only publication steps receive an OctoSTS token.
+      - name: Get bootstrap publication token from OctoSTS
+        id: bootstrap_token
+        if: steps.pr.outputs.mode == 'bootstrap'
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
       - name: Checkout dispatching branch for bootstrap
         if: steps.pr.outputs.mode == 'bootstrap'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: # zizmor: ignore[artipacked]
+        with:
           ref: ${{ github.ref_name }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup (bootstrap)
         if: steps.pr.outputs.mode == 'bootstrap'
         uses: $/.github/actions/setup
         with:
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Set up Git (bootstrap)
         if: steps.pr.outputs.mode == 'bootstrap'
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "stacklok-octosts[bot]"
+          git config --global user.email "327033170+stacklok-octosts[bot]@users.noreply.github.com"
 
       - name: Bootstrap branch and PR
         id: bootstrap
         if: steps.pr.outputs.mode == 'bootstrap'
         env:
+          GH_TOKEN: ${{ steps.bootstrap_token.outputs.token }}
           PROJECT_ID: ${{ github.event.inputs.project_id }}
           NEW_TAG: ${{ github.event.inputs.new_tag }}
           BASE_REF: ${{ github.ref_name }}
@@ -205,7 +179,7 @@ jobs:
 
           git add .github/upstream-projects.yaml
           git commit -m "Bump $PROJECT_ID to $NEW_TAG"
-          git push origin "$BRANCH"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$BRANCH"
 
           # Heredoc so the YAML indent doesn't leak into the PR body.
           # Minimal placeholder -- the augmentation step below replaces
@@ -222,6 +196,7 @@ jobs:
           # and reviewers assigned.
           gh pr create \
             --draft \
+            --label autogen-docs \
             --base "$BASE_REF" \
             --head "$BRANCH" \
             --title "Update $PROJECT_ID to $NEW_TAG (manual dispatch)" \
@@ -238,25 +213,17 @@ jobs:
       - name: Resolve effective PR metadata
         id: eff
         env:
-          EVENT: ${{ github.event_name }}
           PR_FROM_RESOLVE: ${{ steps.pr.outputs.number }}
           HEAD_FROM_RESOLVE: ${{ steps.pr.outputs.head_ref }}
           PR_FROM_BOOTSTRAP: ${{ steps.bootstrap.outputs.number }}
           HEAD_FROM_BOOTSTRAP: ${{ steps.bootstrap.outputs.head_ref }}
-          BASE_FROM_EVENT: ${{ github.event.pull_request.base.ref }}
           DISPATCH_REF_NAME: ${{ github.ref_name }}
         run: |
           if [ -n "$PR_FROM_BOOTSTRAP" ]; then
-            # Bootstrap mode: the PR was just created with --base set to
-            # the dispatching branch (main in production; feat branch
-            # when testing pre-merge).
+            # Bootstrap PRs always target the trusted dispatch branch, main.
             NUMBER="$PR_FROM_BOOTSTRAP"
             HEAD="$HEAD_FROM_BOOTSTRAP"
             BASE="$DISPATCH_REF_NAME"
-          elif [ "$EVENT" = "pull_request" ]; then
-            NUMBER="$PR_FROM_RESOLVE"
-            HEAD="$HEAD_FROM_RESOLVE"
-            BASE="$BASE_FROM_EVENT"
           else
             # workflow_dispatch retry: look up the PR's base_ref.
             # --repo because in retry mode there's no prior checkout.
@@ -278,15 +245,21 @@ jobs:
       # idempotency on workflow_dispatch retries. The "Flip PR to
       # ready for review" step at the end reverses this once the body
       # is augmented and reviewers are assigned.
-      # --repo is required on `gh pr view` / `gh pr ready` here because
-      # this step runs before the "Checkout PR branch" step below; gh
-      # otherwise looks for local .git context and fails with "not a
-      # git repository" on pull_request and workflow_dispatch retries.
-      # (Bootstrap has already checked out the dispatching branch, but
-      # the flag is harmless there and keeps this step path-agnostic.)
+      # Use the release app's write credential for the draft transition.
+      - name: Get draft management token from OctoSTS
+        id: draft_token
+        if: steps.eff.outputs.number != ''
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
+      # Pass --repo because retries have no checkout at this point.
       - name: Convert PR to draft
         if: steps.eff.outputs.number != ''
         env:
+          GH_TOKEN: ${{ steps.draft_token.outputs.token }}
           PR_NUMBER: ${{ steps.eff.outputs.number }}
         run: |
           IS_DRAFT=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
@@ -297,26 +270,22 @@ jobs:
             echo "PR #$PR_NUMBER is already a draft; nothing to do."
           fi
 
-      # persist-credentials must stay true here: the "Commit + push
-      # refreshed reference assets" and "Commit and push" steps below
-      # both push to this branch with this checkout's credential. No
-      # artifact upload runs in this job, and only trusted, pinned
-      # actions run afterward.
+      # Keep OctoSTS credentials out of Git config and dependency installation.
       - name: Checkout PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: # zizmor: ignore[artipacked]
+        with:
           ref: ${{ steps.eff.outputs.head_ref }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
 
       # NOTE: we inline the node/deps setup rather than calling the
       # ./.github/actions/setup composite because that composite starts
       # with its own actions/checkout that overwrites the PR-branch
       # checkout above with the dispatching branch.
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.0'
+          node-version: '26.14.0'
 
       - name: Cache dependencies
         id: cache
@@ -335,7 +304,7 @@ jobs:
       # buildCommand runs. Required, not soft-failed, so a broken
       # install fails here rather than mid-skill.
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install ToolHive CLI (for build-time MCP metadata)
         env:
@@ -356,8 +325,8 @@ jobs:
 
       - name: Set up Git
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "stacklok-octosts[bot]"
+          git config --global user.email "327033170+stacklok-octosts[bot]@users.noreply.github.com"
 
       - name: Detect changed project
         id: detect
@@ -464,7 +433,7 @@ jobs:
             --id "$PROJECT_ID" \
             --clone "$CLONE_DIR" \
             --tag "$NEW_TAG"
-          npx --no-install eslint docs/toolhive/reference/helm docs/platform/reference/helm
+          npx --no-install eslint docs/toolhive/reference/helm docs/enterprise/reference/helm
 
       # toolhive-specific: bundle the upstream-registry schema to resolve
       # remote MCP-server $refs for the JSON-Schema viewer.
@@ -480,9 +449,18 @@ jobs:
       # cancelled. Also keeps the skill's content commit clean and
       # lets the autogen-detect step below distinguish skill touches
       # from our own legitimate refresh writes.
+      - name: Get reference publication token from OctoSTS
+        id: reference_token
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
       - name: Commit + push refreshed reference assets
         id: refresh
         env:
+          GH_TOKEN: ${{ steps.reference_token.outputs.token }}
           PROJECT_ID: ${{ steps.detect.outputs.id }}
           NEW_TAG: ${{ steps.detect.outputs.new_tag }}
           HEAD_REF: ${{ steps.eff.outputs.head_ref }}
@@ -501,7 +479,7 @@ jobs:
               echo "::error::Rebase of the refresh commit onto origin/$HEAD_REF hit conflicts. Resolve manually on the PR branch."
               exit 1
             }
-            git push origin "HEAD:$HEAD_REF"
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:$HEAD_REF"
             echo "refreshed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -513,14 +491,12 @@ jobs:
       #
       # OWNER RESOLUTION, in order. The owner is whoever cut the
       # release and owns driving this PR to merge.
-      #   1. The release author, when it is a human. Applies to
-      #      projects where a person publishes the release
-      #      (toolhive-studio).
-      #   2. The merger of the upstream `Release <tag>` PR that the
-      #      tag points at. Applies to projects released by a GitHub
-      #      App, where `release.author` is the App and carries no
-      #      human (toolhive, toolhive-registry-server).
-      #   3. The tagged commit's author.
+      #   1. The initiator recorded in the tagged commit's
+      #      Release-Triggered-By trailer by releaseo.
+      #   2. The release author, when it is a human (toolhive-studio).
+      #   3. The merger of the upstream release PR, for bot-published
+      #      releases without initiator metadata.
+      #   4. The tagged commit's author.
       # Every candidate is bot-filtered, so a source that yields only
       # a bot falls through to the next one. An empty owner is a
       # supported outcome: the PR body and Slack message both say the
@@ -533,14 +509,16 @@ jobs:
           NEW: ${{ steps.detect.outputs.new_tag }}
         run: |
           # Shared bot filter, the single definition used for every
-          # login this step resolves: all three owner sources and the
+          # login this step resolves: all owner sources and the
           # contributor compare. Two bot spellings are in play and both
           # must be caught: the REST compare endpoint returns
           # `renovate[bot]`, while `gh pr view`/`gh release view`
           # return `app/toolhive-release-app` for the same class of
           # identity.
+          # GitHub logins are case-insensitive; preserve their spelling
+          # in outputs while comparing bot names without case sensitivity.
           is_bot() {
-            printf '%s\n' "$1" | grep -qE '(\[bot\]$|^app/|^github-actions|^stacklokbot$|^dependabot|^renovate|^copilot)'
+            printf '%s\n' "$1" | grep -qiE '(\[bot\]$|^app/|^github-actions|^stacklokbot$|^dependabot|^renovate|^copilot)'
           }
 
           # ---------- compare the release range ----------
@@ -572,47 +550,69 @@ jobs:
           OWNER=""
           OWNER_SOURCE=""
 
-          # (1) Release author, if human.
-          RELEASE_AUTHOR=$(gh release view "$NEW" --repo "$REPO" \
-            --json author --jq '.author.login // ""' 2>/dev/null || true)
-          if [ -n "$RELEASE_AUTHOR" ] && ! is_bot "$RELEASE_AUTHOR"; then
-            OWNER="$RELEASE_AUTHOR"
-            OWNER_SOURCE="release author"
+          # (1) Release initiator. Resolve the tag to its commit;
+          # annotated tags need one extra dereference.
+          REF_JSON=$(gh api "repos/$REPO/git/ref/tags/$NEW" 2>/dev/null || true)
+          OBJ_TYPE=$(printf '%s' "$REF_JSON" | jq -r '.object.type // ""' 2>/dev/null || true)
+          TAG_SHA=$(printf '%s' "$REF_JSON" | jq -r '.object.sha // ""' 2>/dev/null || true)
+          if [ "$OBJ_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
+            TAG_SHA=$(gh api "repos/$REPO/git/tags/$TAG_SHA" \
+              --jq '.object.sha // ""' 2>/dev/null || true)
+          fi
+          COMMIT_JSON=""
+          if [ -n "$TAG_SHA" ]; then
+            COMMIT_JSON=$(gh api "repos/$REPO/commits/$TAG_SHA" 2>/dev/null || true)
+            COMMIT_MESSAGE=$(printf '%s' "$COMMIT_JSON" | jq -r '.commit.message // ""' 2>/dev/null || true)
+            # Squash merges can separate this trailer from Co-authored-by
+            # with a blank line, so inspect the complete commit message.
+            # Count before extraction: command substitution strips empty
+            # trailing values, which could hide an empty duplicate trailer.
+            INITIATOR_COUNT=$(printf '%s\n' "$COMMIT_MESSAGE" \
+              | grep -c '^Release-Triggered-By:' || true)
+            INITIATOR=""
+            if [ "$INITIATOR_COUNT" -eq 1 ]; then
+              INITIATOR=$(printf '%s\n' "$COMMIT_MESSAGE" \
+                | sed -n 's/^Release-Triggered-By:[[:blank:]]*//p')
+            fi
+            # Accept a single GitHub login. Missing, malformed, duplicate,
+            # or bot trailers fall through to the existing owner sources.
+            if [[ "$INITIATOR" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$ ]] && ! is_bot "$INITIATOR"; then
+              OWNER="$INITIATOR"
+              OWNER_SOURCE="Release-Triggered-By trailer on the tagged commit"
+            fi
           fi
 
-          # (2) Merger of the release PR the tag points at. Deref an
-          # annotated tag object to its commit first; a lightweight
-          # tag already points straight at the commit.
+          # (2) Release author, if human.
           if [ -z "$OWNER" ]; then
-            REF_JSON=$(gh api "repos/$REPO/git/ref/tags/$NEW" 2>/dev/null || true)
-            OBJ_TYPE=$(printf '%s' "$REF_JSON" | jq -r '.object.type // ""' 2>/dev/null || true)
-            TAG_SHA=$(printf '%s' "$REF_JSON" | jq -r '.object.sha // ""' 2>/dev/null || true)
-            if [ "$OBJ_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
-              TAG_SHA=$(gh api "repos/$REPO/git/tags/$TAG_SHA" \
-                --jq '.object.sha // ""' 2>/dev/null || true)
+            RELEASE_AUTHOR=$(gh release view "$NEW" --repo "$REPO" \
+              --json author --jq '.author.login // ""' 2>/dev/null || true)
+            if [ -n "$RELEASE_AUTHOR" ] && ! is_bot "$RELEASE_AUTHOR"; then
+              OWNER="$RELEASE_AUTHOR"
+              OWNER_SOURCE="release author"
             fi
-            if [ -n "$TAG_SHA" ]; then
-              # The commits/<sha>/pulls list endpoint does not populate
-              # merged_by, so take the PR number from it and read
-              # mergedBy off the PR itself.
-              PR_NUM=$(gh api "repos/$REPO/commits/$TAG_SHA/pulls" \
-                --jq 'map(select(.merged_at != null)) | .[0].number // ""' 2>/dev/null || true)
-              if [ -n "$PR_NUM" ]; then
-                MERGER=$(gh pr view "$PR_NUM" --repo "$REPO" \
-                  --json mergedBy --jq '.mergedBy.login // ""' 2>/dev/null || true)
-                if [ -n "$MERGER" ] && ! is_bot "$MERGER"; then
-                  OWNER="$MERGER"
-                  OWNER_SOURCE="merged release PR $REPO#$PR_NUM"
-                fi
+          fi
+
+          # (3) Merger of the release PR the tag points at.
+          if [ -z "$OWNER" ] && [ -n "$TAG_SHA" ]; then
+            # The commits/<sha>/pulls list endpoint does not populate
+            # merged_by, so take the PR number from it and read
+            # mergedBy off the PR itself.
+            PR_NUM=$(gh api "repos/$REPO/commits/$TAG_SHA/pulls" \
+              --jq 'map(select(.merged_at != null)) | .[0].number // ""' 2>/dev/null || true)
+            if [ -n "$PR_NUM" ]; then
+              MERGER=$(gh pr view "$PR_NUM" --repo "$REPO" \
+                --json mergedBy --jq '.mergedBy.login // ""' 2>/dev/null || true)
+              if [ -n "$MERGER" ] && ! is_bot "$MERGER"; then
+                OWNER="$MERGER"
+                OWNER_SOURCE="merged release PR $REPO#$PR_NUM"
               fi
-              # (3) Tagged commit author, last resort.
-              if [ -z "$OWNER" ]; then
-                COMMIT_AUTHOR=$(gh api "repos/$REPO/commits/$TAG_SHA" \
-                  --jq '.author.login // ""' 2>/dev/null || true)
-                if [ -n "$COMMIT_AUTHOR" ] && ! is_bot "$COMMIT_AUTHOR"; then
-                  OWNER="$COMMIT_AUTHOR"
-                  OWNER_SOURCE="author of the tagged commit"
-                fi
+            fi
+            # (4) Tagged commit author, last resort.
+            if [ -z "$OWNER" ]; then
+              COMMIT_AUTHOR=$(printf '%s' "$COMMIT_JSON" | jq -r '.author.login // ""' 2>/dev/null || true)
+              if [ -n "$COMMIT_AUTHOR" ] && ! is_bot "$COMMIT_AUTHOR"; then
+                OWNER="$COMMIT_AUTHOR"
+                OWNER_SOURCE="author of the tagged commit"
               fi
             fi
           fi
@@ -677,15 +677,6 @@ jobs:
           echo "Contributor candidates:"
           echo "${CANDIDATES:-<none>}"
 
-      # Anchor the "skill touched" set for the autofix step below.
-      # HEAD at this point is either the refresh commit (if it was
-      # non-empty) or the PR's pre-workflow tip. Either way, anything
-      # committed between this SHA and HEAD after the skill runs is
-      # attributable to the skill.
-      - name: Capture pre-skill SHA
-        id: pre_skill
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Read docs_paths hint
         id: hints
         env:
@@ -715,17 +706,20 @@ jobs:
           " 2>/dev/null || true)
           echo "dirs=$DIRS" >> "$GITHUB_OUTPUT"
 
-      # claude-code-action@v1 rejects track_progress: true on
-      # workflow_dispatch events with "track_progress is only
-      # supported for events: pull_request, issue_comment, ...".
-      # That means on manual retries and bootstrap dispatches, the
-      # PR gets no real-time "Claude is working on it" comment from
-      # the action -- a reviewer watching the PR has no visible
-      # signal that the skill is actually running. Post a static
-      # placeholder comment ourselves, scoped to workflow_dispatch
-      # runs so we don't duplicate the action's own tracking on
-      # normal Renovate-opened PRs.
-      - name: Post skill-started comment (workflow_dispatch only)
+      # Load the reporter from the same trusted revision as this workflow,
+      # before either session can edit files in the PR checkout.
+      - name: Prepare session reporter
+        id: session_reporter
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          REPORTER=$(mktemp "$RUNNER_TEMP/release-session-report.XXXXXX.mjs")
+          git show "$WORKFLOW_SHA:scripts/upstream-release/post-session-report.mjs" > "$REPORTER"
+          echo "path=$REPORTER" >> "$GITHUB_OUTPUT"
+
+      # Dispatch runs do not support Claude's live tracking comments.
+      # Publish each final response explicitly after its session finishes.
+      - name: Post skill-started comment
         if: github.event_name == 'workflow_dispatch' && steps.eff.outputs.number != ''
         env:
           PR_NUMBER: ${{ steps.eff.outputs.number }}
@@ -743,6 +737,14 @@ jobs:
       # docs-review in Phase 5). Uses Opus 5.5 — generation benefits
       # from the stronger model on long multi-file edits and source
       # verification.
+      - name: Get fresh session token from OctoSTS
+        id: generation_token
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
       - name: Run upstream-release-docs skill (generation)
         id: skill_gen
         # Wall-clock ceiling. Observed gen runs take 15–22 min depending
@@ -750,36 +752,35 @@ jobs:
         # burns the full 90-minute job budget. Paired with --max-turns
         # below for a runaway-cost ceiling.
         timeout-minutes: 45
-        uses: anthropics/claude-code-action@374f254f5efaf968abfe15d399fd90972e8138b9 # v1.0.251
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         env:
+          GH_TOKEN: ${{ steps.generation_token.outputs.token }}
+          # Dispatch's GITHUB_REF_NAME is main; target the validated PR branch.
+          CLAUDE_BRANCH: ${{ steps.eff.outputs.head_ref }}
           ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          # The action stops at the session's first result message, so
+          # background subagents would be killed mid-task. Foreground
+          # subagents still run in parallel.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
+          github_token: ${{ steps.generation_token.outputs.token }}
+          base_branch: ${{ steps.eff.outputs.base_ref }}
+          bot_name: stacklok-octosts[bot]
+          bot_id: '327033170'
           anthropic_api_key: ${{ secrets.STACKLOK_GATEWAY_KEY_RELEASE_DOCS }}
           additional_permissions: |
             actions: read
-          # Allow the action to run when the triggering PR was opened
-          # by Renovate. Without this, claude-code-action refuses to
-          # run for bot-initiated workflows as a safety default.
-          allowed_bots: 'renovate'
-          # Real-time visibility into skill progress during long runs.
-          # track_progress posts a sticky tracking comment on the PR
-          # that updates as the skill works through each phase —
-          # BUT it's only supported for pull_request / issue_comment
-          # /* events. Setting it on workflow_dispatch fails the
-          # action with "track_progress is only supported for events
-          # ... Current event: workflow_dispatch", so gate it on the
-          # triggering event.
-          # display_report surfaces the Claude Code Report in the
-          # Actions Step Summary regardless of trigger.
-          track_progress: ${{ github.event_name == 'pull_request' }}
+          # Dispatches can come from Renovate's PR event via GITHUB_TOKEN.
+          allowed_bots: 'renovate,github-actions,stacklok-octosts'
+          # Dispatch runs use the explicit started/completed comments below.
+          track_progress: false
           display_report: true
           # Grant the `gh` CLI so the skill can fetch PR descriptions,
           # compare ranges, and view linked issues as it was designed
           # to. Without this, Claude Code's default Bash allowlist
           # rejects gh and the skill has to work from commit messages
           # only, which misses most of the "why" narrative that PR
-          # authors write at open time. GH_TOKEN for auth is already
-          # in the job env at the top of this workflow.
+          # authors write at open time. This step uses its fresh OctoSTS token.
           #
           # --max-turns 1000: observed gen baselines are 20 turns
           # (silent) to 152 (full content rebuild). 500 was the
@@ -790,13 +791,17 @@ jobs:
           # failure -- raise deliberately if a release needs more.
           claude_args: |
             --model claude-opus-5-5
+            --permission-mode acceptEdits
             --max-turns 1000
+            # Read access to the upstream clone outside the repo.
+            --add-dir ${{ steps.clone.outputs.scratch_dir }}
             # Exact entries for the npm scripts, because they already
             # act on the whole repo (`prettier . --write`,
             # `eslint . --fix`) and so never need a file list. The
-            # prompt says to run them bare. Git entries are read-only
-            # inspection; the action's defaults cover the write side.
-            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
+            # prompt says to run them bare. Git entries are read-only:
+            # agent mode adds no git write tools, so edits stay
+            # uncommitted for the "Stage session edits" step.
+            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
           prompt: |
             You are running in GitHub Actions with no interactive user.
 
@@ -844,12 +849,12 @@ jobs:
 
             Do not hand-edit auto-generated
             reference under docs/toolhive/reference/api-endpoints/,
-            docs/platform/reference/enterprise-manager-api/,
+            docs/enterprise/reference/apis/enterprise-manager/,
             docs/toolhive/reference/registry-api-endpoints/,
-            docs/connector-gateway/reference/api-endpoints/,
-            docs/ai-gateway/reference/api-endpoints/,
+            docs/enterprise/reference/apis/connector-gateway/,
+            docs/enterprise/ai-gateway/legacy/management-api/,
             static/api-specs/, docs/toolhive/reference/cli/,
-            docs/toolhive/reference/helm/ and docs/platform/reference/helm/,
+            docs/toolhive/reference/helm/ and docs/enterprise/reference/helm/,
             or any CRD pages dirs (${{ steps.crd_pages.outputs.dirs }}) --
             earlier workflow steps sync those from release assets.
 
@@ -863,10 +868,28 @@ jobs:
             here; if a lint command appears to require a fresh install,
             it does not. Do not append `2>&1` or chain with `&&`: that
             splits the command into parts the allowlist no longer
-            matches and the call is denied. Do not defer formatting to
-            CI, since the lint and format checks do not run on commits
-            pushed by this bot account. Format your edits in this
-            session.
+            matches and the call is denied. Format your edits in this
+            session and leave them uncommitted; a later workflow step
+            commits them.
+
+      # Claude embeds its session token in origin. Clear it before later steps.
+      - name: Clear session Git credentials
+        if: always() && steps.generation_token.outcome == 'success'
+        run: git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
+
+      # Publish immediately: editorial overwrites the shared execution file.
+      # Use the job token so reporting does not depend on session credentials.
+      - name: Post generation report
+        if: always() && steps.eff.outputs.number != '' && (steps.skill_gen.outcome == 'success' || steps.skill_gen.outcome == 'failure')
+        continue-on-error: true
+        env:
+          REPORTER: ${{ steps.session_reporter.outputs.path }}
+          EXECUTION_FILE: ${{ steps.skill_gen.outputs.execution_file }}
+          PR_NUMBER: ${{ steps.eff.outputs.number }}
+          SESSION: generation
+          SESSION_OUTCOME: ${{ steps.skill_gen.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node "$REPORTER"
 
       # Capture skill_gen's execution stats BEFORE skill_review runs
       # and overwrites the shared execution-output JSON at the
@@ -891,7 +914,10 @@ jobs:
           if [ -f "$LOG" ]; then
             TURNS=$(jq -r '[.. | .num_turns? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
             COST=$(jq -r '[.. | .total_cost_usd? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
-            DENIALS=$(jq -r '[.. | .permission_denials_count? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            # The log holds the raw result message, whose
+            # permission_denials is an array of denied tool calls.
+            DENIALS=$(jq -r '[.. | .permission_denials? | arrays | length] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            DENIED_TOOLS=$(jq -r '[.. | .permission_denials? | arrays | .[].tool_name] | group_by(.) | map("\(.[0]) x\(length)") | join(", ")' "$LOG" 2>/dev/null || true)
           else
             TURNS=0
             COST=0
@@ -905,6 +931,9 @@ jobs:
             echo "denials=$DENIALS"
           } >> "$GITHUB_OUTPUT"
           echo "skill_gen stats: turns=$TURNS cost=\$$COST_FMT denials=$DENIALS"
+          if [ -n "${DENIED_TOOLS:-}" ]; then
+            echo "::warning::skill_gen denied tool calls: $DENIED_TOOLS"
+          fi
 
       # Invocation 2: editorial re-review with FRESH CONTEXT. Running
       # docs-review in a separate session — with no exposure to the
@@ -912,23 +941,52 @@ jobs:
       # and structure issues the generation pass rationalized away.
       # Also uses Opus 5.5 since docs-review benefits from the same
       # model quality.
+      - name: Get fresh session token from OctoSTS
+        id: review_token
+        if: always() && steps.skill_gen.conclusion == 'success'
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
+      # A failure before editorial starts must not publish generation's
+      # response a second time through the action's fallback file output.
+      - name: Clear previous session output
+        if: always() && steps.skill_gen.conclusion == 'success' && steps.review_token.outcome == 'success'
+        env:
+          EXECUTION_FILE: ${{ steps.skill_gen.outputs.execution_file }}
+        run: |
+          if [ -n "$EXECUTION_FILE" ]; then
+            rm -f -- "$EXECUTION_FILE"
+          fi
+
       - name: Run docs-review on skill output (fresh context)
         id: skill_review
-        if: always() && steps.skill_gen.conclusion == 'success'
+        if: always() && steps.skill_gen.conclusion == 'success' && steps.review_token.outcome == 'success'
         # Editorial review is a short pass: 1-2 min wall clock, 4-5
         # turns in every run so far. 10 / 30 are 5-6x buffers over
         # baseline -- cheap safety net for the rare case where review
         # spirals on a file it can't stop "improving".
         timeout-minutes: 10
-        uses: anthropics/claude-code-action@374f254f5efaf968abfe15d399fd90972e8138b9 # v1.0.251
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         env:
+          GH_TOKEN: ${{ steps.review_token.outputs.token }}
+          # Dispatch's GITHUB_REF_NAME is main; target the validated PR branch.
+          CLAUDE_BRANCH: ${{ steps.eff.outputs.head_ref }}
           ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          # Same reason as skill_gen: background work dies at the first result.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
+          github_token: ${{ steps.review_token.outputs.token }}
+          base_branch: ${{ steps.eff.outputs.base_ref }}
+          bot_name: stacklok-octosts[bot]
+          bot_id: '327033170'
           anthropic_api_key: ${{ secrets.STACKLOK_GATEWAY_KEY_RELEASE_DOCS }}
           additional_permissions: |
             actions: read
-          allowed_bots: 'renovate'
-          track_progress: ${{ github.event_name == 'pull_request' }}
+          allowed_bots: 'renovate,github-actions,stacklok-octosts'
+          track_progress: false
           display_report: true
           # gh access parallels skill_gen so the review pass can
           # re-verify claims against PR descriptions and linked
@@ -943,13 +1001,11 @@ jobs:
           # working range while still clipping a runaway.
           claude_args: |
             --model claude-opus-5-5
+            --permission-mode acceptEdits
             --max-turns 200
-            # Exact entries for the npm scripts, because they already
-            # act on the whole repo (`prettier . --write`,
-            # `eslint . --fix`) and so never need a file list. The
-            # prompt says to run them bare. Git entries are read-only
-            # inspection; the action's defaults cover the write side.
-            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
+            --add-dir ${{ steps.clone.outputs.scratch_dir }}
+            # Same allowlist as skill_gen: read-only git, bare npm scripts.
+            --allowedTools "Bash(gh:*),Bash(npm run build),Bash(npm run prettier),Bash(npm run prettier:fix),Bash(npm run eslint),Bash(npm run eslint:fix),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git check-ignore:*)"
           prompt: |
             You are running in GitHub Actions with no interactive user. Follow
             these steps exactly and do NOT ask clarifying questions -- proceed
@@ -960,9 +1016,11 @@ jobs:
             You are a fresh reviewer with no prior context from that
             session. Your job is purely editorial.
 
-            Run /docs-review over every file the previous commit
-            changed (use `git show --name-only HEAD` or `git diff
-            --name-only HEAD~1 HEAD` to find them). Apply every
+            The previous session's edits are uncommitted in the
+            working tree. Run `git status --porcelain` to list the
+            modified and new files, then run /docs-review over every
+            hand-written docs file among them (skip the
+            auto-generated paths listed below). Apply every
             actionable fix per the skill's standard guidance.
 
             Project dependencies are already installed by an earlier
@@ -975,10 +1033,9 @@ jobs:
             here; if a lint command appears to require a fresh install,
             it does not. Do not append `2>&1` or chain with `&&`: that
             splits the command into parts the allowlist no longer
-            matches and the call is denied. Do not defer formatting to
-            CI, since the lint and format checks do not run on commits
-            pushed by this bot account. Format your edits in this
-            session.
+            matches and the call is denied. Format your edits in this
+            session and leave them uncommitted; a later workflow step
+            commits them.
 
             If you spot a factual concern, re-verify against the
             local clone at ${{ steps.clone.outputs.scratch_dir }}
@@ -989,12 +1046,12 @@ jobs:
 
             Do NOT re-run /upstream-release-docs. Do NOT touch files
             under docs/toolhive/reference/api-endpoints/,
-            docs/platform/reference/enterprise-manager-api/,
+            docs/enterprise/reference/apis/enterprise-manager/,
             docs/toolhive/reference/registry-api-endpoints/,
-            docs/connector-gateway/reference/api-endpoints/,
-            docs/ai-gateway/reference/api-endpoints/,
+            docs/enterprise/reference/apis/connector-gateway/,
+            docs/enterprise/ai-gateway/legacy/management-api/,
             static/api-specs/, docs/toolhive/reference/cli/,
-            docs/toolhive/reference/helm/ and docs/platform/reference/helm/,
+            docs/toolhive/reference/helm/ and docs/enterprise/reference/helm/,
             or any CRD pages dirs (${{ steps.crd_pages.outputs.dirs }}) --
             those are regenerated from release assets and aren't yours to edit.
 
@@ -1003,32 +1060,22 @@ jobs:
             handed off to the next workflow step, not part of the
             docs.
 
-      # claude-code-action works in a sibling scratch checkout (the
-      # .claude-pr/ dir we gitignore) and pushes commits to origin
-      # directly, without advancing the outer workflow checkout's
-      # HEAD. Without an explicit sync, every subsequent step that
-      # reads local git state (skill_commits counter, autofix's git
-      # diff) sees stale HEAD at the pre-skill SHA -- which is what
-      # caused PR #780's "skill_commits=0 despite a real skill
-      # commit" + unformatted files landing on CI unformatted.
-      #
-      # Fetch + fast-forward-merge origin so local HEAD reflects
-      # whatever the skill pushed. Fail loudly on fetch or merge
-      # errors -- silently continuing on stale HEAD reintroduces
-      # the exact skill_commits=0 + autofix-skips-files bugs this
-      # step is meant to prevent. Gated on skill_gen success; if
-      # gen didn't run, there's nothing for the skill to have
-      # pushed and this step is skipped.
-      # A no-op fast-forward (local already at origin, e.g. skill
-      # made no commits) exits 0 cleanly.
-      - name: Sync local branch with skill-pushed commits
-        if: always() && steps.skill_gen.conclusion == 'success'
+      # Claude embeds its session token in origin. Clear it before later steps.
+      - name: Clear session Git credentials
+        if: always() && steps.review_token.outcome == 'success'
+        run: git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
+
+      - name: Post editorial report
+        if: always() && steps.eff.outputs.number != '' && (steps.skill_review.outcome == 'success' || steps.skill_review.outcome == 'failure')
+        continue-on-error: true
         env:
-          HEAD_REF: ${{ steps.eff.outputs.head_ref }}
-        run: |
-          git fetch origin "$HEAD_REF" --quiet
-          git merge --ff-only "origin/$HEAD_REF"
-          echo "Local HEAD after sync: $(git rev-parse HEAD)"
+          REPORTER: ${{ steps.session_reporter.outputs.path }}
+          EXECUTION_FILE: ${{ steps.skill_review.outputs.execution_file }}
+          PR_NUMBER: ${{ steps.eff.outputs.number }}
+          SESSION: editorial
+          SESSION_OUTCOME: ${{ steps.skill_review.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node "$REPORTER"
 
       # Mirror of skill_gen_stats for skill_review. Reads the same
       # canonical log path, which skill_review overwrote on exit.
@@ -1049,7 +1096,10 @@ jobs:
           if [ -f "$LOG" ]; then
             TURNS=$(jq -r '[.. | .num_turns? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
             COST=$(jq -r '[.. | .total_cost_usd? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
-            DENIALS=$(jq -r '[.. | .permission_denials_count? // empty] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            # The log holds the raw result message, whose
+            # permission_denials is an array of denied tool calls.
+            DENIALS=$(jq -r '[.. | .permission_denials? | arrays | length] | last // 0' "$LOG" 2>/dev/null || echo 0)
+            DENIED_TOOLS=$(jq -r '[.. | .permission_denials? | arrays | .[].tool_name] | group_by(.) | map("\(.[0]) x\(length)") | join(", ")' "$LOG" 2>/dev/null || true)
           else
             TURNS=0
             COST=0
@@ -1062,26 +1112,9 @@ jobs:
             echo "denials=$DENIALS"
           } >> "$GITHUB_OUTPUT"
           echo "skill_review stats: turns=$TURNS cost=\$$COST_FMT denials=$DENIALS"
-
-      # Count the commits the skill itself added between pre_skill
-      # and now. Zero commits means skill_gen and skill_review both
-      # concluded there was nothing to change -- e.g. because main
-      # already has the content for this release (a re-run or test
-      # after the same content was merged via a different PR), or
-      # because the release genuinely had no doc-relevant impact
-      # but the skill didn't produce NO_CHANGES.md. Either way the
-      # resulting PR is silent and reviewers can't tell that from
-      # a successful run with content -- we emit a visible note in
-      # the PR body when this is the case.
-      - name: Count skill commits
-        id: skill_commits
-        if: always() && steps.skill_gen.conclusion == 'success'
-        env:
-          BASELINE_SHA: ${{ steps.pre_skill.outputs.sha }}
-        run: |
-          COUNT=$(git rev-list "$BASELINE_SHA..HEAD" --count)
-          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
-          echo "Skill produced $COUNT commit(s) between pre_skill and now."
+          if [ -n "${DENIED_TOOLS:-}" ]; then
+            echo "::warning::skill_review denied tool calls: $DENIED_TOOLS"
+          fi
 
       # Auto-apply the same formatters the project's pre-commit hook
       # runs. The skill's sandbox doesn't include npm run
@@ -1099,17 +1132,44 @@ jobs:
           npm run prettier:fix
           npm run eslint:fix || \
             echo "::warning::eslint --fix reported non-zero; proceeding."
-          if git diff --quiet; then
-            echo "No formatting changes needed."
-          else
-            git add -A
-            git commit -m "Apply prettier and eslint fixups to skill output"
+
+      # The sessions have no git write tools, so their edits are
+      # uncommitted. Stage changes (including new files and deletions)
+      # only under the paths a release session legitimately edits.
+      # Revert tracked edits anywhere else and leave other new files
+      # out, with a warning: the sessions read untrusted upstream
+      # content, and the later `git add -u` steps must only pick up
+      # pin_files edits. The count drives the PR body's "Hand-written
+      # changes" cell and silent-run note. Runs before pin_files so
+      # those edits don't count.
+      - name: Stage session edits
+        id: skill_content
+        if: always() && steps.skill_gen.conclusion == 'success'
+        run: |
+          git add -A -- docs static/img sidebars.ts vercel.json scripts/lib/crd-intros.mjs
+          REVERTED=$(git diff --name-only)
+          if [ -n "$REVERTED" ]; then
+            echo "::warning::Reverting session edits outside the allowed paths: $(printf '%s' "$REVERTED" | paste -sd, -)"
+            git diff --name-only -z | xargs -0 git restore --worktree --
           fi
+          STRAY=$(git ls-files --others --exclude-standard)
+          if [ -n "$STRAY" ]; then
+            echo "::warning::Not committing new files outside the allowed paths: $(printf '%s' "$STRAY" | paste -sd, -)"
+          fi
+          FILES=$(git diff --cached --name-only)
+          COUNT=$(printf '%s' "$FILES" | grep -c . || true)
+          {
+            echo "count=$COUNT"
+            echo "files<<FILES_EOF"
+            printf '%s\n' "$FILES"
+            echo "FILES_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Staged $COUNT session-edited file(s)."
 
       - name: Capture skill signal files
         id: signals
         env:
-          BASELINE_SHA: ${{ steps.pre_skill.outputs.sha }}
+          SKILL_FILES: ${{ steps.skill_content.outputs.files }}
         run: |
           # GAPS.md / NO_CHANGES.md / SUMMARY.md filenames and their
           # repo-root location are a contract with the skill. The skill's
@@ -1131,20 +1191,12 @@ jobs:
             rm SUMMARY.md
           fi
 
-          # Fallback summary from skill-authored commit titles when
-          # the skill didn't write SUMMARY.md. Extracted from the
-          # range between the pre-skill baseline and HEAD so it
-          # captures the skill's commits only (refresh commit is
-          # before the baseline). Each line is pre-formatted as a
+          # Fallback summary from the staged file list when the skill
+          # didn't write SUMMARY.md. Each line is pre-formatted as a
           # markdown bullet so downstream just has to echo.
-          COMMIT_FALLBACK=""
-          if [ -z "$SUMMARY_BODY" ] && [ -n "$BASELINE_SHA" ]; then
-            # Raw "<sha> <subject>" lines; awk reformats each as a
-            # markdown bullet with the short SHA in backticks.
-            # Backticks via awk's \x60 to avoid shellcheck SC2016
-            # on a single-quoted git-log format string.
-            COMMIT_FALLBACK=$(git log --reverse --format='%h %s' "$BASELINE_SHA..HEAD" 2>/dev/null | \
-              awk '{ sha=$1; sub("^" sha " *", ""); printf "- %s (\x60%s\x60)\n", $0, sha }' || true)
+          FILE_FALLBACK=""
+          if [ -z "$SUMMARY_BODY" ] && [ -n "${SKILL_FILES//[[:space:]]/}" ]; then
+            FILE_FALLBACK=$(printf '%s\n' "$SKILL_FILES" | awk 'NF { printf "- \x60%s\x60\n", $0 }')
           fi
 
           # Build full markdown fragments here so the PR body edit
@@ -1170,17 +1222,17 @@ jobs:
             echo "GAPS_EOF"
 
             # summary_block carries either the skill's hand-written
-            # SUMMARY.md body, or the commit-title fallback when the
+            # SUMMARY.md body, or the file-list fallback when the
             # skill didn't write one. Empty when neither applies
             # (e.g. silent run / NO_CHANGES case). The Augment step
             # renders a "Summary of changes" section iff non-empty.
             echo "summary_block<<SUMMARY_EOF"
             if [ -n "$SUMMARY_BODY" ]; then
               echo "$SUMMARY_BODY"
-            elif [ -n "$COMMIT_FALLBACK" ]; then
-              echo "_Auto-generated from commit titles -- skill did not write SUMMARY.md._"
+            elif [ -n "$FILE_FALLBACK" ]; then
+              echo "_Changed files listed automatically -- skill did not write SUMMARY.md._"
               echo ""
-              echo "$COMMIT_FALLBACK"
+              echo "$FILE_FALLBACK"
             fi
             echo "SUMMARY_EOF"
           } >> "$GITHUB_OUTPUT"
@@ -1204,30 +1256,41 @@ jobs:
           PROJECT_ID: ${{ steps.detect.outputs.id }}
           CRD_PAGES_DIRS: ${{ steps.crd_pages.outputs.dirs }}
         run: |
-          git add -A
+          # Tracked only: the staging step already reverted other
+          # session edits, so this picks up pin_files edits.
+          git add -u
           # Always watch: CLI reference (toolhive only) and all static/api-specs/.
           # Plus any CRD pages dirs declared in the project's crds: config.
           DIFF_ARGS=()
           [ "$PROJECT_ID" = "toolhive" ] && DIFF_ARGS+=('docs/toolhive/reference/cli/')
           DIFF_ARGS+=('static/api-specs/')
-          DIFF_ARGS+=('docs/toolhive/reference/api-endpoints/' 'docs/platform/reference/enterprise-manager-api/' 'docs/toolhive/reference/registry-api-endpoints/' 'docs/connector-gateway/reference/api-endpoints/' 'docs/ai-gateway/reference/api-endpoints/')
+          DIFF_ARGS+=('docs/toolhive/reference/api-endpoints/' 'docs/enterprise/reference/apis/enterprise-manager/' 'docs/toolhive/reference/registry-api-endpoints/' 'docs/enterprise/reference/apis/connector-gateway/' 'docs/enterprise/ai-gateway/legacy/management-api/')
           # Helm pages are generated by the refresh step, like CLI references.
-          DIFF_ARGS+=('docs/toolhive/reference/helm/' 'docs/platform/reference/helm/')
+          DIFF_ARGS+=('docs/toolhive/reference/helm/' 'docs/enterprise/reference/helm/')
           for dir in $CRD_PAGES_DIRS; do
             DIFF_ARGS+=("${dir}/")
           done
           TOUCHED=$(git diff --cached --name-only -- "${DIFF_ARGS[@]}" | paste -sd, - || true)
           echo "touched=$TOUCHED" >> "$GITHUB_OUTPUT"
 
+      - name: Get final publication token from OctoSTS
+        id: publication_token
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: stacklok/docs-website
+          identity: upstream-release-docs
+          domain: octo-sts.stacklok.dev
+
       - name: Commit and push
         id: push
         env:
+          GH_TOKEN: ${{ steps.publication_token.outputs.token }}
           PROJECT_ID: ${{ steps.detect.outputs.id }}
           NEW_TAG: ${{ steps.detect.outputs.new_tag }}
           HEAD_REF: ${{ steps.eff.outputs.head_ref }}
         run: |
-          # Stage any skill content and add a content commit if non-empty.
-          git add -A
+          # Commit the staged session edits plus pin_files changes.
+          git add -u
           if ! git diff --cached --quiet; then
             git commit -m "Add upstream-release-docs content for $PROJECT_ID $NEW_TAG"
           else
@@ -1249,7 +1312,7 @@ jobs:
               echo "::error::Rebase of local commits onto origin/$HEAD_REF hit conflicts. Resolve manually on the PR branch."
               exit 1
             }
-            git push origin "HEAD:$HEAD_REF"
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:$HEAD_REF"
           fi
 
       # Reviewer assignment is deliberately at the end of the job (not
@@ -1319,7 +1382,7 @@ jobs:
           OWNER: ${{ steps.reviewers.outputs.owner }}
           OWNER_ASSIGNED: ${{ steps.reviewers.outputs.owner_assigned }}
           OWNER_SOURCE: ${{ steps.release_meta.outputs.owner_source }}
-          SKILL_COMMIT_COUNT: ${{ steps.skill_commits.outputs.count }}
+          SKILL_FILE_COUNT: ${{ steps.skill_content.outputs.count }}
           GEN_CONCLUSION: ${{ steps.skill_gen.conclusion }}
           REVIEW_CONCLUSION: ${{ steps.skill_review.conclusion }}
           GEN_TURNS: ${{ steps.skill_gen_stats.outputs.turns }}
@@ -1338,6 +1401,7 @@ jobs:
       - name: Flip PR to ready for review
         if: success() && steps.eff.outputs.number != ''
         env:
+          GH_TOKEN: ${{ steps.publication_token.outputs.token }}
           PR_NUMBER: ${{ steps.eff.outputs.number }}
         run: |
           IS_DRAFT=$(gh pr view "$PR_NUMBER" --json isDraft --jq .isDraft)
@@ -1348,13 +1412,8 @@ jobs:
             echo "PR #$PR_NUMBER is already ready for review; nothing to do."
           fi
 
-      # Post-run summary for workflow_dispatch, mirroring the pre-run
-      # placeholder comment above. Gives reviewers a single point in
-      # the PR timeline that says "here's what happened, and where to
-      # see the full report" without them having to hunt through the
-      # Actions tab. Skipped on pull_request runs where claude-code-
-      # action already posts its own completion comment.
-      - name: Post skill-completed summary (workflow_dispatch only)
+      # Mirror the pre-run comment with a link to the final report.
+      - name: Post skill-completed summary
         if: always() && github.event_name == 'workflow_dispatch' && steps.eff.outputs.number != ''
         env:
           PR_NUMBER: ${{ steps.eff.outputs.number }}
