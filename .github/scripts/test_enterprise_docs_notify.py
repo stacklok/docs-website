@@ -13,7 +13,7 @@ from post_autogen_docs_slack import build_message
 
 
 class EnterpriseDocsNotificationTests(unittest.TestCase):
-    def compose(self, labels, *, stable=False, event="pull_request_target", comment=None, draft=None, author="app/stacklok-octosts", review_requests=()):
+    def compose(self, labels, *, stable=False, event="pull_request_target", comment=None, draft=None, author="app/stacklok-octosts", review_requests=(), content=False):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/enterprise-docs-notify.yml").read_text()
         step = workflow.split("      - name: Resolve PR and compose notification\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      # Only the deterministic", 1)[0])
@@ -23,7 +23,8 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
             "reviewRequests": list(review_requests),
             "baseRefName": "main", "headRefName": "sep/references-v0.26.0",
             "isCrossRepository": False, "isDraft": (not stable) if draft is None else draft, "state": "OPEN",
-            "body": "<!-- sep-docs-stage: stable -->" if stable else "<!-- sep-docs-stage: beta -->",
+            "body": ("<!-- sep-docs-stage: stable -->" if stable else "<!-- sep-docs-stage: beta -->")
+                    + ("\n<!-- sep-docs-content:start -->\nDrafted.\n<!-- sep-docs-content:end -->" if content else ""),
             "labels": [{"name": label} for label in labels],
             "url": "https://github.com/stacklok/docs-website/pull/1317",
         }
@@ -53,6 +54,32 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         self.assertLess(message.index("Merge only after"), message.index("Auto-generated API"))
         self.assertIn("*Owner:* @release-owner", message)
         self.assertNotIn("Target: 2 business days", message)
+
+    def test_reference_notification_does_not_mention_drafted_content(self):
+        content = self.compose(["autogen-docs"], review_requests=[{"__typename": "User", "login": "contributor"}])
+        message = build_message(content, content["pr_url"], {})
+        self.assertNotIn("drafted content", message)
+        self.assertNotIn("AI-drafted", message)
+        self.assertIn("*Owners:* @release-owner @contributor", message)
+
+    def test_beta_content_notification_points_reviewers_at_the_drafted_content(self):
+        content = self.compose(["autogen-docs"], content=True, review_requests=[{"__typename": "User", "login": "contributor"}])
+        message = build_message(content, content["pr_url"], {"contributor": "U456"})
+        self.assertIn("Merge only after Stacklok Enterprise v0.26.0 has been promoted to the Stable channel.", message)
+        self.assertIn("merging publishes the references and drafted content", message)
+        self.assertIn("AI-drafted guide content for this release is included", message)
+        self.assertIn("before Stable.", message)
+        self.assertIn("*Owner:* @release-owner", message)
+        self.assertIn("*Also review:*\n• <@U456> - review and refine the docs for your changes", message)
+        self.assertNotIn("any of you can review and merge", message)
+
+    def test_stable_content_notification_asks_for_review_before_merging(self):
+        content = self.compose(["autogen-docs"], stable=True, event="issue_comment", content=True)
+        message = build_message(content, content["pr_url"], {})
+        self.assertIn("is live on Stable", message)
+        self.assertIn("Merge after reviewing the references and drafted content", message)
+        self.assertIn("before merging.", message)
+        self.assertNotIn("before Stable.", message)
 
     def test_stable_comment_announces_ready_pr(self):
         content = self.compose(["autogen-docs"], stable=True, event="issue_comment")
