@@ -1,7 +1,8 @@
 // Generate API references from release-synchronized specifications.
 // Source specifications remain release artifacts; normalize copies for rendering.
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import YAML from 'yaml';
 import { openapiSets } from './lib/openapi-sets.mjs';
 
@@ -37,7 +38,25 @@ for (const {
 }
 const cli = 'node_modules/@docusaurus/core/bin/docusaurus.mjs';
 for (const command of ['clean-api-docs', 'gen-api-docs']) {
-  execFileSync(process.execPath, [cli, command, 'all'], { stdio: 'inherit' });
+  const result = spawnSync(process.execPath, [cli, command, 'all'], {
+    encoding: 'utf8',
+    stdio: ['inherit', 'pipe', 'inherit'],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    process.stdout.write(result.stdout);
+    throw new Error(`${command} failed (${result.signal ?? result.status}).`);
+  }
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (
+      line &&
+      !/^(Successfully created|Cleanup succeeded for) "/.test(
+        stripVTControlCharacters(line)
+      )
+    ) {
+      console.log(line);
+    }
+  }
 }
 
 // The upstream templates emit whitespace-only lines and trailing blank lines.
@@ -49,3 +68,5 @@ for (const { outputDir: directory } of openapiSets) {
     fs.writeFileSync(file, `${content.replace(/[ \t]+$/gm, '').trimEnd()}\n`);
   }
 }
+
+console.log(`Generated OpenAPI references for ${openapiSets.length} APIs.`);
