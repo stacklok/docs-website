@@ -455,22 +455,22 @@ account's ID, `subjects.user` holds the verified token's `sub`, and
 
 Each component writes audit events to standard output next to its application
 logs. Filter on `"logger":"audit"` and `"msg":"audit_event"` so only audit
-records reach your SIEM. Collect them from container output: the components
-don't export audit events over OpenTelemetry Protocol (OTLP) logs. To join an
-event to its trace, use `metadata.extra.trace_id`.
+records reach your SIEM, and use the `component` field to tell the components
+apart. Collect them from container output: the components don't export audit
+events over OpenTelemetry Protocol (OTLP) logs. AI Gateway and Connector Gateway
+events carry a trace ID when the request has one. To join those events to their
+traces, use `metadata.extra.trace_id`.
 
-Adapt hostnames, credentials, and namespaces in these examples for your
+These examples collect audit events from every component in the release
+namespace, `<NAMESPACE>`. Adapt hostnames, credentials, and namespaces for your
 environment.
 
 ### Fluent Bit to Splunk
 
-<Tabs groupId="gateway">
-<TabItem value="ai-gateway" label="AI Gateway" default>
-
 ```conf
 [INPUT]
     Name              tail
-    Path              /var/log/containers/*<NAMESPACE>*.log
+    Path              /var/log/containers/*_<NAMESPACE>_*.log
     multiline.parser  docker, cri
     Tag               kube.audit.*
     Refresh_Interval  5
@@ -495,55 +495,14 @@ environment.
     Port          8088
     Splunk_Token  ${SPLUNK_HEC_TOKEN}
     TLS           On
-    event_source  aigw-audit
-    event_index   aigw_audit
+    event_source  stacklok-audit
+    event_index   stacklok_audit
 ```
 
 A record passes the `grep` filter only when both `Regex` rules match, so the
 filter works whatever order the two keys appear in.
 
-</TabItem>
-<TabItem value="connector-gateway" label="Connector Gateway">
-
-```conf
-[INPUT]
-    Name              tail
-    Path              /var/log/containers/*connector-gateway*_stacklok-system_*.log
-    multiline.parser  docker, cri
-    Tag               kube.cgw-audit.*
-    Refresh_Interval  5
-
-[FILTER]
-    Name    grep
-    Match   kube.cgw-audit.*
-    Regex   log "logger":"audit"
-    Regex   log "msg":"audit_event"
-
-[FILTER]
-    Name          parser
-    Match         kube.cgw-audit.*
-    Key_Name      log
-    Parser        json
-    Reserve_Data  On
-
-[OUTPUT]
-    Name          splunk
-    Match         kube.cgw-audit.*
-    Host          <SPLUNK_HEC_HOST>
-    Port          8088
-    Splunk_Token  ${SPLUNK_HEC_TOKEN}
-    TLS           On
-    event_source  connector-gateway-audit
-    event_index   connector_gateway_audit
-```
-
-</TabItem>
-</Tabs>
-
 ### Fluent Bit to Elastic
-
-<Tabs groupId="gateway">
-<TabItem value="ai-gateway" label="AI Gateway" default>
 
 Keep the input and both filters from the Splunk example above, which tag records
 `kube.audit.*`, and swap the output. The `Match` value has to be that same tag,
@@ -551,45 +510,20 @@ or the output receives nothing:
 
 ```conf
 [OUTPUT]
-    Name            es
-    Match           kube.audit.*
-    Host            <ELASTICSEARCH_HOST>
-    Port            9200
-    HTTP_User       ${ES_USER}
-    HTTP_Passwd     ${ES_PASSWORD}
-    tls             On
-    Logstash_Format On
-    Logstash_Prefix aigw-audit
-    Replace_Dots    On
-```
-
-</TabItem>
-<TabItem value="connector-gateway" label="Connector Gateway">
-
-Keep the input and both filters from the Splunk example, which tag records
-`kube.cgw-audit.*`, and swap the output. The `Match` value must be that same
-tag:
-
-```conf
-[OUTPUT]
-    Name             es
-    Match            kube.cgw-audit.*
-    Host             <ELASTIC_HOST>
-    Port             9200
-    HTTP_User        <ELASTIC_USER>
-    HTTP_Passwd      ${ELASTIC_PASSWORD}
-    tls              On
-    Index            connector-gateway-audit
+    Name               es
+    Match              kube.audit.*
+    Host               <ELASTICSEARCH_HOST>
+    Port               9200
+    HTTP_User          ${ES_USER}
+    HTTP_Passwd        ${ES_PASSWORD}
+    tls                On
+    Logstash_Format    On
+    Logstash_Prefix    stacklok-audit
+    Replace_Dots       On
     Suppress_Type_Name On
 ```
 
-</TabItem>
-</Tabs>
-
 ### Promtail to Loki
-
-<Tabs groupId="gateway">
-<TabItem value="ai-gateway" label="AI Gateway" default>
 
 Promtail's `match` stage selects on labels, so this pipeline promotes `logger`
 and `msg` to labels, drops every line that isn't an audit record, then removes
@@ -597,7 +531,7 @@ those two labels.
 
 ```yaml
 scrape_configs:
-  - job_name: aigw-audit
+  - job_name: stacklok-audit
     kubernetes_sd_configs:
       - role: pod
     relabel_configs:
@@ -641,54 +575,7 @@ On nodes that use the Docker runtime, replace `cri: {}` with `docker: {}`.
 Promtail has reached end of life. For new installs, use Grafana Alloy, which
 converts this configuration with `alloy convert --source-format=promtail`.
 
-</TabItem>
-<TabItem value="connector-gateway" label="Connector Gateway">
-
-```yaml
-scrape_configs:
-  - job_name: connector-gateway-audit
-    kubernetes_sd_configs:
-      - role: pod
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_namespace]
-        regex: stacklok-system
-        action: keep
-      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
-        regex: connector-gateway
-        action: keep
-      - target_label: job
-        replacement: connector-gateway-audit
-    pipeline_stages:
-      - cri: {}
-      - json:
-          expressions:
-            logger: logger
-            msg: msg
-            type: type
-            outcome: outcome
-      - labels:
-          logger:
-          msg:
-      - match:
-          selector: '{logger!="audit"}'
-          action: drop
-      - match:
-          selector: '{msg!="audit_event"}'
-          action: drop
-      - labeldrop:
-          - logger
-          - msg
-      - labels:
-          type:
-          outcome:
-```
-
-</TabItem>
-</Tabs>
-
 ### Vector to Kafka
-
-This example and the next select audit events from every component.
 
 ```yaml
 sources:
@@ -700,6 +587,7 @@ transforms:
   parse_json:
     type: remap
     inputs: [kubernetes_logs]
+    drop_on_error: true
     source: |
       . = parse_json!(.message)
       if .logger != "audit" || .msg != "audit_event" { abort }
@@ -709,7 +597,7 @@ sinks:
     type: kafka
     inputs: [parse_json]
     bootstrap_servers: '<KAFKA_BROKERS>'
-    topic: aigw-audit
+    topic: stacklok-audit
     encoding:
       codec: json
     compression: snappy
