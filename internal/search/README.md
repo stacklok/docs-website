@@ -98,7 +98,7 @@ propose configuration changes in this repository.
    configuration. Restore the managed crawler key in the console.
 3. Preview extraction for these pages:
    - `https://docs.stacklok.com/toolhive/reference/crds/virtualmcpserver`
-   - `https://docs.stacklok.com/platform/enterprise-platform/enterprise-manager-api`
+   - `https://docs.stacklok.com/enterprise/reference/apis/enterprise-manager`
    - `https://docs.stacklok.com/toolhive/reference/api`
    - A regular how-to page, such as
      `https://docs.stacklok.com/toolhive/guides-k8s/quickstart`

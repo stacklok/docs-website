@@ -534,196 +534,192 @@ const mcpSidebar: SidebarsConfig[string] = [
   },
 ];
 
-const platformSidebar: SidebarsConfig[string] = [
-  'platform/index',
-  'platform/enterprise-console/index',
+const enterpriseSidebar: SidebarsConfig[string] = [
+  'enterprise/index',
+  'enterprise/architecture',
+  'enterprise/compare-editions',
 
   {
     type: 'html',
-    value: 'Set up the platform',
+    value: 'Get started',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'enterprise/get-started/try-locally',
+  'enterprise/get-started/first-model-request',
+  'enterprise/get-started/first-connector',
+
+  {
+    type: 'html',
+    value: 'Install',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'enterprise/install/index',
+  'enterprise/install/plan-deployment',
+  'enterprise/install/identity-provider',
+  'enterprise/install/install-with-helm',
+  {
+    type: 'category',
+    label: 'Add components',
+    items: [
+      {
+        type: 'category',
+        label: 'Registry Server',
+        link: {
+          type: 'doc',
+          id: 'enterprise/install/registry-server',
+        },
+        items: ['enterprise/install/registry-server-and-connector-catalog'],
+      },
+      'enterprise/install/ai-gateway',
+      'enterprise/install/connector-gateway',
+    ],
+  },
+  {
+    type: 'category',
+    label: 'Other install options',
+    items: [
+      'enterprise/install/airgap-install',
+      'enterprise/install/suse-rancher',
+      'enterprise/install/distributed-deployments',
+      'enterprise/install/verify-artifacts',
+      'enterprise/install/legacy/configure-ai-gateway',
+    ],
+  },
+  'enterprise/install/advanced-configuration',
+
+  {
+    type: 'html',
+    value: 'Manage users and access',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'enterprise/users-and-access/console',
+  'enterprise/users-and-access/users-and-groups',
+  {
+    type: 'category',
+    label: 'Provision users',
+    items: [
+      'enterprise/users-and-access/scim-provisioning',
+      'enterprise/users-and-access/okta-directory-sync',
+    ],
+  },
+  'enterprise/users-and-access/service-accounts',
+  'enterprise/users-and-access/virtual-api-keys',
+  'enterprise/users-and-access/roll-out',
+
+  {
+    type: 'html',
+    value: 'Platform capabilities',
     className: 'sidebar-title',
     defaultStyle: false,
   },
 
   {
     type: 'category',
-    label: 'Platform setup',
-    link: {
-      type: 'doc',
-      id: 'platform/enterprise-platform/index',
-    },
+    label: 'AI Gateway',
+    link: { type: 'doc', id: 'enterprise/ai-gateway/index' },
     items: [
       {
         type: 'category',
-        label: 'Deploy the platform',
-        link: { type: 'doc', id: 'platform/enterprise-platform/deployment' },
-        items: ['platform/enterprise-platform/deploy-suse-rancher'],
+        label: 'Model providers',
+        link: { type: 'doc', id: 'enterprise/ai-gateway/providers-and-models' },
+        items: ['enterprise/ai-gateway/vertex-workload-identity'],
       },
-      'platform/enterprise-platform/distributed-deployments',
-      'platform/enterprise-platform/airgap-install',
-      'platform/enterprise-platform/verify-artifacts',
-      'platform/enterprise-platform/configure-registry-server',
-      'platform/enterprise-platform/configure-identity',
-      'platform/enterprise-platform/configure-ai-gateway',
-      'platform/enterprise-platform/configure-connector-gateway',
-      'platform/enterprise-platform/roll-out-gateway-clients',
+      'enterprise/ai-gateway/manage-models',
+      'enterprise/ai-gateway/model-routing',
+      'enterprise/ai-gateway/control-model-access',
+      'enterprise/ai-gateway/budgets-and-pricing',
       {
         type: 'category',
-        label: 'Helm values',
-        link: { type: 'doc', id: 'platform/reference/helm/index' },
+        label: 'Guardrails',
         items: [
-          'platform/reference/helm/platform',
-          'platform/reference/helm/console',
-          'platform/reference/helm/enterprise-manager',
-          'platform/reference/helm/toolhive-operator',
-          'platform/reference/helm/toolhive-operator-crds',
-          'platform/reference/helm/registry-server',
-          {
-            type: 'doc',
-            id: 'platform/reference/helm/ai-gateway-operator',
-            label: 'Legacy AI Gateway operator',
-          },
-          {
-            type: 'doc',
-            id: 'platform/reference/helm/ai-gateway-operator-crds',
-            label: 'Legacy AI Gateway operator CRDs',
-          },
-          'platform/reference/helm/connector-gateway',
-          {
-            type: 'doc',
-            id: 'platform/reference/helm/ai-gateway',
-            label: 'AI Gateway',
-          },
+          'enterprise/ai-gateway/prompt-injection-screening',
+          'enterprise/ai-gateway/pci-pii-controls',
+          'enterprise/ai-gateway/policy-webhooks',
         ],
       },
-      'platform/enterprise-platform/api-reference',
-      'platform/enterprise-platform/enterprise-manager-api',
+      'enterprise/ai-gateway/kubernetes-workloads',
+      'enterprise/ai-gateway/migrate-to-model-catalog',
+      'enterprise/ai-gateway/migrate-from-legacy',
+      {
+        type: 'category',
+        label: 'Legacy gateway',
+        link: { type: 'doc', id: 'enterprise/ai-gateway/legacy/index' },
+        items: [
+          'enterprise/ai-gateway/legacy/providers-and-models',
+          'enterprise/ai-gateway/legacy/model-routing',
+          'enterprise/ai-gateway/legacy/budget-enforcement',
+          'enterprise/ai-gateway/legacy/prompt-injection-screening',
+          'enterprise/ai-gateway/legacy/pci-pii-controls',
+          'enterprise/ai-gateway/legacy/forward-audit-logs',
+          'enterprise/ai-gateway/legacy/telemetry',
+          'enterprise/ai-gateway/legacy/api-reference',
+        ],
+      },
     ],
-  },
-
-  {
-    type: 'html',
-    value: 'Govern the platform',
-    className: 'sidebar-title',
-    defaultStyle: false,
   },
 
   {
     type: 'category',
-    label: 'Identity and directory',
-    link: {
-      type: 'doc',
-      id: 'platform/enterprise-directory/index',
-    },
+    label: 'Connector Gateway',
+    link: { type: 'doc', id: 'enterprise/connector-gateway/index' },
     items: [
-      'platform/enterprise-directory/users-and-groups',
-      'platform/enterprise-directory/scim-provisioning',
-      'platform/enterprise-directory/okta-directory-sync',
-      'platform/enterprise-directory/service-accounts',
-      'platform/enterprise-directory/virtual-api-keys',
+      {
+        type: 'category',
+        label: 'Connectors',
+        link: { type: 'doc', id: 'enterprise/connector-gateway/connectors' },
+        items: [
+          'enterprise/connector-gateway/connector-authentication',
+          'enterprise/connector-gateway/managed-secrets',
+          'enterprise/connector-gateway/identity-providers',
+        ],
+      },
+      'enterprise/connector-gateway/connector-policies',
+      'enterprise/connector-gateway/policy-webhooks',
+      'enterprise/connector-gateway/microsoft-365-copilot',
+      'enterprise/connector-gateway/support-connector-access',
+      'enterprise/connector-gateway/kubernetes-workloads',
+      'enterprise/connector-gateway/tool-usage',
     ],
   },
 
+  'enterprise/skills',
+
+  {
+    type: 'html',
+    value: 'ToolHive in Stacklok Enterprise',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
+
+  'enterprise/toolhive/index',
+  'enterprise/toolhive/stacklok-cli',
+  {
+    type: 'category',
+    label: 'Client policies',
+    link: { type: 'doc', id: 'enterprise/toolhive/client-policies/index' },
+    items: [
+      'enterprise/toolhive/client-policies/registry',
+      'enterprise/toolhive/client-policies/non-registry-servers',
+      'enterprise/toolhive/client-policies/telemetry',
+      'enterprise/toolhive/client-policies/ca-certificate',
+      'enterprise/toolhive/client-policies/build-env',
+      'enterprise/toolhive/client-policies/degraded-mode',
+    ],
+  },
   {
     type: 'category',
     label: 'Enterprise authorization',
-    link: {
-      type: 'doc',
-      id: 'platform/enterprise-authz/index',
-    },
+    link: { type: 'doc', id: 'enterprise/toolhive/authorization/index' },
     items: [
-      'platform/enterprise-authz/intro',
-      'platform/enterprise-authz/quickstart-entra',
-      'platform/enterprise-authz/namespace-self-service',
+      'enterprise/toolhive/authorization/quickstart-entra',
+      'enterprise/toolhive/authorization/namespace-self-service',
     ],
-  },
-
-  {
-    type: 'category',
-    label: 'Enterprise Manager',
-    link: {
-      type: 'doc',
-      id: 'platform/enterprise-manager/index',
-    },
-    items: [
-      'platform/enterprise-manager/intro',
-      'platform/enterprise-manager/configure',
-      {
-        type: 'category',
-        label: 'Policies',
-        link: {
-          type: 'doc',
-          id: 'platform/enterprise-manager/policies/index',
-        },
-        items: [
-          'platform/enterprise-manager/policies/registry',
-          'platform/enterprise-manager/policies/non-registry-servers',
-          'platform/enterprise-manager/policies/telemetry',
-          'platform/enterprise-manager/policies/ca-certificate',
-          'platform/enterprise-manager/policies/build-env',
-        ],
-      },
-      'platform/enterprise-manager/degraded-mode',
-      'platform/enterprise-manager/skills',
-    ],
-  },
-
-  enterpriseCrdSidebar,
-
-  {
-    type: 'html',
-    value: 'Operate the platform',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-
-  'platform/enterprise-cli/index',
-  'platform/reference/metrics',
-
-  {
-    type: 'html',
-    value: 'Concepts',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-
-  'platform/concepts/two-group-models',
-  'platform/concepts/registry-server-and-connector-catalog',
-];
-
-const connectorGatewaySidebar: SidebarsConfig[string] = [
-  {
-    type: 'doc',
-    id: 'connector-gateway/index',
-    className: 'enterprise-only enterprise-only--tooltip-below',
-  },
-  'connector-gateway/quickstart',
-
-  {
-    type: 'html',
-    value: 'Configure and secure',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-  'connector-gateway/connectors',
-  'connector-gateway/managed-secrets',
-  'connector-gateway/identity-providers',
-  'connector-gateway/connector-authentication',
-  'connector-gateway/connector-policies',
-  'connector-gateway/policy-webhooks',
-
-  {
-    type: 'html',
-    value: 'Roll out and support',
-    className: 'sidebar-title',
-    defaultStyle: false,
-  },
-  'connector-gateway/microsoft-365-copilot',
-  'connector-gateway/support-connector-access',
-  {
-    type: 'doc',
-    id: 'connector-gateway/kubernetes-workloads',
-    label: 'Kubernetes workloads',
   },
 
   {
@@ -732,146 +728,60 @@ const connectorGatewaySidebar: SidebarsConfig[string] = [
     className: 'sidebar-title',
     defaultStyle: false,
   },
-  'connector-gateway/tool-usage',
-  'connector-gateway/telemetry',
-  'connector-gateway/forward-audit-logs',
-  'connector-gateway/rotate-encryption-key',
+
+  'enterprise/operate/telemetry',
+  'enterprise/operate/audit-logs',
+  'enterprise/operate/rotate-encryption-key',
+  'enterprise/operate/rotate-directory-key',
+
+  {
+    type: 'html',
+    value: 'Reference',
+    className: 'sidebar-title',
+    defaultStyle: false,
+  },
 
   {
     type: 'category',
-    label: 'Reference',
-    collapsed: false,
-    items: ['connector-gateway/api-reference'],
-  },
-];
-
-const aiGatewaySidebar: SidebarsConfig[string] = [
-  {
-    type: 'doc',
-    id: 'ai-gateway/index',
-    label: 'Overview',
-    className: 'enterprise-only enterprise-only--tooltip-below',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/providers-and-models',
-    label: 'Model providers',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/vertex-workload-identity',
-    label: 'Keyless Vertex AI',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/manage-models',
-    label: 'Model Catalog',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/model-routing',
-    label: 'Model routing',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/control-model-access',
-    label: 'Model access',
-  },
-  { type: 'doc', id: 'ai-gateway/manage-budgets', label: 'Manage budgets' },
-  'ai-gateway/budgets-and-pricing',
-  {
-    type: 'doc',
-    id: 'ai-gateway/kubernetes-workloads',
-    label: 'Kubernetes workloads',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/prompt-injection-screening',
-    label: 'Prompt injection screening',
-  },
-  { type: 'doc', id: 'ai-gateway/pci-pii-controls', label: 'PCI/PII controls' },
-  {
-    type: 'doc',
-    id: 'ai-gateway/policy-webhooks',
-    label: 'Policy webhooks',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/forward-audit-logs',
-    label: 'Audit log forwarding',
-  },
-  { type: 'doc', id: 'ai-gateway/telemetry', label: 'Telemetry' },
-
-  {
-    type: 'category',
-    label: 'Reference',
-    collapsed: false,
+    label: 'Helm values',
+    link: { type: 'doc', id: 'enterprise/reference/helm/index' },
     items: [
+      'enterprise/reference/helm/platform',
+      'enterprise/reference/helm/console',
+      'enterprise/reference/helm/enterprise-manager',
+      'enterprise/reference/helm/toolhive-operator',
+      'enterprise/reference/helm/toolhive-operator-crds',
+      'enterprise/reference/helm/registry-server',
+      'enterprise/reference/helm/connector-gateway',
       {
         type: 'doc',
-        id: 'ai-gateway/endpoints-reference',
-        label: 'Endpoints reference',
+        id: 'enterprise/reference/helm/ai-gateway',
+        label: 'AI Gateway',
+      },
+      {
+        type: 'doc',
+        id: 'enterprise/reference/helm/ai-gateway-operator',
+        label: 'Legacy AI Gateway operator',
+      },
+      {
+        type: 'doc',
+        id: 'enterprise/reference/helm/ai-gateway-operator-crds',
+        label: 'Legacy AI Gateway operator CRDs',
       },
     ],
   },
   {
-    type: 'doc',
-    id: 'ai-gateway/migrate-to-model-catalog',
-    label: 'Move to the Model Catalog',
-  },
-  {
-    type: 'doc',
-    id: 'ai-gateway/migrate-from-legacy',
-    label: 'Migrate from the legacy gateway',
-  },
-  {
     type: 'category',
-    label: 'Legacy gateway',
-    collapsed: true,
+    label: 'APIs',
+    link: { type: 'doc', id: 'enterprise/reference/apis/index' },
     items: [
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/index',
-        label: 'Overview and deployment identification',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/providers-and-models',
-        label: 'Model providers',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/model-routing',
-        label: 'Model routing',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/budget-enforcement',
-        label: 'Budget enforcement',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/prompt-injection-screening',
-        label: 'Prompt injection screening',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/pci-pii-controls',
-        label: 'PCI/PII controls',
-      },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/forward-audit-logs',
-        label: 'Audit log forwarding',
-      },
-      { type: 'doc', id: 'ai-gateway/legacy/telemetry', label: 'Telemetry' },
-      {
-        type: 'doc',
-        id: 'ai-gateway/legacy/api-reference',
-        label: 'Management API reference',
-      },
+      'enterprise/reference/apis/enterprise-manager',
+      'enterprise/reference/apis/connector-gateway',
+      'enterprise/reference/apis/ai-gateway',
     ],
   },
+  'enterprise/reference/metrics',
+  enterpriseCrdSidebar,
 ];
 
 // Stable examples rendered by the real sidebar component for visual tests.
@@ -910,10 +820,8 @@ const themePreviewSidebar: SidebarsConfig[string] = [
 
 const sidebars: SidebarsConfig = {
   themePreviewSidebar,
-  platformSidebar,
+  enterpriseSidebar,
   mcpSidebar,
-  aiGatewaySidebar,
-  connectorGatewaySidebar,
 };
 
 export default sidebars;
