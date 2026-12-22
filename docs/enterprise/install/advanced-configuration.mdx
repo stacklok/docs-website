@@ -2,7 +2,8 @@
 title: Advanced configuration
 description:
   Platform settings most installs don't need, including shared database
-  defaults, GitOps-managed keys, Redis access control, and renamed components.
+  defaults, GitOps-managed keys, Redis access control, OpenShift, and renamed
+  components.
 ---
 
 These settings apply to some installs only. Each one is a change to the values
@@ -65,10 +66,9 @@ To rotate either key later, see
 
 ## Restrict network access to the directory
 
-With the directory enabled, the chart renders a
-`<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy that limits which
-pods reach the Enterprise Manager's gRPC ports. It admits these pods, all from
-the release namespace:
+The chart renders a `<RELEASE_NAME>-enterprise-manager-directory` NetworkPolicy
+that limits which pods reach the Enterprise Manager's gRPC ports. It admits
+these pods, all from the release namespace:
 
 - Connector Gateway pods, on both gRPC ports
 - AI Gateway pods, on both gRPC ports, and on the webhook port when
@@ -194,6 +194,48 @@ password Secret, `enterprise-manager.database.existingSecret`, falls back to
 `global.postgres.existingSecret`. Its migration and admin credentials, and the
 Registry Server's passwords, are always set on the component.
 
+## Run on OpenShift
+
+OpenShift's default `restricted-v2` SecurityContextConstraint (SCC) assigns each
+pod a user ID and an `fsGroup` from the namespace's range, and rejects a fixed
+ID outside it. In OpenShift mode, the chart leaves `runAsUser`, `runAsGroup`,
+and `fsGroup` out of every platform pod: the console, the Enterprise Manager,
+both gateways, Presidio, the Registry Server, the ToolHive Operator, the
+Replicated SDK, and the console's session Secret Job. The pods then run under
+`restricted-v2` with no SCC grant. Every other security setting stays, including
+`runAsNonRoot`, the seccomp profile, dropping all capabilities, and a read-only
+root file system.
+
+`global.stacklok.platform.openshift` selects the mode:
+
+| Value            | Behavior                                                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default) | OpenShift mode is on when the cluster serves the OpenShift Route API (`route.openshift.io/v1`)                                     |
+| `true`           | OpenShift mode is on. Set it when you render without a cluster, such as with `helm template` or a GitOps tool that renders offline |
+| `false`          | The pods keep their fixed IDs, even on OpenShift                                                                                   |
+
+To turn on OpenShift mode when you render offline:
+
+```yaml title="values.yaml"
+global:
+  stacklok:
+    platform:
+      openshift: true
+```
+
+In OpenShift mode, don't grant the platform's ServiceAccounts `anyuid` or
+another SCC with a priority. Such an SCC outranks `restricted-v2` and assigns no
+`fsGroup`, so every pod that reads a mounted Secret or token as a non-root user
+fails at startup, including the Enterprise Manager and both gateways. Remove the
+grant, or set `global.stacklok.platform.openshift: false` to keep it.
+
+:::info[Changed in v0.35.0]
+
+The default `auto` mode switches an existing OpenShift install to OpenShift mode
+on upgrade. Remove any `anyuid` grant, as described above, before you upgrade.
+
+:::
+
 ## Enforce preflight checks in the cluster
 
 Set `preflight.enforce: true` to run the same checks in a pre-install and
@@ -223,6 +265,49 @@ Replace `stacklok-enterprise` when you use a different Helm release name.
 
 To bypass a known false positive for one run, re-run the same `helm` command
 with `--set preflight.enforce=false`.
+
+### Check the Enterprise Manager's database roles
+
+With an Enterprise Manager database host set, the Job also checks the three
+database roles described in
+[Prepare the database](./install-with-helm.mdx#step-2-prepare-the-database),
+before the Kubernetes checks. It signs in as
+`enterprise-manager.database.migration.user` with the password from
+`enterprise-manager.database.migration.existingSecret`, using the same host,
+port, database name, `sslMode`, and CA bundle as the Enterprise Manager. It
+needs no extra values.
+
+The check fails the install or upgrade when:
+
+- A role is missing or can't log in, or two roles share a name.
+- The admin role lacks `BYPASSRLS`.
+- The application role has `BYPASSRLS` or `SUPERUSER`.
+- The migration role has neither `CREATEROLE` nor `SUPERUSER`.
+
+The Job's log names the failed check and, where one applies, the `ALTER ROLE`
+statement that fixes it.
+
+The migration password Secret, and the CA bundle if you set one, must exist
+before you install. If either is missing, the hook waits until the Helm timeout
+without a role check message: the Job's Pod shows `CreateContainerConfigError`
+for a missing Secret, or stays in `ContainerCreating` for a missing CA bundle.
+
+The check is skipped when `enterprise-manager.database.dynamicAuth` or
+`global.postgres.dynamicAuth` is set, or when the migration password has no
+`existingSecret`. The install notes then print the query to run by hand.
+
+To check with a different login role, put a PostgreSQL connection URI for it in
+a Secret and name the Secret in `preflight.enterpriseManagerDatabaseUri`. The
+Job reads the URI from the Secret, so the password stays out of your release
+values. No CA bundle is mounted for a URI.
+
+```yaml title="values.yaml"
+preflight:
+  enforce: true
+  enterpriseManagerDatabaseUri:
+    existingSecret: '<URI_SECRET_NAME>'
+    existingSecretKey: 'uri'
+```
 
 ## Connector Gateway settings
 

@@ -197,7 +197,8 @@ global:
 `subjectClaim` names the token claim that identifies each user. The directory
 binds every user to its value, so pick a claim that never changes: `uid` for
 Okta, or `sub` for most other providers. For a Microsoft Entra ID issuer, leave
-it out and the chart uses `oid`.
+it out and the chart uses `oid`. Changing it once users exist takes extra steps;
+see [Change the subject claim](#change-the-subject-claim).
 
 Pre-create that Secret. There is no plaintext fallback for a corporate identity
 provider credential.
@@ -278,6 +279,62 @@ For a token that the Enterprise Manager would accept, you should see:
 If `aud` does not match the value you configured on the component, or `scp` does
 not include `toolhive:config:read` for an Enterprise Manager request, the
 component returns `401 Unauthorized`.
+
+## Change the subject claim
+
+The directory records which claim it binds each issuer's users to. Once an
+issuer has users or virtual API keys, the Enterprise Manager refuses to start
+with a different `subjectClaim`, because it would read every stored value as a
+value of the new claim, and one user's token could resolve to another user. The
+startup error names the issuer, both claims, and `binding_claim_previous`.
+
+To change the claim, acknowledge the change so the directory starts over for
+that issuer:
+
+1. Pause your identity provider's SCIM provisioning to the platform.
+2. Change the SCIM attribute mapping so the provisioning attribute, usually
+   `externalId`, carries the new claim's value.
+3. Set `global.stacklok.primaryIdp.subjectClaim` to the new claim, and add a
+   `enterprise-manager.directory.issuers` entry for your identity provider with
+   the old claim in `binding_claim_previous`. Because this entry replaces the
+   one the chart derives from `global.stacklok.primaryIdp`, include every field.
+   Remove any `enterprise-manager.directory.primaryIdpIssuer` settings it
+   replaces, such as `scimBearerTokenRef`:
+
+   ```yaml title="values.yaml"
+   global:
+     stacklok:
+       primaryIdp:
+         subjectClaim: '<NEW_CLAIM>'
+
+   enterprise-manager:
+     directory:
+       issuers:
+         - id: 'primary-idp'
+           issuer_url: 'https://idp.example.com'
+           audience: 'enterprise-manager'
+           binding_claim: '<NEW_CLAIM>'
+           binding_claim_previous: '<OLD_CLAIM>'
+           scim_bearer_token_ref:
+             namespace: 'stacklok-system'
+             name: 'stacklok-scim-token'
+             key: 'token'
+   ```
+
+   `issuer_url` matches `global.stacklok.primaryIdp.issuer`, and `audience`
+   matches `enterprise-manager.idpConfig.audience`.
+
+4. Run `helm upgrade`. On its next start, the Enterprise Manager unbinds the
+   issuer's users, revokes their virtual API keys, and records the new claim.
+   Until every replica restarts with the new claim, replicas still on the old
+   claim answer requests for that issuer with `503`.
+5. Resume SCIM provisioning. Each user can sign in again once your identity
+   provider provisions them again. Each user creates new virtual API keys,
+   because the change revoked their old ones.
+
+A leftover `binding_claim_previous` is ignored while the claim stays the same.
+To change the claim again, set `binding_claim_previous` to the claim currently
+recorded.
 
 ## Next steps
 

@@ -2,16 +2,19 @@
 title: Audit logs
 sidebar_label: Audit logs
 description:
-  Turn on structured audit events for model requests and MCP tool calls, and
-  ship them from the gateways to Splunk, Elastic, Kafka, or Loki.
+  Turn on structured audit events for model requests, MCP tool calls, and
+  administrative changes, and ship them to Splunk, Elastic, Kafka, or Loki.
 ---
 
 The AI Gateway and the Connector Gateway each write a structured JSON audit
 event for the model and MCP requests they handle: who called, what they called,
-and the outcome. Each gateway's section lists the events it records. Events go
-to each pod's standard output, where your log pipeline collects them and ships
-them to your security information and event management (SIEM) system. Audit
-events are off by default.
+and the outcome. The Enterprise Manager writes one for each administrative
+change and each refused administrative request, and the Registry Server writes
+one for its API requests. Each component's section lists the events it records.
+Events go to each pod's standard output, where your log pipeline collects them
+and ships them to your security information and event management (SIEM) system.
+Gateway and Registry Server audit events are off by default; Enterprise Manager
+events are on by default.
 
 ## Turn on audit events
 
@@ -26,10 +29,13 @@ global:
 
 Each gateway applies the global block differently, as its section below
 describes. The Connector Gateway also reads payload capture from it, which the
-AI Gateway never does. The Kubernetes API audit log, which covers control-plane
-activity such as `kubectl` calls and Helm upgrades, is separate; configure it
-through your API server's audit policy. For MCP servers that the ToolHive
-Operator runs, configure audit logging on each `MCPServer`; see
+AI Gateway never does. The Registry Server follows the global block too; see
+[Registry Server events](#registry-server-events). The Enterprise Manager has
+its own setting; see [Enterprise Manager events](#enterprise-manager-events).
+The Kubernetes API audit log, which covers control-plane activity such as
+`kubectl` calls and Helm upgrades, is separate; configure it through your API
+server's audit policy. For MCP servers that the ToolHive Operator runs,
+configure audit logging on each `MCPServer`; see
 [Enable audit logging](../../toolhive/guides-k8s/logging.mdx#enable-audit-logging).
 
 ## AI Gateway events
@@ -361,16 +367,117 @@ For a call from a [service account](../users-and-access/service-accounts.mdx),
 `subjects.user_id` holds the account's ID and `subjects.user` is `anonymous`,
 because the account has no name, preferred username, or email.
 
+## Enterprise Manager events
+
+The Enterprise Manager writes an event for each change an administrator, your
+identity provider's SCIM client, or the platform itself makes to the directory
+and to budgets, and for each administrative request it refuses. Events are on by
+default and don't follow `global.stacklok.audit`. To turn them off, set the
+Enterprise Manager's own setting:
+
+```yaml title="values.yaml"
+enterprise-manager:
+  appConfig:
+    audit:
+      enabled: false
+```
+
+An event is written only after its change commits, so a change that fails or
+rolls back leaves none. Each event sets `component` to `enterprise-manager`.
+
+:::info[Changed in v0.35.0]
+
+SCIM writes are audit events, and the Enterprise Manager no longer logs a
+`scim.write` line. Update SIEM rules, alerts, and dashboards that match
+`scim.write` to match the `directory.scim_user.*` and `directory.group.*` event
+types instead.
+
+:::
+
+### What the Enterprise Manager captures
+
+Event types take the form `<area>.<resource>.<verb>`, where the verb names what
+happened, such as `create`, `update`, `delete`, `grant`, `revoke`, or
+`deactivate`. They include:
+
+| Area and resources                                            | Example types                                                                                                          |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Connectors, connector identity providers, and managed secrets | `directory.connector.update`, `directory.connector_identity_provider.create`, `directory.managed_secret.delete`        |
+| Connector policies, including Cedar mode switches             | `directory.connector_policy.grant`, `directory.connector_policy.revoke`, `directory.connector_policy.enter_cedar_mode` |
+| Groups, from the console, the API, or SCIM                    | `directory.group.create`, `directory.group.update`, `directory.group.delete`                                           |
+| Users provisioned through SCIM                                | `directory.scim_user.create`, `directory.scim_user.deactivate`, `directory.scim_user.reactivate`                       |
+| [Virtual API keys](../users-and-access/virtual-api-keys.mdx)  | `directory.api_key.create`, `directory.api_key.rotate`, `directory.api_key.disable`, `directory.api_key.revoke`        |
+| A gateway reading a stored credential                         | `directory.credential.read`                                                                                            |
+| [Budgets and pricing](../ai-gateway/budgets-and-pricing.mdx)  | `budgets.group_budget.set`, `budgets.user_budget.delete`, `budgets.pricing_entry.set`                                  |
+| Refused administrative and SCIM requests                      | `admin_api.request.authenticate`, `admin_api.request.authorize`                                                        |
+
+Deleting a group also writes one event for each connector policy grant it
+removes. Each of those events carries the group deletion's audit ID in
+`metadata.extra.cause`.
+
+### Enterprise Manager event fields
+
+Enterprise Manager events use the same envelope as the gateways, with these
+fields:
+
+| Field                       | Contents                                                                                                                                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `outcome`                   | `success`, `denied` for a refused caller, `failure` for a request the caller can fix, or `error` when the Enterprise Manager failed                                                             |
+| `subjects.user_id`          | Who made the change: the value of the user's subject claim, the SCIM issuer's ID, a ServiceAccount subject, or the name of a startup task. A refusal of an unidentified caller has no `user_id` |
+| `subjects.principal_kind`   | `user`, `service_account`, `scim_issuer`, `system`, or `anonymous`                                                                                                                              |
+| `subjects.issuer`           | The issuer that verified the caller                                                                                                                                                             |
+| `target`                    | The resource's `type`, `id`, and `name`. For a refusal, the HTTP method and route pattern, such as `DELETE /v1/groups/{id}`                                                                     |
+| `metadata.extra.changes`    | Each field the change set, with its value before and after, or the members a list gained and lost. Secret fields appear by name only, never with a value                                        |
+| `metadata.extra.reason`     | A short code for a refusal or failure, such as `not_granted` or `no_principal`                                                                                                                  |
+| `metadata.extra.request_id` | The request's ID, which the Enterprise Manager also returns in the `X-Request-ID` response header. It joins the event to your ingress and access logs, which hold the client address            |
+
+A SCIM request with a bad bearer token records an HMAC fingerprint of the token
+in `subjects.token_fingerprint`, never the token itself, so you can tell
+repeated attempts with the same token apart. The Enterprise Manager creates the
+key for the fingerprint in a Secret on first start.
+
+Refused requests are rate-limited so a caller can't flood your SIEM. Each
+replica records the first refusal for each caller, event type, reason, and
+target in a one-minute window, then one summary event with the count of the rest
+in `metadata.extra.suppressed`. Refusals from callers with no identity share a
+budget of 100 events per minute on each replica; past it, the rest are counted
+in one `audit.anonymous_refusal.overflow` event.
+
+## Registry Server events
+
+The [Registry Server](../install/registry-server.mdx) follows
+`global.stacklok.audit` while its own
+`toolhive-registry-server.upstream.config.audit` block is unset. It copies
+`enabled`, `excludeEventTypes`, `includeRequestData`, and `maxDataSize` from the
+global block. If you set the local block, it replaces the global block entirely.
+When the Registry Server authenticates callers against your identity provider's
+issuer, `subjects.user_id` holds the value of
+`global.stacklok.primaryIdp.subjectClaim`, or `oid` for Microsoft Entra ID. For
+the event types and fields, see
+[Audit logging for the Registry Server](../../toolhive/guides-registry/audit-logging.mdx).
+
+:::info[Changed in v0.35.0]
+
+The Registry Server follows `global.stacklok.audit`, which is off by default, so
+an install on default values stops writing Registry Server audit events on
+upgrade. Set `global.stacklok.audit.enabled: true` to keep them.
+
+:::
+
 ## Ship events to your SIEM
 
-Each gateway writes audit events to standard output next to its application
-logs. Filter on each gateway's pair of keys so only audit records reach your
+Each component writes audit events to standard output next to its application
+logs. Filter on each component's pair of keys so only audit records reach your
 SIEM:
 
-| Gateway           | Filter keys                                  |
-| ----------------- | -------------------------------------------- |
-| AI Gateway        | `"logger":"audit"` and `"msg":"audit_event"` |
-| Connector Gateway | `"level":"AUDIT"` and `"msg":"audit_event"`  |
+| Component                                       | Filter keys                                  |
+| ----------------------------------------------- | -------------------------------------------- |
+| AI Gateway, Enterprise Manager, Registry Server | `"logger":"audit"` and `"msg":"audit_event"` |
+| Connector Gateway                               | `"level":"AUDIT"` and `"msg":"audit_event"`  |
+
+Any container in the cluster, including an MCP server, can print a line that
+looks like an audit event. Select records by the namespace and container name
+your log collector adds from Kubernetes metadata as well as by these keys.
 
 Adapt hostnames, credentials, and namespaces in these examples for your
 environment.
