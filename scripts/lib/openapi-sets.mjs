@@ -4,6 +4,7 @@ export const openapiSets = [
     id: 'toolhive',
     name: 'ToolHive',
     source: 'static/api-specs/toolhive-api.yaml',
+    serverUrl: 'http://localhost:8080',
     outputDir: 'docs/toolhive/reference/api-endpoints',
   },
   {
@@ -11,31 +12,24 @@ export const openapiSets = [
     name: 'Enterprise Manager',
     source: 'static/api-specs/enterprise-manager-api.json',
     outputDir: 'docs/enterprise/reference/apis/enterprise-manager',
-    localPort: 80,
   },
   {
     id: 'registry',
-    urlVariable: 'registryUrl',
     name: 'Registry Server',
     source: 'static/api-specs/toolhive-registry-api.yaml',
     outputDir: 'docs/toolhive/reference/registry-api-endpoints',
-    localPort: 8080,
   },
   {
     id: 'connector-gateway',
-    urlVariable: 'connectorGatewayUrl',
     name: 'Connector Gateway',
     source: 'static/api-specs/connector-gateway-api.json',
     outputDir: 'docs/enterprise/reference/apis/connector-gateway',
-    localPort: 8090,
   },
   {
     id: 'ai-gateway',
-    urlVariable: 'aiGatewayUrl',
     name: 'AI Gateway management API',
     source: 'static/api-specs/ai-gateway-management-api.yaml',
     outputDir: 'docs/enterprise/ai-gateway/legacy/management-api',
-    localPort: 8080,
   },
 ];
 
@@ -47,6 +41,8 @@ export const openapiConfig = Object.fromEntries(
       outputDir,
       // Keep the layout independent of the optional Markdown export.
       markdownExport: false,
+      // The APIs don't support browser requests from the docs site's origin.
+      hideSendButton: true,
       downloadUrl: source.replace(/^static/, ''),
       sidebarOptions: { groupPathsBy: 'tag', sidebarCollapsed: true },
     },

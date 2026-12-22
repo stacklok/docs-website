@@ -11,29 +11,12 @@ for (const {
   id,
   name,
   source,
-  localPort,
-  urlVariable = 'baseUrl',
+  serverUrl = `https://${id}.example.com`,
 } of openapiSets) {
   const spec = YAML.parse(fs.readFileSync(source, 'utf8'));
   if (id === 'ai-gateway') spec.info.title = name;
-  spec.servers = localPort
-    ? [
-        {
-          url: `{${urlVariable}}`,
-          description: `Your ${name} deployment URL`,
-          variables: {
-            [urlVariable]: {
-              default: `https://${id}.example.com`,
-              description: 'Include any ingress path prefix.',
-            },
-          },
-        },
-        {
-          url: 'http://localhost:8080',
-          description: `Local port-forward (8080:${localPort})`,
-        },
-      ]
-    : [{ url: 'http://localhost:8080' }];
+  // Base URL for the code examples.
+  spec.servers = [{ url: serverUrl }];
   fs.writeFileSync(`.openapi-inputs/${id}.yaml`, YAML.stringify(spec));
 }
 const cli = 'node_modules/@docusaurus/core/bin/docusaurus.mjs';

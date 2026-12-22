@@ -48,8 +48,7 @@ generates the endpoint pages from the refreshed specs in its checkout.
 
 [OpenAPI set configuration](../../scripts/lib/openapi-sets.mjs) maps each spec
 to its output directory. [The generator](../../scripts/generate-openapi.mjs)
-sets deployment URL options on copies of the specs. Keep the URL variable names
-distinct across APIs because the theme remembers the hostname by server template.
+sets the base URL that code examples use on copies of the specs.
 
 The API introduction on each generated page comes from the spec's
 `info.description`. Operation tags control groups within each API sidebar.
@@ -57,7 +56,8 @@ Edit the upstream spec or its annotations to change those descriptions or
 groups. [The site sidebar](../../sidebars.ts) places the generated groups in
 the product navigation.
 
-The modern layout puts the interactive request form in a **Try it** drawer.
+The interactive request form is hidden (`hideSendButton`) because the APIs
+don't support browser requests from the docs site's origin.
 The production build also emits endpoint Markdown through the site's Markdown
 exporter. When changing the renderer, check an endpoint's server-rendered HTML
 and Markdown output, then verify representative endpoint titles and parameter
