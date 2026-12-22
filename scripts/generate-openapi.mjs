@@ -6,6 +6,28 @@ import { stripVTControlCharacters } from 'node:util';
 import YAML from 'yaml';
 import { openapiSets } from './lib/openapi-sets.mjs';
 
+// The upstream generator wraps each request body as oneOf [{ type: object }, $ref].
+// Unwrap it so the reference and code examples use the real schema.
+function unwrapRequestBodies(spec) {
+  for (const pathItem of Object.values(spec.paths)) {
+    for (const operation of Object.values(pathItem)) {
+      for (const media of Object.values(
+        operation?.requestBody?.content ?? {}
+      )) {
+        const [placeholder, body, ...rest] = media.schema?.oneOf ?? [];
+        if (
+          body?.$ref &&
+          rest.length === 0 &&
+          Object.keys(placeholder).length === 1 &&
+          placeholder.type === 'object'
+        ) {
+          media.schema = { $ref: body.$ref };
+        }
+      }
+    }
+  }
+}
+
 fs.mkdirSync('.openapi-inputs', { recursive: true });
 for (const {
   id,
@@ -15,6 +37,7 @@ for (const {
 } of openapiSets) {
   const spec = YAML.parse(fs.readFileSync(source, 'utf8'));
   if (id === 'ai-gateway') spec.info.title = name;
+  unwrapRequestBodies(spec);
   // Base URL for the code examples.
   spec.servers = [{ url: serverUrl }];
   fs.writeFileSync(`.openapi-inputs/${id}.yaml`, YAML.stringify(spec));
