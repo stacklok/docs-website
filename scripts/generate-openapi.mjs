@@ -28,6 +28,23 @@ function unwrapRequestBodies(spec) {
   }
 }
 
+// Code examples omit parameters that have no value. Give required parameters an
+// example so the requests are complete. Path parameters already appear in the URL.
+function addParameterExamples(spec) {
+  for (const pathItem of Object.values(spec.paths)) {
+    for (const operation of Object.values(pathItem)) {
+      for (const param of operation?.parameters ?? []) {
+        if (!param.required || param.in === 'path') continue;
+        param.example ??=
+          param.schema?.default ??
+          param.schema?.example ??
+          param.schema?.enum?.[0] ??
+          param.name.toUpperCase().replaceAll('-', '_');
+      }
+    }
+  }
+}
+
 fs.mkdirSync('.openapi-inputs', { recursive: true });
 for (const {
   id,
@@ -38,6 +55,7 @@ for (const {
   const spec = YAML.parse(fs.readFileSync(source, 'utf8'));
   if (id === 'ai-gateway') spec.info.title = name;
   unwrapRequestBodies(spec);
+  addParameterExamples(spec);
   // Base URL for the code examples.
   spec.servers = [{ url: serverUrl }];
   fs.writeFileSync(`.openapi-inputs/${id}.yaml`, YAML.stringify(spec));

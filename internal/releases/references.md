@@ -56,8 +56,9 @@ Edit the upstream spec or its annotations to change those descriptions or
 groups. [The site sidebar](../../sidebars.ts) places the generated groups in
 the product navigation.
 
-The interactive request form is hidden (`hideSendButton`) because the APIs
-don't support browser requests from the docs site's origin.
+[Custom CSS](../../src/css/custom.css) hides the **Try it** button because the APIs
+don't support browser requests from the docs site's origin. The form stays
+mounted: code examples get their server and request body from it.
 The production build also emits endpoint Markdown through the site's Markdown
 exporter. When changing the renderer, check an endpoint's server-rendered HTML
 and Markdown output, then verify representative endpoint titles and parameter

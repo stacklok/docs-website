@@ -41,8 +41,6 @@ export const openapiConfig = Object.fromEntries(
       outputDir,
       // Keep the layout independent of the optional Markdown export.
       markdownExport: false,
-      // The APIs don't support browser requests from the docs site's origin.
-      hideSendButton: true,
       downloadUrl: source.replace(/^static/, ''),
       sidebarOptions: { groupPathsBy: 'tag', sidebarCollapsed: true },
     },
