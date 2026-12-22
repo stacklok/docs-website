@@ -6,6 +6,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 import PrismLight from './src/utils/prismLight';
 import PrismDark from './src/utils/prismDark';
 import crdReferenceRemark from './plugins/crd-reference-remark/index.mjs';
+import markdownIndexLinks from './plugins/markdown-index-links/index.mjs';
 import { getCrdSets } from './scripts/lib/crd-sets.mjs';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
@@ -47,6 +48,7 @@ const config: Config = {
           includeGeneratedIndex: false,
           enableLlmsFullTxt: false,
           enableMarkdownFiles: true,
+          remarkPlugins: [markdownIndexLinks],
           excludeRoutes: [
             '/search',
             '/theme-preview',
