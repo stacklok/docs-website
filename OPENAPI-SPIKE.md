@@ -3,7 +3,7 @@
 Branch: `spike/openapi-native-sidebar`.
 
 All five APIs use `docusaurus-plugin-openapi-docs` and its theme, pinned to
-5.2.0. Redocusaurus and its rendering configuration have been removed.
+5.3.0. Redocusaurus and its rendering configuration have been removed.
 
 ## Preview
 
