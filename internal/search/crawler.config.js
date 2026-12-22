@@ -28,6 +28,25 @@ new Crawler({
             .text()
             .trim() || "Documentation";
 
+        // Generated endpoint pages repeat the same headings ("Request", "Schema"),
+        // and their schemas can exceed the 10 KB record limit once aggregated.
+        // Index only the title, method path, and description.
+        if (dom("article .openapi__method-endpoint").length > 0) {
+          return helpers.docsearch({
+            recordProps: {
+              lvl0: { selectors: "", defaultValue: lvl0 },
+              lvl1: "article h1",
+              lvl2: "article .openapi__method-endpoint-path",
+              content:
+                "article .openapi-left-panel__container > p, " +
+                "article .openapi-left-panel__container > ul > li, " +
+                "article .openapi-left-panel__container > ol > li",
+            },
+            aggregateContent: true,
+            recordVersion: "v3",
+          });
+        }
+
         if (!isCrdReference) {
           return helpers.docsearch({
             recordProps: {
