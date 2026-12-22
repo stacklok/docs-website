@@ -23,9 +23,9 @@ with resource groups taken directly from specification tags.
 
 ## Generation
 
-Run `npm run generate:api` after a source specification changes. This cleans and
-regenerates all five API output directories. Generated MDX, JSON, and sidebar files
-are intended to be checked in; do not edit them by hand:
+Production builds, local development startup, and type checks generate all five
+API references from the checked-in specifications. Git ignores the generated
+MDX, JSON, and sidebar files:
 
 - `docs/toolhive/reference/api-endpoints/`
 - `docs/enterprise/reference/apis/enterprise-manager/`
@@ -36,10 +36,9 @@ are intended to be checked in; do not edit them by hand:
 The script normalizes copies of source specs into ignored `.openapi-inputs/`.
 ToolHive retains its localhost base URL. The four service APIs offer an editable
 deployment URL variable and a labeled local port-forward server option, without
-editing release artifacts in `static/api-specs/`. Builds use the generated pages
-without running generation. The upstream release workflow invokes generation
-after refreshing ToolHive, Registry Server, or Stacklok Enterprise Platform
-specifications. Rendering configuration is shared in
+editing release artifacts in `static/api-specs/`. Release workflows publish the specifications.
+Run `npm run generate:api` to refresh the output when a spec changes during a
+dev session. Rendering configuration is shared in
 `scripts/lib/openapi-sets.mjs`; generation runs through
 `scripts/generate-openapi.mjs`. Each service has a distinct URL variable so
 the theme does not carry another service's hostname across references.

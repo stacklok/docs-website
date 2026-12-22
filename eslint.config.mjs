@@ -13,16 +13,7 @@ const gitignorePath = fileURLToPath(new URL('.gitignore', import.meta.url));
 export default [
   includeIgnoreFile(gitignorePath),
   // Auto-generated CLI docs (tracked in git but generated upstream)
-  {
-    ignores: [
-      'docs/toolhive/reference/cli/',
-      'docs/toolhive/reference/api-endpoints/',
-      'docs/enterprise/reference/apis/enterprise-manager/',
-      'docs/toolhive/reference/registry-api-endpoints/',
-      'docs/enterprise/reference/apis/connector-gateway/',
-      'docs/enterprise/ai-gateway/legacy/management-api/',
-    ],
-  },
+  { ignores: ['docs/toolhive/reference/cli/'] },
   // Configuration for Algolia's crawler runtime, maintained in its editor
   { ignores: ['internal/search/crawler.config.js'] },
   { files: ['**/*.{js,mjs,cjs,ts,jsx,tsx}'] },

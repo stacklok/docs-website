@@ -45,7 +45,7 @@ export const openapiConfig = Object.fromEntries(
     {
       specPath: `.openapi-inputs/${id}.yaml`,
       outputDir,
-      // Build uses checked-in pages and does not have the normalized specs.
+      // Keep the layout independent of the optional Markdown export.
       markdownExport: false,
       downloadUrl: source.replace(/^static/, ''),
       sidebarOptions: { groupPathsBy: 'tag', sidebarCollapsed: true },

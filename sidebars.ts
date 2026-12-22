@@ -814,10 +814,13 @@ const enterpriseSidebar: SidebarsConfig[string] = [
           type: 'doc',
           id: 'enterprise/reference/apis/connector-gateway',
         },
-        items: connectorApiSidebar.flatMap((item) =>
+        items: (
+          connectorApiSidebar as Extract<SidebarsConfig[string], unknown[]>
+        ).flatMap((item) =>
           typeof item === 'object' &&
           item.type === 'category' &&
-          item.label === 'UNTAGGED'
+          item.label === 'UNTAGGED' &&
+          Array.isArray(item.items)
             ? item.items
             : [item]
         ),
