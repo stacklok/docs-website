@@ -14,10 +14,12 @@ pooling, automatic migrations, and dynamic credential mechanisms.
 
 ## Supported versions
 
-PostgreSQL 14 or later is required. The server runs database migrations
-automatically on startup, so the migration user needs schema-modification
-privileges. See [Migration user privileges](#migration-user-privileges) for the
-full privilege model.
+PostgreSQL 14 or later is required. By default, the server runs database
+migrations automatically on startup, so the migration user needs
+schema-modification privileges. See
+[Migration user privileges](#migration-user-privileges) for the full privilege
+model, and [Run migrations separately](#run-migrations-separately) to keep those
+privileges out of the serving process.
 
 ## Configuration
 
@@ -48,6 +50,7 @@ database:
 | `migrationPassword` | string | No       | -         | Password for the migration user. Defaults to `password` when `migrationUser` equals `user`                                                                                                               |
 | `database`          | string | Yes      | -         | Database name                                                                                                                                                                                            |
 | `schema`            | string | No       | -         | PostgreSQL schema for the registry's tables and types. When unset, the server uses the database's default search path, which resolves to `public`. See [Use a dedicated schema](#use-a-dedicated-schema) |
+| `skipMigrations`    | bool   | No       | `false`   | Start the server without applying migrations, for deployments that run `migrate up` separately. See [Run migrations separately](#run-migrations-separately)                                              |
 | `sslMode`           | string | No       | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`)                                                                                                                                              |
 | `maxOpenConns`      | int    | No       | `25`      | Maximum number of open connections to the database                                                                                                                                                       |
 | `maxIdleConns`      | int    | No       | `5`       | Maximum number of idle connections in the pool                                                                                                                                                           |
@@ -117,7 +120,9 @@ passwords:
 
 2. **Migration user** (`migrationUser`): Elevated privileges for migrations
    - CREATE, ALTER, DROP on schemas and tables
-   - Used only during migration operations
+   - Used only during migration operations. To keep this user's password out of
+     the server process entirely, see
+     [Run migrations separately](#run-migrations-separately)
 
 Example configuration:
 
@@ -213,12 +218,14 @@ authentication tokens automatically before each connection.
 
 ## Database migrations
 
-The server uses database migrations to manage schema changes. Migrations run
-automatically on startup, but you can also run them manually.
+The server uses database migrations to manage schema changes. By default,
+migrations run automatically on startup. You can also run them as a separate
+step, either to keep the migration credentials out of the serving process or to
+run them by hand.
 
 ### Automatic migrations
 
-By default, the server runs migrations automatically when it starts:
+Unless `skipMigrations` is set, the server runs migrations when it starts:
 
 1. Connects to the database using the migration user credentials
 2. Checks the current migration version
@@ -239,6 +246,57 @@ each failed write rolls back completely. To upgrade without failed writes, scale
 the Deployment to zero before upgrading or use the `Recreate` update strategy.
 
 :::
+
+### Run migrations separately
+
+Running migrations on startup means the long-running server process holds the
+migration user's credentials, which carry elevated privileges such as schema
+ownership and role creation. To give the server only the application user's
+credentials, set `skipMigrations` and run `migrate up` as a separate step, for
+example from a Kubernetes Job or a CI/CD pipeline:
+
+```yaml title="config.yaml"
+database:
+  host: db.example.com
+  port: 5432
+  user: db_app
+  migrationUser: db_migrator
+  database: registry
+  # highlight-next-line
+  skipMigrations: true
+```
+
+You can also set it with the `THV_REGISTRY_DATABASE_SKIPMIGRATIONS=true`
+environment variable.
+
+With `skipMigrations` set, the server doesn't create or migrate the schema.
+Instead, on startup it:
+
+1. Reads the recorded schema version through the application user's connection,
+   so it needs no migration credentials.
+2. Waits until the schema is at the newest migration the server supports and
+   isn't dirty, checking every five seconds for up to five minutes. This lets a
+   migration Job and the server start at the same time.
+3. Fails with an error naming the version it found if the schema isn't ready
+   after five minutes, or fails immediately if the schema is newer than the
+   server supports.
+
+The server starts its health and readiness endpoints only after the wait
+finishes. If you run your own migration Job alongside the Deployment, set the
+liveness probe's initial delay longer than your migrations take, so Kubernetes
+doesn't restart the pod while it waits.
+
+The `migrate` commands ignore `skipMigrations`, so the same configuration file
+works for both the server and the migration step. They also validate only the
+`database` block, so the migration step doesn't need files that only the server
+uses, such as a Git password file or the audit log directory. Give the migration
+step the migration user's password, for example through
+`THV_REGISTRY_DATABASE_MIGRATIONPASSWORD` or a pgpass file, and give the server
+only the application user's.
+
+With the Helm chart, set `migrationJob.enabled: true` to have the chart run the
+migrations for you. See
+[Run migrations in a separate Job](./deploy-helm.mdx#run-migrations-in-a-separate-job).
 
 ### Manual migrations
 
@@ -515,6 +573,30 @@ If migrations fail on startup, the logs show errors like
    You can also run migrations manually with
    `thv-registry-api migrate up --config config.yaml` to see the failure outside
    of the server startup path.
+
+</details>
+
+<details>
+<summary>Server times out waiting for migrations</summary>
+
+With `skipMigrations` set, the server exits with
+`timed out after 5m0s waiting for database migrations` when the schema isn't
+ready within five minutes. The rest of the message names what the server found:
+
+- `the schema has not been migrated yet` or `schema version N, need M`: the
+  migration step didn't run or didn't finish. Check its logs, for example with
+  `kubectl logs job/<JOB_NAME>`, and run `thv-registry-api migrate up` if
+  needed.
+- `schema version N is dirty`: a migration is still running or failed partway
+  through. Check the migration step's logs. If it failed, follow
+  [Recover from a dirty schema version](#recover-from-a-dirty-schema-version).
+- `cannot read the schema version`: the application user can't connect or can't
+  read `schema_migrations`. See the connection and permission entries in this
+  section.
+
+If the error says the schema version is newer than the server supports, the
+database was migrated by a newer server release. Run a server version that
+includes that migration.
 
 </details>
 

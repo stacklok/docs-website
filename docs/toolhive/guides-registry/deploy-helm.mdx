@@ -165,6 +165,66 @@ For separate migration and application users, TLS verification, and alternatives
 to pgpass such as environment variables or AWS RDS IAM, see
 [Database configuration](./database.mdx).
 
+## Run migrations in a separate Job
+
+By default, the Registry Server applies database migrations when it starts, so
+its pod needs the migration user's credentials. This step is optional. To keep
+those elevated credentials out of the serving pod, set `migrationJob.enabled`.
+The chart then:
+
+- Runs `thv-registry-api migrate up` in a Job before each `helm install` and
+  `helm upgrade`, using the same `config` block as the server.
+- Renders the server's configuration with `database.skipMigrations: true`, so
+  the server waits for the schema instead of migrating it. See
+  [Run migrations separately](./database.mdx#run-migrations-separately).
+
+Give the Job the migration credentials through its own `migrationJob.extraEnv`,
+`migrationJob.extraEnvFrom`, `migrationJob.extraVolumes`, and
+`migrationJob.extraVolumeMounts` values. These values apply only to the Job, so
+the migration password never reaches the serving pod. This example uses a
+separate migration user and reads its password from a Secret:
+
+```yaml title="values.yaml (excerpt)"
+config:
+  database:
+    host: postgres
+    port: 5432
+    user: registry
+    # highlight-next-line
+    migrationUser: registry_migrator
+    database: registry
+    sslMode: require
+
+migrationJob:
+  enabled: true
+  extraEnv:
+    - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: registry-migrator
+          key: password
+```
+
+Create the Secret before you install the chart:
+
+```bash
+kubectl create secret generic registry-migrator \
+  --namespace toolhive-system \
+  --from-literal=password='<MIGRATOR_PASSWORD>'
+```
+
+The Job runs as a Helm pre-install and pre-upgrade hook, before the release's
+other resources exist. Any Secret or ConfigMap it references must already be in
+the namespace, and it can't use the chart's own ServiceAccount. If the migration
+user authenticates through the pod's identity, as with AWS RDS IAM
+(`config.database.dynamicAuth`), set `migrationJob.serviceAccountName` to an
+existing ServiceAccount. If the Job fails more than `migrationJob.backoffLimit`
+times, the install or upgrade fails.
+
+See the
+[Helm values reference](../reference/helm/registry-server.mdx#migrationjobenabled)
+for every `migrationJob` value, including `migrationJob.resources`.
+
 ## Install the chart
 
 With `values.yaml` complete, install the chart from its OCI registry into the
