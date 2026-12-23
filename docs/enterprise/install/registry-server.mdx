@@ -37,7 +37,7 @@ Before deploying, ensure you have:
 
 - A Kubernetes cluster (1.30 or later)
 - An external PostgreSQL database (14 or later), with the roles described in
-  [Database roles](#database-roles)
+  [Choose a database](#choose-a-database)
 - Stacklok Enterprise distribution access, which includes the Helm chart and
   container image registry credentials, provided by Stacklok during onboarding
 
@@ -56,7 +56,84 @@ Override `sources` and `registries` when you want your own catalog, more
 registries, or claim-scoped access to them; see the
 [open source reference](#configuration-reference).
 
-### Database roles
+### Choose a database
+
+The Registry Server can keep its tables in the platform's database or in a
+database of its own:
+
+- **The platform's database.** When `global.postgres.database` is set, as in
+  [Install with Helm](./install-with-helm.mdx#step-4-configure-values), and you
+  don't set a host in `upstream.config.database`, the Registry Server keeps its
+  tables in the `registry` schema of that database. It runs migrations as the
+  Enterprise Manager's migration role (`global.postgres.migration.user`,
+  `enterprise_manager_migrator` by default) and serves requests as its own
+  login, `registry_app`. The platform then needs one database to back up. The
+  trade-off is that the Registry Server pod holds the password of a role that
+  owns the Enterprise Manager's schemas.
+- **A database of its own.** Set `database`, `user`, and `migrationUser` in
+  `upstream.config.database` to give the Registry Server its own database and
+  roles, on the same PostgreSQL server or, with `host`, on another one. Nothing
+  is shared with the Enterprise Manager.
+
+### Share the platform's database
+
+Create the application login and the group role it gets its table access
+through. Create the group role before the first start; otherwise the first
+migration creates it, and the login has no table access until you grant it:
+
+```sql
+CREATE ROLE registry_app LOGIN PASSWORD '<APP_DB_PASSWORD>';
+CREATE ROLE toolhive_registry_server;
+GRANT toolhive_registry_server TO registry_app;
+```
+
+Create a Secret for the application password, then pass both passwords as
+environment variables. The migration password comes from the Enterprise
+Manager's database Secret from
+[Install with Helm](./install-with-helm.mdx#step-3-create-secrets):
+
+```bash
+kubectl create secret generic registry-db-credentials \
+  --from-literal=password='<APP_DB_PASSWORD>' \
+  -n stacklok-system
+```
+
+```yaml title="values.yaml"
+global:
+  stacklok:
+    registryServer:
+      enabled: true
+
+toolhive-registry-server:
+  upstream:
+    config:
+      # Require a token from your identity provider on every request
+      auth:
+        mode: oauth
+        oauth:
+          resourceUrl: 'https://registry.example.com'
+          providers:
+            - name: corporate
+              issuerUrl: 'https://idp.example.com'
+              audience: '<PLATFORM_AUDIENCE>'
+    extraEnv:
+      - name: THV_REGISTRY_DATABASE_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: registry-db-credentials
+            key: password
+      - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: stacklok-em-db
+            key: postgres-migration-password
+```
+
+The chart refuses to render while the Registry Server shares the database
+without a source for the migration password. Skip to
+[Configuration reference](#configuration-reference).
+
+### Use a database of its own
 
 The Registry Server connects with two roles: a migration user that runs schema
 migrations on startup and owns the tables, and an unprivileged application user
@@ -79,8 +156,6 @@ user needs the `CREATEROLE` attribute, and you grant the group role to the
 application user afterward. For the full list of privileges, see the
 [open source database guide](../../toolhive/guides-registry/database.mdx).
 
-### Create the database credential Secrets
-
 Supply database passwords from Secrets, never inline in the `config` block.
 Create one Secret for each user's password:
 
@@ -93,8 +168,6 @@ kubectl create secret generic registry-db-migrator-credentials \
   --from-literal=password='<MIGRATION_DB_PASSWORD>' \
   -n stacklok-system
 ```
-
-### Set the values file
 
 Enable the component, point it at your database, and reference the Secrets you
 just created:
@@ -139,8 +212,12 @@ toolhive-registry-server:
 ```
 
 The database host, port, and SSL mode come from the `global.postgres` block you
-set during the install. `auth` makes the Registry Server accept only tokens from
-your identity provider, with the platform audience from
+set during the install. While `global.postgres.database` is set, the Registry
+Server puts its tables in the `registry` schema of its own database unless you
+also set `upstream.config.database.schema`.
+
+In both setups, `auth` makes the Registry Server accept only tokens from your
+identity provider, with the platform audience from
 [Connect your identity provider](./identity-provider.mdx#choose-the-platform-audience);
 without it, the Registry Server serves its catalog to anyone who can reach it.
 
@@ -196,8 +273,9 @@ your ingress or Gateway API controller. Then point clients at it with the
 The first migration failed because the `toolhive_registry_server` role didn't
 exist and the migration user lacked `CREATEROLE`, leaving the migration table
 marked dirty. For a new installation, create `toolhive_registry_server` and
-grant it to the application user (see [Database roles](#database-roles)) or
-assign `CREATEROLE` to the migration user, then drop and recreate the database
-and restart the Registry Server.
+grant it to the application user (see [Choose a database](#choose-a-database))
+or assign `CREATEROLE` to the migration user, then drop and recreate the
+database and restart the Registry Server. When the Registry Server shares the
+platform's database, drop its `registry` schema instead of the database.
 
 </details>

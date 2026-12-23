@@ -15,8 +15,8 @@ For a complete, working values file, see the `kind-keycloak` architecture in the
 [Stacklok Enterprise reference architectures](https://github.com/stacklok/enterprise-reference-architectures),
 which runs the platform on a local cluster. Its `values/sep.yaml`, at the tag
 for your release, makes some choices this page doesn't, such as naming its
-identity provider `keycloak` and turning on audit events, and its comments
-explain each one.
+identity provider `keycloak` and giving the Registry Server a database of its
+own, and its comments explain each one.
 
 ## Before you begin
 
@@ -51,31 +51,39 @@ helm registry login oci.stacklok.com \
 
 ## Step 2: Prepare the database
 
-The directory stores its data in a PostgreSQL database of its own, accessed
-through three roles. Create them on your PostgreSQL instance:
+The directory stores its data in a PostgreSQL database, accessed through three
+login roles. Create the migration role and the database it owns on your
+PostgreSQL instance:
 
 ```sql
-CREATE ROLE enterprise_manager LOGIN PASSWORD '<APP_PASSWORD>';
 CREATE ROLE enterprise_manager_migrator LOGIN PASSWORD '<MIGRATION_PASSWORD>' CREATEROLE;
-CREATE ROLE enterprise_manager_admin LOGIN PASSWORD '<ADMIN_PASSWORD>' BYPASSRLS;
-CREATE DATABASE enterprise_manager OWNER enterprise_manager_migrator;
+CREATE DATABASE stacklok OWNER enterprise_manager_migrator;
 ```
 
-Each role has one job, and the Enterprise Manager checks their attributes at
-startup:
+The Enterprise Manager signs in as the migration role at startup and creates the
+other two roles if they don't exist, with the passwords from the Secret you
+create in [Step 3](#step-3-create-secrets). It never changes a role that already
+exists. Each role has one job:
 
-- **`enterprise_manager`** handles normal reads and writes. Keep it a plain
-  role. The directory keeps each user's data separate with row-level security,
-  and the Enterprise Manager refuses to start if this role has `BYPASSRLS`.
-- **`enterprise_manager_migrator`** owns the schema and runs migrations. It
-  needs `CREATEROLE`, because the Enterprise Manager creates a role of its own
-  at startup.
+- **`enterprise_manager_migrator`** owns the schema, runs migrations, and
+  creates the other roles. It needs `CREATEROLE`.
+- **`enterprise_manager`** handles normal reads and writes. The directory keeps
+  each user's data separate with row-level security, so the Enterprise Manager
+  refuses to start if this role has `BYPASSRLS` or `SUPERUSER`.
 - **`enterprise_manager_admin`** serves administrator actions that span users,
-  such as managing every user's connectors. It needs `BYPASSRLS`. Only a
-  superuser, or a role that itself has `BYPASSRLS`, can grant that attribute.
+  such as deleting a connector that every user's connections depend on. With
+  `BYPASSRLS`, it reads across users directly. Without it, the Enterprise
+  Manager grants the same reach through a group role it creates.
 
-These are the chart's default role and database names. To use other names, set
-`enterprise-manager.database.name`, `.user`, `.migration.user`, and
+Create the app and admin roles yourself, with `LOGIN`, when a password contains
+a non-ASCII character, which the Enterprise Manager doesn't support for the
+roles it creates. Create all three roles yourself when you use AWS RDS IAM
+authentication (`dynamicAuth`); the admin role then needs `BYPASSRLS`.
+
+These are the chart's default role names, and `stacklok` is the database name to
+use on a new install. The chart has no default database name, so you set it in
+`global.postgres.database` in [Step 4](#step-4-configure-values). To use other
+role names, set `enterprise-manager.database.user`, `.migration.user`, and
 `.admin.user`.
 
 ## Step 3: Create Secrets
@@ -147,13 +155,12 @@ replicated:
 
 toolhiveOperator:
   enabled: true
-cloudUi:
-  enabled: true
 
 global:
   stacklok:
-    # Public URL of the console
-    consoleUrl: 'https://console.example.com'
+    # The console is on by default; set its public URL
+    consoleUi:
+      url: 'https://console.example.com'
     # Your corporate identity provider, configured once for every component
     primaryIdp:
       issuer: 'https://idp.example.com'
@@ -176,6 +183,8 @@ global:
   postgres:
     host: 'postgres.example.com'
     sslMode: 'require'
+    # The database you created in Step 2
+    database: 'stacklok'
 
 enterprise-manager:
   idpConfig:
@@ -345,7 +354,7 @@ kubectl logs <POD_NAME> -n stacklok-system
 
 The chart creates ClusterIP Services and no ingress. Route the console and the
 Enterprise Manager through your ingress or Gateway API controller, at the
-hostnames you set in `consoleUrl` and `resourceURL`:
+hostnames you set in `consoleUi.url` and `resourceURL`:
 
 | Component          | Service and port                             | Reached by                                                |
 | ------------------ | -------------------------------------------- | --------------------------------------------------------- |
@@ -496,8 +505,10 @@ Confirm that `enterprise-pull-secret` exists in `stacklok-system` and that
 <summary>The Enterprise Manager exits at startup</summary>
 
 The log names the cause. `permission denied to create role` means the migration
-role lacks `CREATEROLE`. An error mentioning `BYPASSRLS` means the application
-role has the attribute or the admin role lacks it. See
+role lacks `CREATEROLE`. An error that says the app role is a superuser or has
+`BYPASSRLS` means the application role has an attribute that voids row-level
+security; create it as a plain role. With `dynamicAuth`, an error mentioning
+`BYPASSRLS` means the admin role lacks it. See
 [Step 2](#step-2-prepare-the-database).
 
 </details>

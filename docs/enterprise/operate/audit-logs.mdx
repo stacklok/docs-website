@@ -13,30 +13,30 @@ it and ships it to your security information and event management (SIEM) system.
 All components share one event format: each line carries `"logger":"audit"`,
 `"level":"AUDIT"`, and `"msg":"audit_event"`.
 
-## Turn on audit events
+## Turn audit events on or off
 
-The Enterprise Manager writes its audit events by default. The other components
-follow the platform-wide switch, `global.stacklok.audit.enabled`, which is off
-by default:
+Every component follows the platform-wide switch,
+`global.stacklok.audit.enabled`, which defaults to `true`, so audit events are
+on unless you turn them off:
 
-| Component                                                           | Records                                                 | Switch                                                                               | Default |
-| ------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------- |
-| [Enterprise Manager](#enterprise-manager-events)                    | Directory, budget, and other administrative changes     | `enterprise-manager.appConfig.audit.enabled`                                         | On      |
-| [AI Gateway](#ai-gateway-events)                                    | Model requests and refused credentials                  | `global.stacklok.audit.enabled`, or `ai-gateway-v2.audit`                            | Off     |
-| [Connector Gateway](#connector-gateway-events)                      | MCP requests                                            | `global.stacklok.audit.enabled`, or `connector-gateway.vmcpConfig.audit`             | Off     |
-| [Registry Server](../../toolhive/guides-registry/audit-logging.mdx) | Admin and catalog API operations, and refused requests  | `global.stacklok.audit.enabled`, or `toolhive-registry-server.upstream.config.audit` | Off     |
-| Workspace (experimental)                                            | Project, chat, credential, and refused tool call events | `global.stacklok.audit.enabled`, or `workspace.audit`                                | Off     |
+| Component                                                           | Records                                                                    | Local block                                      |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------ |
+| [Enterprise Manager](#enterprise-manager-events)                    | Directory, catalog, budget, and settings changes, and credential reads     | `enterprise-manager.appConfig.audit`             |
+| [AI Gateway](#ai-gateway-events)                                    | Model requests and refused credentials                                     | `ai-gateway-v2.audit`                            |
+| [Connector Gateway](#connector-gateway-events)                      | MCP requests, sign-ins through its authorization server, and OBO exchanges | `connector-gateway.vmcpConfig.audit`             |
+| [Registry Server](../../toolhive/guides-registry/audit-logging.mdx) | Admin and catalog API operations, and refused requests                     | `toolhive-registry-server.upstream.config.audit` |
+| Workspace (experimental)                                            | Project, chat, credential, and refused tool call events                    | `workspace.audit`                                |
 
 Workspace is experimental. You turn it on with
 [`global.stacklok.experiments.workspace.enabled`](../reference/helm/platform.mdx#globalstacklokexperimentsworkspaceenabled).
 
-Turn on audit events for every component that follows the global switch:
+To turn audit events off for every component, set the global switch to `false`:
 
 ```yaml title="values.yaml"
 global:
   stacklok:
     audit:
-      enabled: true
+      enabled: false
 ```
 
 A component's own `audit` block replaces the global block in full, in both
@@ -45,10 +45,12 @@ switch is on, and a local `enabled: true` turns it on while the global switch is
 off. On the Connector Gateway, include `enabled: true` whenever you set
 `connector-gateway.vmcpConfig.audit`, because a local block without it turns
 audit off. The Registry Server treats a non-empty local block that omits
-`enabled` as on, so set `enabled: false` to turn it off. On the AI Gateway and
-Workspace, the local `audit` block accepts only `enabled`, and other keys fail
-Helm rendering. The [Connector Gateway](#connector-gateway-events) and the
-Registry Server also read payload settings from the effective block.
+`enabled` as on, so set `enabled: false` to turn it off. On the Enterprise
+Manager, the AI Gateway, and Workspace, the local `audit` block accepts only
+`enabled`, and other keys fail Helm rendering. The
+[Connector Gateway](#connector-gateway-events) and the Registry Server also read
+payload settings from the effective block, and payload capture stays off until
+you turn it on.
 
 Apply the change by upgrading the release with the same chart reference and
 version you installed:
@@ -88,16 +90,52 @@ metric.
 ## Enterprise Manager events
 
 The Enterprise Manager writes an event for each administrative change it makes,
-whether it comes from the console, its API, or a SCIM client. Event types name
-the resource and the verb, such as `directory.scim_user.create`,
-`directory.group.update`, `directory.api_key.revoke`, and
-`budgets.group_budget.set`. `subjects.principal_kind` distinguishes changes made
-by an administrator (`user`) from changes made by a SCIM client (`scim_issuer`).
-A request that makes no change writes no event.
+whether it comes from the console, its API, or a SCIM client. Event types take
+the form `<area>.<resource>.<verb>`. The areas include:
 
-To turn the Enterprise Manager's events off, set
-`enterprise-manager.appConfig.audit.enabled` to `false`. It doesn't read
-`global.stacklok.audit`.
+- `directory`: users, groups, service accounts and their workload trusts, API
+  keys, connectors and their tool sets, per-group tool restrictions, models,
+  model sets, and model access. For example, `directory.scim_user.create`,
+  `directory.service_account.suspend`, `directory.model_grant.update`, and
+  `directory.group_tool_allowlist.update`.
+- `catalog`: skill sources and their credentials, skill access, and skills, for
+  example `catalog.skill_source.sync` and `catalog.skill_grant.update`.
+- `budgets`: budgets, for example `budgets.group_budget.set`.
+- `platform_settings`: platform settings, for example
+  `platform_settings.connectivity.update`.
+- `insights`: spend and conversation reports, their settings, and erasure
+  requests, for example `insights.config.update` and `insights.principal.erase`.
+  The background passes that maintain report data write `insights.freeze.run`,
+  `insights.retention.run`, and `insights.sweep.run`, once for each pass that
+  does work or fails.
+- `approvals`: tool-call approvals, while
+  [`global.stacklok.experiments.approvals.enabled`](../reference/helm/platform.mdx#globalstacklokexperimentsapprovalsenabled)
+  is on, for example `approvals.approval.grant` and
+  `approvals.tool_call.authorize`.
+
+`subjects.principal_kind` distinguishes changes made by an administrator
+(`user`) from changes made by a SCIM client (`scim_issuer`). Most requests that
+change nothing write no event. These do:
+
+- **Credential reads.** Each time a gateway resolves a stored secret, the
+  Enterprise Manager writes a `directory.credential.read` event that names the
+  secret, never its value.
+- **Skill downloads.** Each skill download writes a `catalog.skill.download`
+  event.
+- **Report reads.** Reading spend or conversation reports, or their settings,
+  writes `insights.spend.read`, `insights.conversation.list`,
+  `insights.config.read`, or `insights.config_version.list`.
+- **Refusals.** A request to the administration API whose token fails
+  verification writes `admin_api.request.authenticate`. A verified caller that
+  isn't allowed writes `admin_api.request.authorize` with a reason such as
+  `not_granted`, or `no_principal` for a write that can't be tied to a directory
+  user or a verified client. Repeated refusals are summarized; see
+  [Refusal summaries](#refusal-summaries).
+
+One change can cause others. Deprovisioning a service account removes its
+bindings, and deleting a model removes it from every model set that held it. The
+Enterprise Manager writes an event for each resulting change, and
+`metadata.extra.cause` links it to the change that caused it.
 
 ## AI Gateway events
 
@@ -324,7 +362,10 @@ pipeline, with access controls and retention suited to raw user content.
 ## Connector Gateway events
 
 The Connector Gateway writes an event for each MCP request it handles: who
-called, which connector and tool, and the outcome.
+called, which connector and tool, and the outcome. It also writes events for
+users signing in through its authorization server and for refused Microsoft
+Entra ID on-behalf-of (OBO) exchanges; see
+[Authorization server and OBO events](#authorization-server-and-obo-events).
 
 Audit events are separate from the
 [Tool Usage](../connector-gateway/tool-usage.mdx) screen, which summarizes call
@@ -344,9 +385,9 @@ connector-gateway:
 ```
 
 The gateway records every event type unless you filter them, and sets
-`component` to `connector-gateway` on each event. The gateway summarizes
-repeated refusals; see [Refusal summaries](#refusal-summaries). These optional
-fields adjust what it records, in either the global or the local block:
+`component` to `connector-gateway` on each MCP request event. The gateway
+summarizes repeated refusals; see [Refusal summaries](#refusal-summaries). These
+optional fields adjust what it records, in either the global or the local block:
 
 | Field                 | Default | Purpose                                                         |
 | --------------------- | ------- | --------------------------------------------------------------- |
@@ -451,6 +492,37 @@ For a call from a [service account](../users-and-access/service-accounts.mdx),
 account's ID, `subjects.user` holds the verified token's `sub`, and
 `subjects.platform_user_id` is omitted.
 
+### Authorization server and OBO events
+
+The gateway's authorization server, which signs users in to connectors, writes
+its own events with `component` set to `toolhive-authserver` and a `type` that
+starts with `auth_server.`:
+
+- **Token endpoint:** `auth_server.token.issue`, `auth_server.token.refresh`,
+  and `auth_server.token.exchange`.
+- **Sign-in flow:** `auth_server.authorization.request`,
+  `auth_server.auth_code.issue`, `auth_server.upstream_login.complete`,
+  `auth_server.upstream_token.refresh`, and
+  `auth_server.device_authorization.approve`.
+- **Users:** `auth_server.user.create`.
+
+Expect one event for each sign-in, token refresh, and token exchange, and size
+your collector and SIEM for the volume.
+
+In these events, `subjects.user_id` is the user's directory ID and
+`subjects.issuer` is the authorization server's own issuer. To follow a user
+from sign-in to tool calls, join an authorization server event's
+`subjects.user_id` to an MCP request event's `subjects.platform_user_id`.
+Refusals before the server knows the caller count against an anonymous refusal
+budget of their own; see [Refusal summaries](#refusal-summaries).
+
+When Microsoft Entra ID refuses an on-behalf-of exchange for a connector with a
+conditional access or claims challenge, the gateway writes an
+`obo_token_exchange` event with `component` set to `toolhive-obo-vmcp`, and
+`subjects.user_id` set to the user's Entra ID object ID (`oid`). These events
+follow the gateway's audit setting and its `eventTypes` and `excludeEventTypes`
+filters.
+
 ## Ship events to your SIEM
 
 Each component writes audit events to standard output next to its application
@@ -460,6 +532,33 @@ apart. Collect them from container output: the components don't export audit
 events over OpenTelemetry Protocol (OTLP) logs. AI Gateway and Connector Gateway
 events carry a trace ID when the request has one. To join those events to their
 traces, use `metadata.extra.trace_id`.
+
+Each event that a request causes carries `metadata.extra.request_id`, which the
+component generates and returns in the `X-Request-ID` response header.
+`obo_token_exchange` events are the exception. To join an event to your ingress
+or load balancer access log, record that response header there.
+
+### Select only the platform's events
+
+`"logger":"audit"` alone doesn't prove an event came from the platform: any
+container in the cluster, including a third-party MCP server, can print a line
+that looks like an audit event. Select on the Kubernetes metadata your collector
+adds from the node, together with the line's fields:
+
+- The namespace is the release namespace, and nothing else runs in it.
+- The container is one of `enterprise-manager`, `connector-gateway`,
+  `ai-gateway-v2`, or `registry-api`, or `workspace` while the Workspace
+  experiment is on.
+- The stream is `stdout`. Components write audit events only to standard output.
+  Other lines reach standard output too, such as the Connector Gateway's
+  connector configuration lines, so the `logger` match still matters.
+- `logger` is `audit`.
+
+The platform keeps no audit store of its own, so standard output is the only
+copy until your collector reads it. Lines are lost if the container runtime
+rotates the log file before the collector reads it, so size the kubelet's
+`containerLogMaxSize` and `containerLogMaxFiles` for your collector's lag, and
+give the collector a persistent offset file and buffer.
 
 These examples collect audit events from every component in the release
 namespace, `<NAMESPACE>`. Adapt hostnames, credentials, and namespaces for your
@@ -471,13 +570,14 @@ environment.
 [INPUT]
     Name              tail
     Path              /var/log/containers/*_<NAMESPACE>_*.log
-    multiline.parser  docker, cri
+    multiline.parser  cri
     Tag               kube.audit.*
     Refresh_Interval  5
 
 [FILTER]
     Name    grep
     Match   kube.audit.*
+    Regex   stream ^stdout$
     Regex   log "logger":"audit"
     Regex   log "msg":"audit_event"
 
@@ -499,8 +599,11 @@ environment.
     event_index   stacklok_audit
 ```
 
-A record passes the `grep` filter only when both `Regex` rules match, so the
-filter works whatever order the two keys appear in.
+A record passes the `grep` filter only when every `Regex` rule matches, so the
+filter works whatever order the keys appear in. The `cri` multiline parser joins
+a long event that the container runtime split into fragments before the filters
+read it. To also select on the container name, add the `kubernetes` filter and a
+`grep` rule on its `container_name` field.
 
 ### Fluent Bit to Elastic
 
