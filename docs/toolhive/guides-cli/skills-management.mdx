@@ -407,6 +407,80 @@ For the full list of frontmatter fields (version, license, allowed-tools, and
 more) and directory structure details, see
 [Understanding skills](../concepts/skills.mdx#skill-structure).
 
+### Add skill dependencies
+
+If your skill builds on other skills, list them under `toolhive.requires` in the
+`SKILL.md` frontmatter. Each entry is an OCI reference that includes the
+registry host, or a `git://` URL.
+
+The `toolhive.requires-mode` field controls where ToolHive installs the
+dependencies:
+
+| Mode                | Installed as                                 | Use it when                                                                                | Install scopes   |
+| ------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------- |
+| `sibling` (default) | Separate skills next to yours                | Each dependency is also useful on its own, and agents should be able to select it directly | Project only     |
+| `embedded`          | Subdirectories inside your skill's directory | Your skill changes how the dependency is used, and agents should discover only your skill  | User and project |
+
+In `sibling` mode, a user-scoped install adds only your skill. Tell your users
+to install it with `--scope project`, or to install each dependency themselves.
+
+#### Customize another skill with embedded mode
+
+Embedded mode lets you add your team's rules or scripts to a third-party skill
+without forking it. For example, this skill layers house rules on a published
+base skill:
+
+```yaml title="team-code-review/SKILL.md"
+---
+name: team-code-review
+description: >-
+  Reviews code using our team's conventions. Use when reviewing pull requests or
+  code changes.
+toolhive.requires:
+  - ghcr.io/<OWNER>/skills/code-review:1.2.0
+toolhive.requires-mode: embedded
+---
+# Instructions
+
+Read [the base instructions](code-review/SKILL.embedded.md), then apply these
+team rules...
+```
+
+ToolHive installs the dependency in a subdirectory named after it and renames
+its `SKILL.md` to `SKILL.embedded.md`, so agents don't discover it as a second
+skill:
+
+```text
+team-code-review/
+├── SKILL.md
+└── code-review/
+    └── SKILL.embedded.md
+```
+
+Your instructions must point the agent to the embedded file, as in the example.
+
+Keep these requirements in mind when you embed a skill:
+
+- The dependency can't declare its own `toolhive.requires`.
+- Your skill can't already contain a file or directory with the dependency's
+  name.
+- Everyone who installs the skill needs ToolHive v0.75.0 or later. Earlier
+  releases install the dependency as a sibling, which breaks links to
+  `SKILL.embedded.md`, and can't read a `toolhive.lock.yaml` file that contains
+  embedded dependencies.
+
+In a project, embedded dependencies stay at their locked versions until you
+release a new version of your skill. To pick up a newer dependency, update its
+reference and publish a new release.
+
+#### Dependency signatures
+
+For project-scoped installs, ToolHive verifies each dependency against its own
+signer. Your skill's signature doesn't cover its dependencies, and
+`--allow-unsigned` applies only to the skill named in the install command. An
+embedded dependency must be signed keylessly; ToolHive can't verify one signed
+with a cosign key pair. User-scoped installs don't verify signatures.
+
 ## Build and publish skills
 
 Once you've created a skill, you can package it as an OCI artifact and publish
@@ -432,7 +506,13 @@ the skill once it's installed. Warnings never make a skill invalid or change the
 exit code:
 
 - `ref-unresolved`: a relative link or image in `SKILL.md`, or in a Markdown
-  file it links to, points at a file that doesn't exist.
+  file it links to, points at a file that doesn't exist. Links into an embedded
+  dependency's directory aren't reported, because that directory exists only
+  after installation. The exception is a link to `<DEPENDENCY>/SKILL.md`, which
+  must point to `SKILL.embedded.md` instead. For a `git://` dependency, links
+  are also reported if the skill's `name` differs from the last segment of its
+  path in the URL (or from the repository name, if the URL has no path). You can
+  ignore the warning if the link uses the skill's `name`.
 - `ref-escapes-root`: a link or path leaves the skill directory, for example
   `../shared/notes.md`. Only the skill directory is installed, so the target
   won't exist on the user's machine.
@@ -442,6 +522,8 @@ exit code:
 - `allowed-tools-comma`: the `allowed-tools` field is comma-delimited instead of
   space-delimited.
 - `skill-md-too-long`: `SKILL.md` is longer than 500 lines.
+- `unknown-requires-mode`: the `toolhive.requires-mode` value isn't `sibling` or
+  `embedded`, so ToolHive installs dependencies as siblings.
 
 For machine-readable results, for example in CI or an editor integration, add
 `--format json`. Alongside the `errors` and `warnings` strings, the output
