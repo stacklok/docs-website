@@ -92,10 +92,10 @@ across servers:
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
-  name: weather-server
+  name: osv-server
   namespace: toolhive-system
 spec:
-  image: ghcr.io/stackloklabs/weather-mcp/server
+  image: ghcr.io/stackloklabs/osv-mcp/server
   transport: streamable-http
   proxyPort: 8080
   # highlight-start
@@ -214,6 +214,35 @@ VirtualMCPServer whose `incomingAuth.oidcConfigRef` points at the same
 `MCPOIDCConfig` reports the same condition, so you can check it with
 `kubectl get virtualmcpserver` in the same way.
 
+#### Reach the identity provider through a forward proxy
+
+If your cluster can reach your identity provider only through a corporate
+forward proxy, set the standard proxy environment variables on the proxy runner
+with `spec.resourceOverrides.proxyDeployment.env`:
+
+```yaml title="MCPServer resource"
+spec:
+  resourceOverrides:
+    proxyDeployment:
+      env:
+        - name: HTTPS_PROXY
+          value: 'http://egress-proxy.corp.example.com:3128'
+        - name: NO_PROXY
+          value: '.svc.cluster.local'
+```
+
+ToolHive honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` (in either case) for
+the endpoints you configure: OIDC discovery, JWKS, and token introspection, the
+[embedded authorization server's](./embedded-auth-server-k8s.mdx) calls to its
+upstream identity provider, and trusted token exchange issuers. Other outbound
+requests, such as registry lookups, ignore these variables.
+
+The proxy itself can have a private IP address, and you don't need to set
+`jwksAllowPrivateIP` to reach it. ToolHive lets the proxy resolve destination
+hostnames and enforce your egress policy, and still refuses private IP addresses
+and `localhost` names as destinations. Requests to hosts in `NO_PROXY` connect
+directly under the usual private IP checks.
+
 ### Authenticate Kubernetes service-to-service traffic
 
 Use this when you have client applications running in the same Kubernetes
@@ -236,6 +265,18 @@ kubectl apply -f client-service-account.yaml
 
 **Step 2: Create MCPOIDCConfig and MCPServer for service-to-service auth**
 
+Look up the issuer your cluster puts in service account tokens:
+
+```bash
+kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
+```
+
+Set `issuer` to that exact value. Clusters created with kubeadm or kind use
+`https://kubernetes.default.svc.cluster.local`, and managed Kubernetes services
+often use their own URL. If you omit `issuer`, ToolHive expects
+`https://kubernetes.default.svc`, and rejects tokens from any other issuer with
+HTTP 401.
+
 ```yaml title="mcp-server-k8s-auth.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPOIDCConfig
@@ -245,17 +286,18 @@ metadata:
 spec:
   type: kubernetesServiceAccount
   kubernetesServiceAccount:
+    issuer: 'https://kubernetes.default.svc.cluster.local' # Your cluster's issuer
     serviceAccount: 'mcp-client'
     namespace: 'client-apps'
 ---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
-  name: weather-server-k8s
+  name: osv-server-k8s
   namespace: toolhive-system
 spec:
-  image: ghcr.io/stackloklabs/weather-mcp/server
-  transport: sse
+  image: ghcr.io/stackloklabs/osv-mcp/server
+  transport: streamable-http
   proxyPort: 8080
   # Authentication configuration for Kubernetes service accounts
   oidcConfigRef:
@@ -298,6 +340,9 @@ kubectl apply -f mcp-server-k8s-auth.yaml
 
 **Step 3: Deploy the client application with the service account**
 
+Mount a projected service account token whose `audience` matches the `audience`
+in the server's `oidcConfigRef`:
+
 ```yaml title="client-app.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -320,16 +365,32 @@ spec:
           image: your-client-app:latest
           env:
             - name: MCP_SERVER_URL
-              value: 'http://mcp-weather-server-k8s-proxy.toolhive-system.svc.cluster.local:8080/sse'
+              value: 'http://mcp-osv-server-k8s-proxy.toolhive-system.svc.cluster.local:8080/mcp'
+          # highlight-start
+          volumeMounts:
+            - name: mcp-token
+              mountPath: /var/run/secrets/toolhive
+              readOnly: true
+      volumes:
+        - name: mcp-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: toolhive
+                  expirationSeconds: 3600
+          # highlight-end
 ```
 
 ```bash
 kubectl apply -f client-app.yaml
 ```
 
-Your client application can now authenticate to the MCP server using its
-Kubernetes service account token, which is automatically mounted at
-`/var/run/secrets/kubernetes.io/serviceaccount/token`.
+Your client application can now authenticate to the MCP server by sending the
+token in `/var/run/secrets/toolhive/token` as a bearer token. Kubernetes rotates
+the token before it expires, so read the file for each request instead of
+caching its contents. The default token that Kubernetes mounts in every pod is
+issued for the Kubernetes API server's audience, so the MCP server rejects it.
 
 ## Run an embedded OAuth server
 
@@ -379,7 +440,7 @@ curl https://<YOUR_SERVER_URL>/.well-known/oauth-protected-resource/mcp
 3. Verify authentication in the ToolHive proxy logs:
 
 ```bash
-kubectl logs -n toolhive-system -l app.kubernetes.io/instance=weather-server-k8s
+kubectl logs -n toolhive-system -l app.kubernetes.io/instance=osv-server-k8s
 ```
 
 ## Next steps
@@ -416,7 +477,7 @@ kubectl logs -n toolhive-system -l app.kubernetes.io/instance=weather-server-k8s
 
 - Check the MCPServer status: `kubectl get mcpserver -n toolhive-system`
 - Describe the resource for details:
-  `kubectl describe mcpserver weather-server-k8s -n toolhive-system`
+  `kubectl describe mcpserver osv-server-k8s -n toolhive-system`
 
 **Service account issues:**
 
@@ -440,7 +501,7 @@ kubectl logs -n toolhive-system -l app.kubernetes.io/instance=weather-server-k8s
 - Verify pods can reach the Kubernetes API server
 - Check cluster DNS resolution
 - Test service-to-service connectivity:
-  `kubectl exec -n client-apps deployment/mcp-client-app -- curl http://mcp-weather-server-k8s-proxy.toolhive-system.svc.cluster.local:8080/health`
+  `kubectl exec -n client-apps deployment/mcp-client-app -- curl http://mcp-osv-server-k8s-proxy.toolhive-system.svc.cluster.local:8080/health`
 
 **ToolHive Operator issues:**
 

@@ -3,6 +3,9 @@ name: Enterprise Docs Slack Notify
 # SEP labels its Beta draft and comments when Stable promotion makes it ready.
 # Its OctoSTS installation token emits PR events across repositories.
 # The release-specific Stable comment confirms promotion; PR readiness alone does not.
+# SEP adds the label when the references PR opens, before any drafted content exists, and a
+# repeated label does not fire again. A release-specific content comment announces drafted
+# content once it is on the branch, so the label event leaves content PRs to that comment.
 # SEP requests a review from the Stable promoter, who shares the owner line in Slack.
 # Run trusted main-branch code only; never check out the generated PR.
 on: # zizmor: ignore[dangerous-triggers]
@@ -30,7 +33,8 @@ jobs:
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        github.event.comment.user.login == 'stacklok-octosts[bot]' &&
-       startsWith(github.event.comment.body, '<!-- sep-docs-stable:')) ||
+       (startsWith(github.event.comment.body, '<!-- sep-docs-stable:') ||
+        startsWith(github.event.comment.body, '<!-- sep-docs-content-ready:'))) ||
       (github.event.pull_request.user.login == 'stacklok-octosts[bot]' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.base.ref == 'main' &&
@@ -70,17 +74,22 @@ jobs:
           fi
           PR_URL=$(jq -r '.url' <<< "$PR_JSON")
           if [[ "${EVENT_NAME:-}" == pull_request_target ]] && jq -e '
-            .body | contains("<!-- sep-docs-stage: stable -->")
+            .body | contains("<!-- sep-docs-stage: stable -->") or contains("<!-- sep-docs-content:start -->")
           ' <<< "$PR_JSON" > /dev/null; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "${EVENT_NAME:-}" == issue_comment ]]; then
             tag=$(jq -r '.headRefName | ltrimstr("sep/references-")' <<< "$PR_JSON")
-            marker="<!-- sep-docs-stable:$tag -->"
-            if [[ "${COMMENT_BODY:-}" != "$marker"$'\n'* ]] || ! jq -e '
-              (.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))
-            ' <<< "$PR_JSON" > /dev/null; then
+            if [[ "${COMMENT_BODY:-}" == "<!-- sep-docs-stable:$tag -->"$'\n'* ]]; then
+              ready_filter='(.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))'
+            elif [[ "${COMMENT_BODY:-}" == "<!-- sep-docs-content-ready:$tag -->"$'\n'* ]]; then
+              ready_filter='(.body | contains("<!-- sep-docs-stage: stable -->") | not) and (.body | contains("<!-- sep-docs-content:start -->"))'
+            else
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! jq -e "$ready_filter" <<< "$PR_JSON" > /dev/null; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -89,20 +98,28 @@ jobs:
           jq '(.headRefName | ltrimstr("sep/references-") |
             gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) as $tag |
             .isDraft as $draft |
-            ((.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))) as $stable | {
+            ((.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))) as $stable |
+            (.body | contains("<!-- sep-docs-content:start -->")) as $content |
+            (.body | contains("<!-- sep-docs-references: unchanged -->")) as $refs_unchanged |
+            (if $content and $refs_unchanged then "drafted content" elif $content then "references and drafted content" else "references" end) as $what | {
             headline: ("Stacklok Enterprise " + $tag + (if $stable then " docs ready for review" elif $draft then " Beta docs draft" else " references awaiting Stable" end)),
-            summary_bullets: [
+            summary_bullets: ([
               (if $stable then
-                (":white_check_mark: *Stacklok Enterprise " + $tag + " is live on Stable.* The docs PR is ready for review. Merge after reviewing the references and confirming all PR checks pass; merging publishes them to the public docs.")
+                (":white_check_mark: *Stacklok Enterprise " + $tag + " is live on Stable.* The docs PR is ready for review. Merge after reviewing the " + $what + " and confirming all PR checks pass; merging publishes them to the public docs.")
               else
-                (":warning: *Merge only after Stacklok Enterprise " + $tag + " has been promoted to the Stable channel.* " + (if $draft then "This PR stays in draft until promotion. " else "" end) + "You can inspect the changes during Beta; merging publishes these references to the public docs.")
-              end),
-              "Auto-generated API specifications, CRD references, and Helm values refreshed",
+                (":warning: *Merge only after Stacklok Enterprise " + $tag + " has been promoted to the Stable channel.* " + (if $draft then "This PR stays in draft until promotion. " else "" end) + "You can inspect the changes during Beta; merging publishes " + (if $what == "references" then "these references" else "the " + $what end) + " to the public docs.")
+              end)
+            ] + (if $refs_unchanged then [] else [
+              "Auto-generated API specifications, CRD references, and Helm values refreshed"
+            ] end) + (if $content then [
+              ("AI-drafted guide content for this release is included. Review it for accuracy and refine it for the changes you know; push fixes to the PR branch " + (if $stable then "before merging." else "before Stable." end))
+            ] else [] end) + (if $refs_unchanged then [] else [
               "Generated references validated and production docs build passed in SEP"
-            ],
-            reference_only: true,
+            ] end)),
+            reference_only: ($content | not),
+            content_stage: (if $content then (if $stable then "stable" else "beta" end) else null end),
             owner: (.assignees[0] | if . then {login: .login} else null end),
-            reviewers: [.reviewRequests[] | select(.__typename == "User" and .login) | {login}],
+            reviewers: [.reviewRequests[] | select(.__typename == "User" and .login) | {login} + (if $content then {note: "review the docs for this release, especially any changes you made"} else {} end)],
             pr_url: .url
           }' <<< "$PR_JSON" > "$MESSAGE_FILE"
 

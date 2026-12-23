@@ -230,7 +230,8 @@ metadata:
   namespace: toolhive-system
 spec:
   type: kubernetesServiceAccount
-  kubernetesServiceAccount: {}
+  kubernetesServiceAccount:
+    issuer: https://kubernetes.default.svc.cluster.local # Your cluster's issuer
 ```
 
 ```yaml title="VirtualMCPServer resource"
@@ -243,28 +244,34 @@ spec:
 ```
 
 This configuration uses the Kubernetes API server as the OIDC issuer and
-validates service account tokens. The defaults work for most clusters:
+validates service account tokens:
 
-- **issuer**: `https://kubernetes.default.svc` (auto-detected)
-- **audience**: `toolhive` (configurable)
+- **issuer**: must match the issuer in your cluster's service account tokens. If
+  you omit it, ToolHive expects `https://kubernetes.default.svc`, which doesn't
+  match clusters created with kubeadm or kind.
+- **audience**: must match the audience of the token the client sends. The
+  default token that Kubernetes mounts in every pod has a different audience, so
+  clients need a projected token.
 
-With `kubernetesServiceAccount: {}`, vMCP accepts any service account token from
-the cluster with a matching audience. To restrict which clients can connect, set
-`namespace` to accept any service account in one namespace, or `serviceAccount`
-(with an optional `namespace`, defaulting to the VirtualMCPServer's namespace)
-to accept a single service account:
+Without a `serviceAccount` or `namespace` restriction, vMCP accepts any service
+account token from the cluster with a matching audience. To restrict which
+clients can connect, set `namespace` to accept any service account in one
+namespace, or `serviceAccount` (with an optional `namespace`, defaulting to the
+VirtualMCPServer's namespace) to accept a single service account:
 
 ```yaml title="MCPOIDCConfig resource"
 spec:
   type: kubernetesServiceAccount
   kubernetesServiceAccount:
+    issuer: https://kubernetes.default.svc.cluster.local # Your cluster's issuer
     serviceAccount: mcp-client
     namespace: client-apps
 ```
 
 See
 [Authenticate Kubernetes service-to-service traffic](../guides-k8s/auth-k8s.mdx#authenticate-kubernetes-service-to-service-traffic)
-for how the two fields combine.
+for how to look up the issuer, mount a projected token, and combine the two
+fields.
 
 ## Authorize requests
 
@@ -273,6 +280,16 @@ After validating the client token, vMCP evaluates
 the request. Authorization is configured under `incomingAuth`. Provide policies
 inline with `authzConfig`, or reference a shared `MCPAuthzConfig` resource with
 `authzConfigRef`. The two are mutually exclusive.
+
+:::enterprise
+
+In Stacklok Enterprise, enterprise authorization manages
+`incomingAuth.authzConfig` and removes it (whether `inline` or `configMap`) from
+a vMCP that no `ToolhiveAuthorizationPolicy` targets, which leaves the vMCP
+allowing every authenticated request. To keep hand-written policies, see
+[Keep hand-written Cedar policies](../../enterprise/toolhive/authorization/index.mdx#keep-hand-written-cedar-policies).
+
+:::
 
 ```yaml title="VirtualMCPServer resource (inline policies)"
 spec:
@@ -342,6 +359,111 @@ attributes, see the
 Kubernetes how-to at
 [Set up Cedar authorization in Kubernetes](../guides-k8s/authorization-k8s.mdx)
 covers the `MCPAuthzConfig` resource in more depth.
+
+### Require OAuth scopes for individual tools
+
+Use scope authorization when clients should sign in with a small set of scopes
+and ask for more only when they call a tool that needs it. For example, a client
+signs in with `issues.read` and lists tools as usual. When it calls
+`github_create_issue`, vMCP refuses the call with an insufficient-scope
+challenge that asks for `issues.write`. The client reauthorizes with your
+identity provider and retries with a token that carries the new scope.
+
+Add `scopeAuthorization` under `incomingAuth`, and set `resourceUrl` on the OIDC
+configuration reference:
+
+```yaml title="VirtualMCPServer resource"
+spec:
+  incomingAuth:
+    type: oidc
+    oidcConfigRef:
+      name: vmcp-oidc
+      audience: https://mcp.example.com/mcp
+      # highlight-start
+      resourceUrl: https://mcp.example.com/mcp
+      scopes: ['issues.read']
+    scopeAuthorization:
+      tools:
+        github_create_issue: ['issues.write']
+        github_delete_repository: ['repo.admin']
+      scopeImplications:
+        issues.admin: ['issues.read', 'issues.write']
+      responseMode: http
+      # highlight-end
+```
+
+For a local vMCP, set `incomingAuth.scopeAuthorization` in the config file and
+set `incomingAuth.oidc.resource` to the gateway URL. Run
+`thv vmcp validate --config <CONFIG_FILE>` to check the configuration before you
+start the server.
+
+| Field               | Description                                                                                                                                                                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools`             | Required. Maps each tool name to the scopes a call needs. A call needs every listed scope. Use the name clients see, after any [aggregation prefix or rename](./tool-aggregation.mdx). Tools you don't list keep their existing behavior. Between 1 and 256 entries                                           |
+| `claimName`         | Token claim that holds the granted scopes, as a space-delimited string or an array. Defaults to `scope`                                                                                                                                                                                                       |
+| `scopeImplications` | Scope hierarchy your identity provider guarantees: each key satisfies the scopes it lists. In the example, a token with `issues.admin` can call `github_create_issue`. Implications are transitive and can't form a cycle. vMCP never infers them from scope names, so list only those your provider enforces |
+| `responseMode`      | How vMCP refuses a call that's missing scopes: `http` (default), `tool-result`, or `auto`. See the next table                                                                                                                                                                                                 |
+| `toolResultClients` | Client releases that get tool-result refusals in `auto` mode. Each entry has an exact, case-sensitive `name` and `version` that match the client's `clientInfo`. Up to 64 entries                                                                                                                             |
+
+| `responseMode` | Refusal                                                                                                                                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `http`         | HTTP 403 with a `WWW-Authenticate: Bearer error="insufficient_scope"` header that lists every scope the tool needs and the gateway's `resource_metadata` URL                                                                                                 |
+| `tool-result`  | HTTP 200 with an error tool result (`isError: true`) that carries the same challenge in `_meta["mcp/www_authenticate"]`                                                                                                                                      |
+| `auto`         | A tool-result refusal for clients whose name and version match a `toolResultClients` entry, and HTTP 403 for every other client, including clients that send no client information. Use it when clients that expect different refusals share one gateway URL |
+
+Clients handle scope step-up differently, and vMCP has no built-in client list.
+Add a client release to `toolResultClients` only after you test its sign-in,
+scope upgrade, and retry flow against your identity provider. Client information
+is self-reported, so a matching entry changes only the refusal format, never
+whether vMCP allows the call.
+
+How scope authorization fits with the rest of the authorization flow:
+
+- Cedar policies run first. A call that Cedar denies gets an ordinary
+  authorization denial, not a scope challenge.
+- A tool that Cedar allows stays in `tools/list` even when the caller's token
+  lacks its scopes, and its listing includes OAuth `securitySchemes` metadata so
+  clients know the tool needs sign-in.
+- vMCP never runs a refused call and never retries it.
+- Scope requirements apply to the token the client presents to vMCP. They don't
+  change the credentials vMCP sends to backends.
+- `scopes` on the OIDC configuration is what clients request at first sign-in,
+  through protected resource metadata and the initial HTTP 401 challenge. Keep
+  it to baseline scopes, so clients don't request write or admin access up
+  front.
+- Your identity provider must support the scopes you list and grant them when a
+  client asks.
+
+Scope authorization has these requirements:
+
+- OIDC incoming authentication, with the client's token in the `Authorization`
+  header. You can't combine it with
+  [`tokenHeader`](#read-tokens-from-an-identity-aware-proxy).
+- An explicit `resourceUrl` (`incomingAuth.oidc.resource` for a local vMCP) set
+  to the exact URL clients use to reach vMCP, including the public path behind a
+  reverse proxy. It must be an `http` or `https` URL with no credentials, query,
+  fragment, or `.` and `..` path segments. Authentication metadata and both
+  challenges use this URL, so clients can find your authorization server.
+- No [optimizer](./optimizer.mdx) (including `embeddingServerRef`), enabled
+  [code mode](./code-mode.mdx), or [composite tools](./composite-tools.mdx) on
+  the same vMCP.
+
+The Kubernetes API server rejects most rule violations when you apply the
+resource, with a message that names the rule. It also rejects
+`scopeAuthorization` under `spec.config.incomingAuth`; set it under
+`spec.incomingAuth`. For problems it can only find after resolving the
+`MCPOIDCConfig` reference, the operator sets the VirtualMCPServer's phase to
+`Failed` and its `AuthConfigured` condition to `False`, with a message that
+names the problem.
+
+If a tool name in `tools` doesn't match any tool vMCP currently advertises, vMCP
+logs one warning per server instance. Check aggregation prefixes, renames, and
+backend health. A tool can also be absent because the caller can't see it, so
+the warning doesn't always mean a typo.
+
+Audit logs record a scope refusal with the `denied` outcome and no
+`denial_reason` (see the
+[audit event reference](../reference/audit-events.mdx#metadata)).
 
 ## Backend authentication
 

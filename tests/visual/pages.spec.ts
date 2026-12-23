@@ -57,6 +57,29 @@ for (const { section, path } of NAV_PAGES) {
   });
 }
 
+test('API endpoint', async ({ page }, testInfo) => {
+  // A minimal endpoint whose spec rarely changes, so routine API updates
+  // don't require a new baseline.
+  await gotoSuccessful(
+    page,
+    '/toolhive/reference/api-endpoints/get-server-version'
+  );
+
+  // The examples get their server from the request form, which custom CSS hides.
+  await expect(
+    page.locator('.openapi-explorer--modern pre').first()
+  ).toContainText('http://localhost:8080/api/v1beta/version');
+  await expect(page.getByRole('button', { name: 'Try it' })).toBeHidden();
+
+  // Exclude the sidebar and pagination, which follow neighboring endpoints.
+  await captureElementBothThemes(
+    page,
+    page.locator('.theme-api-markdown'),
+    testInfo,
+    'API endpoint'
+  );
+});
+
 test('MCP guide - context7 metadata expanded', async ({ page }, testInfo) => {
   await gotoSuccessful(page, '/toolhive/guides-mcp/context7');
 

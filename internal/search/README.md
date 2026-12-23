@@ -14,10 +14,10 @@ Scheduled crawls run weekly on Sundays at 21:58 UTC. After a large documentation
 update is published, request a manual crawl from a maintainer with Algolia
 crawler console access to refresh search results sooner.
 
-| Index               | Purpose           | Extraction                                                                                                             |
-| ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `stacklok`          | DocSearch results | Headings and content for regular pages, endpoint headings for API references, and individual fields for CRD references |
-| `stacklok-markdown` | Ask AI retrieval  | Markdown from `main`, split into records                                                                               |
+| Index               | Purpose           | Extraction                                                                                                              |
+| ------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `stacklok`          | DocSearch results | Headings and content for regular pages, endpoint summaries for API references, and individual fields for CRD references |
+| `stacklok-markdown` | Ask AI retrieval  | Markdown from `main`, split into records                                                                                |
 
 The website's application ID, index names, and public API key are configured in
 [`docusaurus.config.ts`](../../docusaurus.config.ts). DocSearch and Ask AI use
@@ -68,10 +68,12 @@ Keep this markdown threshold separate from the main index's 10 KB limit. Record
 size and per-page extraction limits are also separate from the total index
 record allowance.
 
-API references contain nested JSON examples and large response descriptions. For
-the ToolHive API and Enterprise Manager API pages, the main index extracts
-headings through `h2` with content extraction disabled. This provides endpoint
-results without indexing overlapping text from nested example lists.
+API endpoint pages, detected by the `.openapi__method-endpoint` element, index
+only the title, method path, and operation description. Headings such as
+"Request" and "Schema" repeat on every endpoint page and would flood search
+results. The crawler also combines all content under a heading into one record,
+so a large schema can exceed the 10 KB limit. The markdown index covers
+parameters and schemas for Ask AI.
 
 CRD references use a dedicated extractor that emits one page record and one
 record per field. Each field record contains its full path, type, and
@@ -98,17 +100,21 @@ propose configuration changes in this repository.
    configuration. Restore the managed crawler key in the console.
 3. Preview extraction for these pages:
    - `https://docs.stacklok.com/toolhive/reference/crds/virtualmcpserver`
-   - `https://docs.stacklok.com/enterprise/reference/apis/enterprise-manager`
-   - `https://docs.stacklok.com/toolhive/reference/api`
+   - `https://docs.stacklok.com/enterprise/reference/apis/enterprise-manager/create-connector`
+   - `https://docs.stacklok.com/toolhive/reference/api-endpoints/export-workload-configuration`,
+     which has a large response schema and should produce three records
    - A regular how-to page, such as
      `https://docs.stacklok.com/toolhive/guides-k8s/quickstart`
 4. Check both index actions. The main action must contain the CRD field
    extractor; the markdown action must retain its markdown splitting extractor.
    Check record counts, sizes, metadata, and result URLs before saving.
-5. Run a full crawl and confirm both indexes complete successfully. Search the
+5. If the change removes more than 10% of the records, the crawler's safety
+   check blocks publishing. Raise `maxLostRecordsPercentage` in the console for
+   that crawl, then restore it.
+6. Run a full crawl and confirm both indexes complete successfully. Search the
    website for an individual CRD field name, an API endpoint, and a regular
    documentation topic. Open the results and confirm the destination sections.
-6. Keep the repository copy aligned with the configuration that passed the
+7. Keep the repository copy aligned with the configuration that passed the
    crawl.
 
 As a baseline, the October 13, 2026 validation covered all 18 published CRD

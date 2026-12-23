@@ -346,6 +346,12 @@ OWNER_DUTY_SOLO = (
     "cut this release and owns this PR: review and merge. "
     "Target: 2 business days."
 )
+# Drafted content during Beta: the owner coordinates review now and merges only
+# after Stable promotion, so the generic "collect approvals and merge" duty would
+# contradict the merge gate printed above it.
+OWNER_DUTY_CONTENT_BETA = (
+    "owns this PR: coordinate review before Stable, then merge after promotion."
+)
 NO_OWNER_LINE = (
     "*No owner resolved* - nobody is assigned to merge this. "
     "A docs maintainer needs to adopt it."
@@ -442,9 +448,12 @@ def build_message(content, pr_url, login_to_slack_id):
 
     lines.append("")
     if owner_login:
-        duty = (
-            OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
-        )
+        if content.get("content_stage") == "beta":
+            duty = OWNER_DUTY_CONTENT_BETA
+        else:
+            duty = (
+                OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
+            )
         lines.append(
             "*Owner:* {} {}".format(
                 reviewer_tag(owner_login, login_to_slack_id), duty

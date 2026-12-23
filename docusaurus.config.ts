@@ -6,7 +6,9 @@ import type * as Preset from '@docusaurus/preset-classic';
 import PrismLight from './src/utils/prismLight';
 import PrismDark from './src/utils/prismDark';
 import crdReferenceRemark from './plugins/crd-reference-remark/index.mjs';
+import markdownIndexLinks from './plugins/markdown-index-links/index.mjs';
 import { getCrdSets } from './scripts/lib/crd-sets.mjs';
+import { openapiConfig } from './scripts/lib/openapi-sets.mjs';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -22,6 +24,14 @@ const config: Config = {
   favicon: 'img/stacklok-favicon.svg',
   plugins: [
     '@docsearch/docusaurus-adapter',
+    [
+      'docusaurus-plugin-openapi-docs',
+      {
+        id: 'openapi',
+        docsPluginId: 'classic',
+        config: openapiConfig,
+      },
+    ],
     [
       'vercel-analytics',
       {
@@ -47,10 +57,10 @@ const config: Config = {
           includeGeneratedIndex: false,
           enableLlmsFullTxt: false,
           enableMarkdownFiles: true,
+          remarkPlugins: [markdownIndexLinks],
           excludeRoutes: [
             '/search',
             '/theme-preview',
-            '/toolhive/reference/*api',
             '/toolhive/reference/registry-schema-*',
           ],
           routeRules: [
@@ -147,7 +157,7 @@ const config: Config = {
       useCssCascadeLayers: true,
     },
     faster: {
-      swcJsLoader: false, // Disabled due to https://github.com/rohit-gohri/redocusaurus/issues/388
+      swcJsLoader: true,
       swcJsMinimizer: true,
       swcHtmlMinimizer: true,
       lightningCssMinimizer: true,
@@ -158,13 +168,18 @@ const config: Config = {
     },
   },
 
-  themes: ['@docusaurus/theme-mermaid', 'docusaurus-json-schema-plugin'],
+  themes: [
+    '@docusaurus/theme-mermaid',
+    'docusaurus-json-schema-plugin',
+    'docusaurus-theme-openapi-docs',
+  ],
 
   presets: [
     [
       'classic',
       {
         docs: {
+          docItemComponent: '@theme/ApiItem',
           routeBasePath: '/',
           sidebarPath: './sidebars.ts',
           // Remove this to remove the "edit this page" links.
@@ -206,59 +221,17 @@ const config: Config = {
         },
       } satisfies Preset.Options,
     ],
-    [
-      'redocusaurus',
-      {
-        specs: [
-          {
-            id: 'toolhive-api',
-            spec: 'static/api-specs/toolhive-api.yaml',
-            url: '/api-specs/toolhive-api.yaml',
-            normalizeUrl: false,
-            config: path.join(__dirname, 'src/redocly/redocly-toolhive.yaml'),
-          },
-          {
-            id: 'toolhive-registry-api',
-            spec: 'static/api-specs/toolhive-registry-api.yaml',
-            config: path.join(__dirname, 'src/redocly/redocly-toolhive.yaml'),
-          },
-          {
-            id: 'enterprise-manager-api',
-            spec: 'static/api-specs/enterprise-manager-api.json',
-            config: path.join(__dirname, 'src/redocly/redocly-toolhive.yaml'),
-          },
-          {
-            id: 'connector-gateway-api',
-            spec: 'static/api-specs/connector-gateway-api.json',
-            config: path.join(__dirname, 'src/redocly/redocly-toolhive.yaml'),
-          },
-          {
-            id: 'ai-gateway-management-api',
-            spec: 'static/api-specs/ai-gateway-management-api.yaml',
-            config: path.join(__dirname, 'src/redocly/redocly-toolhive.yaml'),
-          },
-        ],
-        theme: {
-          primaryColor: '#2d684b',
-          primaryColorDark: '#bddfc2',
-          options: {
-            sortTagsAlphabetically: true,
-            sortOperationsAlphabetically: true,
-            theme: {
-              colors: {
-                responses: {
-                  success: { color: 'var(--api-response-success)' },
-                  error: { color: 'var(--api-response-error)' },
-                },
-              },
-            },
-          },
-        },
-      },
-    ],
   ],
 
   themeConfig: {
+    api: { layout: 'modern' },
+    languageTabs: [
+      { language: 'curl' },
+      { language: 'javascript', variant: 'Fetch', variants: ['Fetch'] },
+      { language: 'nodejs', variant: 'Native', variants: ['Native'] },
+      { language: 'python', variant: 'Requests', variants: ['Requests'] },
+      { language: 'go' },
+    ],
     colorMode: {
       defaultMode: 'dark',
       disableSwitch: false,

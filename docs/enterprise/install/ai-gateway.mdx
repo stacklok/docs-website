@@ -25,8 +25,10 @@ running, see the [AI Gateway overview](../ai-gateway/index.mdx).
 - **An ingress or Gateway API controller** that serves HTTPS for the gateway's
   hostname. The chart can attach the gateway to a Gateway API `Gateway` with an
   `HTTPRoute`, or you can route to its Service yourself.
-- **An audience for the gateway** in your identity provider, carried in the
-  access tokens your users' clients send.
+- **The platform audience** from
+  [Connect your identity provider](./identity-provider.mdx#choose-the-platform-audience),
+  which access tokens from the console and the Stacklok CLI carry for both the
+  Enterprise Manager and the gateway.
 
 ## Enable the AI Gateway
 
@@ -44,8 +46,9 @@ ai-gateway-v2:
   auth:
     issuers:
       - issuer: 'https://idp.example.com'
-        audience: '<AI_GATEWAY_AUDIENCE>'
+        audience: '<PLATFORM_AUDIENCE>'
         bindingClaim: '<SUBJECT_CLAIM>'
+        jwksUri: '<JWKS_URI>'
   directory:
     groupsResolutionIssuer: 'https://idp.example.com'
   httpRoute:
@@ -69,9 +72,11 @@ ai-gateway-v2:
 The gateway is metered: it refuses every request until a budget covers the
 caller, and it refuses callers who aren't in the directory. To run a gateway
 that records no spend, set
-`global.stacklok.aiGatewayV2.acknowledgeUnmetered: true`. To run it alongside
-the legacy AI Gateway during a migration, see
-[Migrate from the legacy AI Gateway](../ai-gateway/migrate-from-legacy.mdx).
+`global.stacklok.aiGatewayV2.acknowledgeUnmetered: true`.
+
+Model access, which limits each caller to the models their grants cover, is off
+by default. To turn it on, see
+[Control model access](../ai-gateway/control-model-access.mdx#turn-on-model-access).
 
 Upgrade the release with the same chart reference and version you installed:
 
@@ -96,7 +101,7 @@ entry takes these fields:
 | `bindingClaim`  | The claim that identifies the caller, such as `uid` for Okta or `oid` for Microsoft Entra ID. Never a mutable claim such as `email` |
 | `tokenUse`      | Optional. The `token_use` value the token must carry                                                                                |
 | `requiredScope` | Optional. The scope the token must carry, written exactly as it appears in the token's scope claim                                  |
-| `jwksUri`       | Where the issuer publishes its signing keys                                                                                         |
+| `jwksUri`       | Required. Where the issuer publishes its signing keys, the `jwks_uri` in its discovery document                                     |
 
 ```yaml title="values.yaml"
 ai-gateway-v2:
@@ -110,9 +115,14 @@ ai-gateway-v2:
 ```
 
 The render fails for an entry with an empty or missing `audience`, and the error
-names the entry. Set it to the audience your identity provider puts in the
-access tokens callers send. When Enterprise Manager accepts the same tokens, use
-the same value as `enterprise-manager.idpConfig.audience`.
+names the entry. Set it to the platform audience, the same value as
+`enterprise-manager.idpConfig.audience`, because both the console and the
+Stacklok CLI send one access token to both.
+
+The gateway loads each issuer's keys from `jwksUri` at startup and doesn't read
+the issuer's discovery document. Find the URL under `jwks_uri` at
+`<ISSUER>/.well-known/openid-configuration`. For Okta's `default` custom
+authorization server, it's `https://<TENANT>.okta.com/oauth2/default/v1/keys`.
 
 When a JWT fails verification, the caller receives an opaque `401`. The gateway
 writes a DEBUG log record with the issuer, the audience it expected, and the
@@ -235,12 +245,12 @@ kubectl get httproute -n stacklok-system -o yaml
 
 ### Use your own ingress
 
-Leave `httpRoute.enabled` unset and point your ingress at the gateway's Service
-on port `8080`. Find the Service name with:
+Leave `httpRoute.enabled` unset and point your ingress at the
+`stacklok-enterprise-ai-gateway-v2` Service on port `8080`. Confirm the name and
+port, especially if you use Helm name overrides:
 
 ```bash
-kubectl get service -n stacklok-system \
-  -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
+kubectl get svc stacklok-enterprise-ai-gateway-v2 -n stacklok-system
 ```
 
 Set your ingress's request or stream timeout to at least

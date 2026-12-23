@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright (c) Facebook, Inc. and its affiliates.
+// SPDX-FileCopyrightText: Copyright 2026 Stacklok, Inc.
 // SPDX-License-Identifier: MIT
 //
 // Ejected from @docusaurus/theme-classic; modified by Stacklok to use a

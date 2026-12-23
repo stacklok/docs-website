@@ -48,6 +48,18 @@ You can provide Cedar policies to an `MCPServer` in three ways:
 All three approaches use the same Cedar policy language. `authzConfig` and
 `authzConfigRef` are mutually exclusive at admission.
 
+:::enterprise
+
+In Stacklok Enterprise, enterprise authorization manages `spec.authzConfig` on
+every `MCPServer` and `MCPRemoteProxy`, and `spec.incomingAuth.authzConfig` on
+every `VirtualMCPServer`. If no `ToolhiveAuthorizationPolicy` targets a
+resource, enterprise authorization removes `authzConfig` (both `inline` and
+`configMap` configurations), leaving the resource allowing every authenticated
+request. To keep hand-written policies, see
+[Keep hand-written Cedar policies](../../enterprise/toolhive/authorization/index.mdx#keep-hand-written-cedar-policies).
+
+:::
+
 ## Attach policies to an MCPServer
 
 <Tabs groupId="authz-source">
@@ -57,7 +69,9 @@ All three approaches use the same Cedar policy language. `authzConfig` and
 
 <BasicCedarConfig />
 
-Save the file as `authz-config.json`.
+Save the file as `authz-config.json`. The `Client` ID must match the `sub` claim
+in the caller's token. For the service account in this example, replace
+`alice123` with `system:serviceaccount:client-apps:mcp-client`.
 
 **Step 2: Create a ConfigMap with policies**
 
@@ -71,7 +85,8 @@ kubectl create configmap authz-config \
 
 **Step 3: Update MCPServer to use authorization**
 
-Reference the ConfigMap from your `MCPServer` resource:
+Reference the ConfigMap from your `MCPServer` resource. Set `issuer` to
+[your cluster's service account issuer](./auth-k8s.mdx#authenticate-kubernetes-service-to-service-traffic):
 
 ```yaml title="mcp-server-with-authz.yaml"
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -82,17 +97,18 @@ metadata:
 spec:
   type: kubernetesServiceAccount
   kubernetesServiceAccount:
+    issuer: 'https://kubernetes.default.svc.cluster.local' # Your cluster's issuer
     serviceAccount: 'mcp-client'
     namespace: 'client-apps'
 ---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
-  name: weather-server-with-authz
+  name: osv-server-with-authz
   namespace: toolhive-system
 spec:
-  image: ghcr.io/stackloklabs/weather-mcp/server
-  transport: sse
+  image: ghcr.io/stackloklabs/osv-mcp/server
+  transport: streamable-http
   proxyPort: 8080
   # Authentication configuration
   oidcConfigRef:
@@ -136,17 +152,18 @@ metadata:
 spec:
   type: kubernetesServiceAccount
   kubernetesServiceAccount:
+    issuer: 'https://kubernetes.default.svc.cluster.local' # Your cluster's issuer
     serviceAccount: 'mcp-client'
     namespace: 'client-apps'
 ---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
-  name: weather-server-inline-authz
+  name: osv-server-inline-authz
   namespace: toolhive-system
 spec:
-  image: ghcr.io/stackloklabs/weather-mcp/server
-  transport: sse
+  image: ghcr.io/stackloklabs/osv-mcp/server
+  transport: streamable-http
   proxyPort: 8080
   # Authentication configuration
   oidcConfigRef:
@@ -158,19 +175,19 @@ spec:
     type: inline
     inline:
       policies:
-        # Allow any authenticated client to call the weather tool
+        # Allow any authenticated client to look up a vulnerability by ID
         - |
           permit(
             principal,
             action == Action::"call_tool",
-            resource == Tool::"weather"
+            resource == Tool::"get_vulnerability"
           );
-        # Allow a specific client to call the admin tool
+        # Allow a specific client to run batch queries
         - |
           permit(
-            principal == Client::"alice123",
+            principal == Client::"system:serviceaccount:client-apps:mcp-client",
             action == Action::"call_tool",
-            resource == Tool::"admin_tool"
+            resource == Tool::"query_vulnerabilities_batch"
           );
         # Allow clients with the premium role to call any tool
         - |
@@ -180,6 +197,7 @@ spec:
             resource
           )
           when {
+            principal has claim_roles &&
             principal.claim_roles.contains("premium")
           };
   # highlight-end
@@ -255,19 +273,20 @@ spec:
   config:
     policies:
       - 'permit(principal, action == Action::"call_tool", resource ==
-        Tool::"weather");'
+        Tool::"get_vulnerability");'
       - 'permit(principal, action == Action::"call_tool", resource) when {
-        principal.claim_roles.contains("premium") };'
+        principal has claim_roles && principal.claim_roles.contains("premium")
+        };'
     entities_json: '[]'
 ---
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
 metadata:
-  name: weather-server-shared-authz
+  name: osv-server-shared-authz
   namespace: toolhive-system
 spec:
-  image: ghcr.io/stackloklabs/weather-mcp/server
-  transport: sse
+  image: ghcr.io/stackloklabs/osv-mcp/server
+  transport: streamable-http
   proxyPort: 8080
   oidcConfigRef:
     name: k8s-sa-authz-oidc

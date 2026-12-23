@@ -23,7 +23,9 @@ namespace. Adjust the commands if yours differ.
   [Install with Helm](./install-with-helm.mdx)**, with the directory, gRPC TLS
   (`global.stacklok.enterpriseManager.grpcTls`), and the cert-manager issuer in
   `global.webhooks.issuerRef`. The chart uses those to connect the gateway to
-  the Enterprise Manager, so you don't configure that connection yourself.
+  the Enterprise Manager, so you don't configure that connection yourself. To
+  manage connectors in the console, you also need
+  [administrator access](./install-with-helm.mdx#step-8-grant-administrator-access).
 - **Redis or Valkey**, reachable from the cluster. The gateway's authorization
   server stores its sessions there. Use a durable instance, with persistence and
   replication, since losing it signs every user out of their MCP clients.
@@ -127,7 +129,7 @@ connector-gateway:
     controlPlane:
       incomingAuth:
         oidc:
-          audience: '<CONSOLE_TOKEN_AUDIENCE>'
+          audience: '<PLATFORM_AUDIENCE>'
 ```
 
 | Value                                                | Purpose                                                                                                 |
@@ -145,7 +147,13 @@ connector-gateway:
 The chart derives the rest from your install: the gateway's connection to the
 directory over TLS and the CA it trusts, its authorization server's audience and
 storage, and the Enterprise Manager's permission for the gateway's
-ServiceAccount to call it.
+ServiceAccount to call it. The gateway always runs its embedded authorization
+server and signs users in through your identity provider; it has no
+unauthenticated mode.
+
+The gateway presents a projected ServiceAccount token to the directory, with the
+audience in `connector-gateway.directoryTLS.audience`. Keep it at its default,
+`directory-service`, the fixed audience the directory accepts.
 
 ### Choose the gateway ID and issuer
 
@@ -163,10 +171,10 @@ callbacks as `{issuer}/oauth/callback`.
 
 The console calls the gateway's REST API with the user's access token from its
 own sign-in. Set `enterpriseConfig.controlPlane.incomingAuth.oidc.audience` to
-the exact `aud` value of those tokens, which is the audience your identity
-provider assigns to tokens for the console's OAuth client, such as `cloud-ui` in
-the Okta example in [Connect your identity provider](./identity-provider.mdx).
-To confirm it, decode an access token issued to that client as shown in
+the exact `aud` value of those tokens: the
+[platform audience](./identity-provider.mdx#choose-the-platform-audience) that
+the Enterprise Manager also accepts. To confirm it, decode an access token
+issued to the console's client as shown in
 [Verify a token](./identity-provider.mdx#verify-a-token).
 
 Prefer an audience that only Stacklok components accept over a shared default
@@ -201,10 +209,10 @@ helm upgrade stacklok-enterprise \
 Publish the gateway at the HTTPS origin you set in `authServerIssuer`. The chart
 creates two HTTP Services in the release namespace:
 
-| Traffic                            | Default Service                                  | Port   |
-| ---------------------------------- | ------------------------------------------------ | ------ |
-| MCP calls and authorization server | `<RELEASE_NAME>-connector-gateway`               | `8443` |
-| Per-user REST API                  | `<RELEASE_NAME>-connector-gateway-control-plane` | `8090` |
+| Traffic                            | Default Service                                       | Port   |
+| ---------------------------------- | ----------------------------------------------------- | ------ |
+| MCP calls and authorization server | `stacklok-enterprise-connector-gateway`               | `8443` |
+| Per-user REST API                  | `stacklok-enterprise-connector-gateway-control-plane` | `8090` |
 
 Confirm the installed names and ports, especially if you use Helm name or port
 overrides:
@@ -329,13 +337,13 @@ The gateway reads these optional keys from `global.stacklok.primaryIdp`, in
 addition to the issuer and client settings in
 [Connect your identity provider](./identity-provider.mdx):
 
-| Key                      | Purpose                                                                                                                                                                                                                                |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clientClaim`            | Access-token claim that names the OAuth client. Empty reads `cid` or `client_id`. Allowed values are `cid`, `client_id`, `azp`, and `appid`; set `azp` for Dex, or `azp` or `appid` for Microsoft Entra ID                             |
-| `subjectClaim`           | Claim that identifies each user, read from ID tokens at sign-in and from the console's access tokens. The directory binds users on the same claim; see [Accept console tokens on the REST API](#accept-console-tokens-on-the-rest-api) |
-| `clientClaimAllowUnsafe` | Boolean. Accepts a `clientClaim` outside the allowed values. A weaker claim can match tokens minted for a different client, and the gateway logs a warning at startup                                                                  |
-| `allowPrivateIps`        | Boolean. Lets discovery and token exchange reach an identity provider on a private or link-local address. HTTPS is still required for non-localhost hosts                                                                              |
-| `caBundleRef`            | ConfigMap or Secret holding the PEM CA bundle for an identity provider served by a private CA. Set exactly one of `configMapRef` or `secretRef`, each with a `name`, plus an optional `key` (default `ca.crt`)                         |
+| Key                      | Purpose                                                                                                                                                                                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clientClaim`            | Access-token claim that names the OAuth client. Empty reads `cid` or `client_id`, which Okta uses. Allowed values are `cid`, `client_id`, `azp`, and `appid`; set `azp` for Dex and Keycloak. For a Microsoft Entra ID v2.0 issuer, the chart sets `azp` and refuses any other value |
+| `subjectClaim`           | Claim that identifies each user, read from ID tokens at sign-in and from the console's access tokens. The directory binds users on the same claim; see [Accept console tokens on the REST API](#accept-console-tokens-on-the-rest-api)                                               |
+| `clientClaimAllowUnsafe` | Boolean. Accepts a `clientClaim` outside the allowed values. A weaker claim can match tokens minted for a different client, and the gateway logs a warning at startup                                                                                                                |
+| `allowPrivateIps`        | Boolean. Lets discovery and token exchange reach an identity provider on a private or link-local address. HTTPS is still required for non-localhost hosts                                                                                                                            |
+| `caBundleRef`            | ConfigMap or Secret holding the PEM CA bundle for an identity provider served by a private CA. Set exactly one of `configMapRef` or `secretRef`, each with a `name`, plus an optional `key` (default `ca.crt`)                                                                       |
 
 Set the boolean keys as unquoted `true` or `false`. The chart refuses a quoted
 string, and `--set-string` produces one.
