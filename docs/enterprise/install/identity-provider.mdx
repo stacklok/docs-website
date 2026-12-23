@@ -57,7 +57,8 @@ component's audience.
 ## Set up your identity provider (Okta example)
 
 This walkthrough uses Okta's `default` custom authorization server, which issues
-a single audience.
+a single audience. If you use Microsoft Entra ID, skip to
+[Set up your identity provider (Microsoft Entra ID example)](#set-up-your-identity-provider-microsoft-entra-id-example).
 
 ### Step 1: Set the audience on the authorization server
 
@@ -257,6 +258,142 @@ The console needs no identity block of its own: it reads
 `global.stacklok.primaryIdp` directly. See
 [Install with Helm](./install-with-helm.mdx#step-4-configure-values) for the
 full structure.
+
+## Set up your identity provider (Microsoft Entra ID example)
+
+With Microsoft Entra ID, one app registration can be the console's sign-in
+client, the Stacklok CLI's client, and the API the Enterprise Manager checks
+tokens for. Entra differs from the Okta walkthrough in how it picks an access
+token's audience, so these steps replace Steps 1 through 5 and the identity
+provider values in Step 6. The rest of Step 6 still applies: set the same
+audience on every component that checks it.
+
+### Step 1: Expose an API scope
+
+1. On the app registration, open **Expose an API**. Set the Application ID URI.
+   The default, `api://<CLIENT_ID>`, works.
+2. Add a scope, such as `access_as_user`, that admins and users can consent to.
+3. Under **API permissions**, add that scope from **My APIs**, plus the
+   Microsoft Graph delegated permissions `openid`, `profile`, `email`, and
+   `offline_access`. Then grant admin consent.
+
+With Entra ID, the scopes a client requests decide which resource an access
+token is for, not the `audience` value. Without a scope from this API, Entra
+returns a Microsoft Graph token that the Enterprise Manager rejects on `aud`.
+Request the scope fully qualified, as `api://<CLIENT_ID>/access_as_user`,
+because Entra reads an unprefixed name as a Graph scope. Request only one API's
+scopes, because Entra refuses a token request that names two resources. Keep
+`profile`: Entra needs it to put `oid` in user tokens.
+
+### Step 2: Issue v2.0 access tokens
+
+Entra picks the access token version from the registration that exposes the API.
+In that registration's manifest, set `requestedAccessTokenVersion` to `2` under
+`api`. Older manifest views call it `accessTokenAcceptedVersion`:
+
+```json
+"api": {
+  "requestedAccessTokenVersion": 2
+}
+```
+
+### Step 3: Create the client secret
+
+Under **Certificates & secrets**, create a client secret and store its value in
+the Kubernetes Secret that `global.stacklok.primaryIdp.clientSecretRef` names.
+The console uses it as a confidential client.
+
+### Step 4: Register the redirect URIs
+
+Under **Authentication**, add a **Web** platform and register:
+
+- `<CONSOLE_URL>/api/auth/oauth2/callback/oidc` for console sign-in.
+  `<CONSOLE_URL>` is the value of `global.stacklok.consoleUrl`. The path is
+  fixed. Only the host changes.
+- `https://<GATEWAY_HOST>/oauth/callback`, if you'll enable the
+  [Connector Gateway](./connector-gateway.mdx). Keep any path prefix in your
+  gateway URL before `/oauth/callback`.
+
+For the Stacklok CLI, add a **Mobile and desktop applications** platform and
+register `http://localhost:<PORT>/callback`. `<PORT>` is `8666`, the port
+`thv login` uses unless you pass `--callback-port`. Entra ignores the port when
+it matches a `localhost` redirect URI, so one URI covers any port.
+
+The CLI can use the same registration, with the same client ID, or a separate
+one.
+
+### Step 5: Define app roles
+
+The platform reads the `roles` claim and doesn't require particular role names.
+Define the roles on the registration that exposes the API, the one the
+Enterprise Manager's `idpConfig.audience` names:
+
+1. Under **App roles** on the registration, create each role and note its
+   **Value**.
+2. Under **Enterprise applications**, open the same application, go to **Users
+   and groups**, and assign the role to users. Consider setting **Assignment
+   required** on the enterprise application, so only assigned users can sign in.
+3. Bind each role value to a platform role. In
+   [Step 8 of the Helm install](./install-with-helm.mdx#step-8-grant-administrator-access),
+   use `roles` in place of `groups`:
+
+   ```yaml
+   from:
+     - roles: ['<APP_ROLE_VALUE>']
+   ```
+
+App roles avoid the 200-group limit, above which Entra leaves the `groups` claim
+out of the token. Assigning a group to an app role requires Entra ID P1 or
+higher, and only direct members of that group get the role. Members of nested
+groups don't.
+
+### Step 6: Configure chart values
+
+Set the identity provider for the whole platform under `global.stacklok`, and
+the audience and scope on the Enterprise Manager:
+
+```yaml title="values.yaml"
+global:
+  stacklok:
+    primaryIdp:
+      issuer: 'https://login.microsoftonline.com/<TENANT_ID>/v2.0'
+      clientId: '<CLIENT_ID>'
+      clientSecretRef:
+        name: '<SECRET_NAME>'
+        key: 'client-secret'
+      scopes: 'openid,profile,email,offline_access,api://<CLIENT_ID>/access_as_user'
+
+enterprise-manager:
+  idpConfig:
+    idpType: entra
+    audience: '<CLIENT_ID>'
+    requiredScope: 'access_as_user'
+```
+
+- `issuer` is the v2.0 issuer. The platform refuses v1.0 tokens.
+- `scopes` must include `profile`, so `oid` is in the token, and one API's
+  scopes only.
+- `audience` is the application (client) ID of the registration that exposes the
+  API.
+- `requiredScope` is the scope's short name. Entra's `scp` claim omits the
+  `api://` prefix.
+- Leave `subjectClaim` and `clientClaim` out. For an Entra v2.0 issuer, the
+  chart uses `oid` and `azp`.
+
+Entra provisions users through a separate enterprise application. See
+[SCIM provisioning](../users-and-access/scim-provisioning.mdx).
+
+### Sign in with the Stacklok CLI
+
+Pass the fully qualified scope when you sign in, because the CLI otherwise
+requests the short name, which Entra reads as a Graph scope:
+
+```bash
+thv login --scopes openid,profile,offline_access,api://<CLIENT_ID>/access_as_user
+```
+
+[Verify a token](#verify-a-token) shows Okta values. For Entra, the `aud` claim
+is the client ID, a GUID, and `scp` is a space-separated string, not an array.
 
 ## Verify a token
 
