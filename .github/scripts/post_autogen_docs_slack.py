@@ -33,6 +33,7 @@ Python 3 standard library only.
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -352,6 +353,17 @@ OWNER_DUTY_SOLO = (
 OWNER_DUTY_CONTENT_BETA = (
     "- coordinate review before Stable, then merge after promotion."
 )
+# The PR targets the previous release's branch. These replace the duties above,
+# which tell the owner to merge.
+WAIT_BULLET = (
+    "• :warning: *Do not merge this PR yet.* It builds on the {} docs PR, "
+    "which must be merged or closed first."
+)
+OWNER_DUTY_WAITING = "- review now, then merge after the {} docs PR."
+OWNER_DUTY_WAITING_BETA = (
+    "- coordinate review before Stable, then merge after promotion and the "
+    "{} docs PR."
+)
 NO_OWNER_LINE = (
     "*No owner resolved* - nobody is assigned to merge this. "
     "A docs maintainer needs to adopt it."
@@ -382,6 +394,14 @@ def build_message(content, pr_url, login_to_slack_id):
     """
     headline = str(content.get("headline") or "Documentation update")
     lines = ["<{}|{}>".format(pr_url, headline)]
+
+    waits_for = content.get("waits_for")
+    if not isinstance(waits_for, str) or not re.fullmatch(
+        r"v\d+\.\d+\.\d+", waits_for
+    ):
+        waits_for = ""
+    if waits_for:
+        lines.append(WAIT_BULLET.format(waits_for))
 
     bullets = content.get("summary_bullets")
     if isinstance(bullets, list):
@@ -416,8 +436,11 @@ def build_message(content, pr_url, login_to_slack_id):
         elif tags:
             lines.extend([
                 "",
-                "*Owners:* {} - {} of you can review and merge.".format(
-                    " ".join(tags), "either" if len(tags) == 2 else "any"
+                "*Owners:* {} - {} of you can review {}.".format(
+                    " ".join(tags),
+                    "either" if len(tags) == 2 else "any",
+                    "now, then merge after the {} docs PR".format(waits_for)
+                    if waits_for else "and merge",
                 ),
             ])
         return "\n".join(lines)
@@ -445,7 +468,12 @@ def build_message(content, pr_url, login_to_slack_id):
 
     lines.append("")
     if owner_login:
-        if content.get("content_stage") == "beta":
+        beta = content.get("content_stage") == "beta"
+        if waits_for:
+            duty = (
+                OWNER_DUTY_WAITING_BETA if beta else OWNER_DUTY_WAITING
+            ).format(waits_for)
+        elif beta:
             duty = OWNER_DUTY_CONTENT_BETA
         else:
             duty = (
@@ -509,6 +537,10 @@ def main():
     content = load_message(message_file)
     # Prefer the PR url from the trusted env var over the content file.
     pr_url = pr_url or str(content.get("pr_url") or "")
+
+    # The workflow reads this from the PR's base branch.
+    if os.environ.get("WAITS_FOR"):
+        content["waits_for"] = os.environ["WAITS_FOR"]
 
     login_to_slack_id = build_login_to_slack_id(token)
     message = build_message(content, pr_url, login_to_slack_id)

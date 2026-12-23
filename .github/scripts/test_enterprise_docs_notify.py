@@ -169,16 +169,65 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         self.assertNotIn("stays in draft", message)
         self.assertNotIn("is live on Stable", message)
 
-    def test_pr_built_on_the_previous_release_says_to_wait_for_it(self):
-        for options in ({}, {"stable": True, "event": "issue_comment"}):
+    def test_pr_built_on_the_previous_release_never_says_to_merge_now(self):
+        contributor = [{"__typename": "User", "login": "contributor"}]
+        stable = {"stable": True, "event": "issue_comment"}
+        after = "then merge after the v0.25.0 docs PR."
+        for options, owner_line in (
+            ({}, "*Owner:* @release-owner"),
+            (stable, "*Owner:* @release-owner"),
+            ({**stable, "review_requests": contributor},
+             f"*Owners:* @release-owner @contributor - either of you can review now, {after}"),
+            ({**stable, "content": True}, f"*Owner:* @release-owner - review now, {after}"),
+            ({**stable, "content": True, "review_requests": contributor},
+             f"*Owner:* @release-owner - review now, {after}"),
+            ({"content": True, "event": "issue_comment", "comment": self.CONTENT_COMMENT},
+             "*Owner:* @release-owner - coordinate review before Stable, then merge after promotion and the v0.25.0 docs PR."),
+        ):
             with self.subTest(options=options):
                 content = self.compose(["autogen-docs"], base="sep/references-v0.25.0", **options)
-                message = build_message(content, content["pr_url"], {})
-                self.assertIn("Do not merge this PR yet.* It builds on the v0.25.0 docs PR", message)
-                self.assertNotIn("merge to publish", message)
-                self.assertIn("*Owner:* @release-owner", message)
-        self.assertNotIn("Do not merge this PR yet", str(self.compose(["autogen-docs"])))
+                lines = build_message(content, content["pr_url"], {}).splitlines()
+                self.assertIn("Do not merge this PR yet.* It builds on the v0.25.0 docs PR", lines[1])
+                self.assertIn(owner_line, lines)
+                for text in ("and merge", "merge to publish", "Target: 2 business days"):
+                    self.assertNotIn(text, "\n".join(lines))
+        content = self.compose(["autogen-docs"])
+        self.assertNotIn("Do not merge this PR yet", build_message(content, content["pr_url"], {}))
         self.assertIsNone(self.compose(["autogen-docs"], base="someone/branch"))
+
+    def test_support_matrix_notice_waits_for_the_release_its_base_names(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/autogen-docs-notify.yml").read_text()
+        step = workflow.split("      - name: Resolve PR and check eligibility\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      # claude-code-action", 1)[0])
+        script = script.replace("${{ github.event_name }}", "pull_request_target")
+        for base, expected in (("sep/support-matrix-v0.25.0", "v0.25.0"), ("main", ""),
+                               ("sep/support-matrix-v0.25.0-x", "")):
+            with self.subTest(base=base), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                gh = root / "gh"
+                gh.write_text("#!/bin/sh\nprintf '%s\\n' \"$PR_FIXTURE\"\n")
+                gh.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", script],
+                    env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "EVENT_PR_NUMBER": "1",
+                         "GITHUB_REPOSITORY": "stacklok/docs-website", "GITHUB_OUTPUT": str(root / "output"),
+                         "PR_FIXTURE": json.dumps({"labels": [{"name": "autogen-docs"}], "url": "https://example.invalid/1",
+                                                   "author": {"login": "app/stacklok-octosts"}, "baseRefName": base})},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
+                self.assertEqual(outputs.get("waits_for", ""), expected)
+                self.assertEqual(outputs["skip"], "false")
+        self.assertIn("WAITS_FOR: ${{ steps.pr.outputs.waits_for }}", workflow)
+
+    def test_composed_notice_with_a_wait_does_not_carry_the_merge_target(self):
+        content = {"headline": "Support matrix", "owner": {"login": "owner"}, "waits_for": "v0.25.0"}
+        message = build_message(content, "https://example.invalid/1", {})
+        self.assertIn("*Owner:* @owner - review now, then merge after the v0.25.0 docs PR.", message)
+        self.assertNotIn("2 business days", message)
+        content["waits_for"] = "<!channel>"
+        self.assertNotIn("<!channel>", build_message(content, "https://example.invalid/1", {}))
 
     def test_unlabeled_pr_does_not_produce_a_notification(self):
         self.assertIsNone(self.compose([]))
