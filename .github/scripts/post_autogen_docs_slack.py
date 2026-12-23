@@ -347,21 +347,23 @@ OWNER_DUTY_SOLO = (
     "cut this release and owns this PR: review and merge. "
     "Target: 2 business days."
 )
-# Drafted content during Beta: the owner coordinates review now and merges only
-# after Stable promotion, so the generic "collect approvals and merge" duty would
-# contradict the merge gate printed above it.
-OWNER_DUTY_CONTENT_BETA = (
-    "- coordinate review before Stable, then merge after promotion."
+# Enterprise docs are reviewed during Beta, before the release reaches Stable,
+# and merged right after promotion. The target above is for projects whose docs
+# are reviewed after the release.
+OWNER_DUTY_SEP_BETA = (
+    "- get every review in before Stable, then merge ASAP after promotion."
 )
-# The PR targets the previous release's branch. These replace the duties above,
-# which tell the owner to merge.
+OWNER_DUTY_SEP_STABLE = "- finish any open reviews, then merge ASAP."
+# The PR targets the previous release's branch, so it cannot merge first.
 WAIT_BULLET = (
     "• :warning: *Do not merge this PR yet.* It builds on the {} docs PR, "
     "which must be merged or closed first."
 )
-OWNER_DUTY_WAITING = "- review now, then merge after the {} docs PR."
+OWNER_DUTY_WAITING = (
+    "- finish any open reviews, then merge right after the {} docs PR."
+)
 OWNER_DUTY_WAITING_BETA = (
-    "- coordinate review before Stable, then merge after promotion and the "
+    "- get every review in before Stable, then merge after promotion and the "
     "{} docs PR."
 )
 NO_OWNER_LINE = (
@@ -468,13 +470,16 @@ def build_message(content, pr_url, login_to_slack_id):
 
     lines.append("")
     if owner_login:
-        beta = content.get("content_stage") == "beta"
+        stage = content.get("content_stage")
         if waits_for:
             duty = (
-                OWNER_DUTY_WAITING_BETA if beta else OWNER_DUTY_WAITING
+                OWNER_DUTY_WAITING_BETA if stage == "beta"
+                else OWNER_DUTY_WAITING
             ).format(waits_for)
-        elif beta:
-            duty = OWNER_DUTY_CONTENT_BETA
+        elif stage == "beta":
+            duty = OWNER_DUTY_SEP_BETA
+        elif stage == "stable":
+            duty = OWNER_DUTY_SEP_STABLE
         else:
             duty = (
                 OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
@@ -538,9 +543,10 @@ def main():
     # Prefer the PR url from the trusted env var over the content file.
     pr_url = pr_url or str(content.get("pr_url") or "")
 
-    # The workflow reads this from the PR's base branch.
-    if os.environ.get("WAITS_FOR"):
-        content["waits_for"] = os.environ["WAITS_FOR"]
+    # The workflow reads these from the PR's branches and draft state.
+    for name in ("WAITS_FOR", "CONTENT_STAGE"):
+        if os.environ.get(name):
+            content[name.lower()] = os.environ[name]
 
     login_to_slack_id = build_login_to_slack_id(token)
     message = build_message(content, pr_url, login_to_slack_id)

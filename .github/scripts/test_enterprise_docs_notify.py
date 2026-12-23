@@ -70,20 +70,20 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         message = build_message(content, content["pr_url"], {"contributor": "U456"})
         self.assertIn("Do not merge until v0.26.0 is on Stable.", message)
         self.assertIn("Includes refreshed references and AI-drafted guides.", message)
-        self.assertIn("*Owner:* @release-owner - coordinate review before Stable, then merge after promotion.", message)
+        self.assertIn("*Owner:* @release-owner - get every review in before Stable, then merge ASAP after promotion.", message)
         self.assertNotIn("collect the approvals", message)
         self.assertNotIn("Target: 2 business days", message)
-        self.assertIn("*Also review:* <@U456> - the docs for your own changes", message)
+        self.assertIn("*Also review:* <@U456> - the docs for your own changes, before Stable", message)
         self.assertNotIn("any of you can review and merge", message)
 
     def test_reviewers_who_share_a_note_get_one_line(self):
         content = self.compose(["autogen-docs"], content=True, event="issue_comment", comment=self.CONTENT_COMMENT,
                                review_requests=[{"__typename": "User", "login": login} for login in ("alice", "bob")])
         message = build_message(content, content["pr_url"], {"alice": "U1"})
-        self.assertIn("*Also review:* <@U1> @bob - the docs for your own changes", message)
+        self.assertIn("*Also review:* <@U1> @bob - the docs for your own changes, before Stable", message)
         content["reviewers"][1]["note"] = "timeout flag"
         message = build_message(content, content["pr_url"], {"alice": "U1"})
-        self.assertIn("*Also review:*\n• <@U1> - the docs for your own changes\n• @bob - timeout flag", message)
+        self.assertIn("*Also review:*\n• <@U1> - the docs for your own changes, before Stable\n• @bob - timeout flag", message)
 
     def test_content_only_notification_does_not_claim_the_references_were_refreshed(self):
         beta = self.compose(["autogen-docs"], content=True, references_unchanged=True, event="issue_comment", comment=self.CONTENT_COMMENT)
@@ -114,9 +114,11 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         content = self.compose(["autogen-docs"], stable=True, event="issue_comment", content=True)
         message = build_message(content, content["pr_url"], {})
         self.assertIn("is live on Stable", message)
-        self.assertIn("Review, then merge to publish the docs.", message)
+        self.assertIn("Merge ASAP to publish the docs.", message)
         self.assertIn("Includes refreshed references and AI-drafted guides.", message)
         self.assertNotIn("before Stable", message)
+        self.assertIn("*Owner:* @release-owner - finish any open reviews, then merge ASAP.", message)
+        self.assertNotIn("2 business days", message)
 
     def test_stable_comment_announces_ready_pr(self):
         content = self.compose(["autogen-docs"], stable=True, event="issue_comment")
@@ -178,18 +180,18 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
             (stable, "*Owner:* @release-owner"),
             ({**stable, "review_requests": contributor},
              f"*Owners:* @release-owner @contributor - either of you can review now, {after}"),
-            ({**stable, "content": True}, f"*Owner:* @release-owner - review now, {after}"),
+            ({**stable, "content": True}, "*Owner:* @release-owner - finish any open reviews, then merge right after the v0.25.0 docs PR."),
             ({**stable, "content": True, "review_requests": contributor},
-             f"*Owner:* @release-owner - review now, {after}"),
+             "*Owner:* @release-owner - finish any open reviews, then merge right after the v0.25.0 docs PR."),
             ({"content": True, "event": "issue_comment", "comment": self.CONTENT_COMMENT},
-             "*Owner:* @release-owner - coordinate review before Stable, then merge after promotion and the v0.25.0 docs PR."),
+             "*Owner:* @release-owner - get every review in before Stable, then merge after promotion and the v0.25.0 docs PR."),
         ):
             with self.subTest(options=options):
                 content = self.compose(["autogen-docs"], base="sep/references-v0.25.0", **options)
                 lines = build_message(content, content["pr_url"], {}).splitlines()
                 self.assertIn("Do not merge this PR yet.* It builds on the v0.25.0 docs PR", lines[1])
                 self.assertIn(owner_line, lines)
-                for text in ("and merge", "merge to publish", "Target: 2 business days"):
+                for text in ("and merge", "ASAP to publish", "Target: 2 business days"):
                     self.assertNotIn(text, "\n".join(lines))
         content = self.compose(["autogen-docs"])
         self.assertNotIn("Do not merge this PR yet", build_message(content, content["pr_url"], {}))
@@ -200,9 +202,12 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
         step = workflow.split("      - name: Resolve PR and check eligibility\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      # claude-code-action", 1)[0])
         script = script.replace("${{ github.event_name }}", "pull_request_target")
-        for base, expected in (("sep/support-matrix-v0.25.0", "v0.25.0"), ("main", ""),
-                               ("sep/support-matrix-v0.25.0-x", "")):
-            with self.subTest(base=base), tempfile.TemporaryDirectory() as directory:
+        matrix = "sep/support-matrix-v0.26.0"
+        for head, base, expected, stage in ((matrix, "sep/support-matrix-v0.25.0", "v0.25.0", "stable"),
+                                            (matrix, "main", "", "stable"),
+                                            (matrix, "sep/support-matrix-v0.25.0-x", "", "stable"),
+                                            ("renovate/toolhive", "main", "", "")):
+            with self.subTest(head=head, base=base), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 gh = root / "gh"
                 gh.write_text("#!/bin/sh\nprintf '%s\\n' \"$PR_FIXTURE\"\n")
@@ -212,19 +217,29 @@ class EnterpriseDocsNotificationTests(unittest.TestCase):
                     env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "EVENT_PR_NUMBER": "1",
                          "GITHUB_REPOSITORY": "stacklok/docs-website", "GITHUB_OUTPUT": str(root / "output"),
                          "PR_FIXTURE": json.dumps({"labels": [{"name": "autogen-docs"}], "url": "https://example.invalid/1",
-                                                   "author": {"login": "app/stacklok-octosts"}, "baseRefName": base})},
+                                                   "author": {"login": "app/stacklok-octosts"}, "baseRefName": base,
+                                                   "headRefName": head, "isDraft": False})},
                     capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
                 self.assertEqual(outputs.get("waits_for", ""), expected)
+                self.assertEqual(outputs["content_stage"], stage)
                 self.assertEqual(outputs["skip"], "false")
         self.assertIn("WAITS_FOR: ${{ steps.pr.outputs.waits_for }}", workflow)
+
+    def test_only_projects_reviewed_after_release_get_the_two_day_target(self):
+        content = {"headline": "Docs", "owner": {"login": "owner"}}
+        self.assertIn("2 business days", build_message(content, "https://example.invalid/1", {}))
+        content["content_stage"] = "stable"
+        message = build_message(content, "https://example.invalid/1", {})
+        self.assertIn("*Owner:* @owner - finish any open reviews, then merge ASAP.", message)
+        self.assertNotIn("2 business days", message)
 
     def test_composed_notice_with_a_wait_does_not_carry_the_merge_target(self):
         content = {"headline": "Support matrix", "owner": {"login": "owner"}, "waits_for": "v0.25.0"}
         message = build_message(content, "https://example.invalid/1", {})
-        self.assertIn("*Owner:* @owner - review now, then merge after the v0.25.0 docs PR.", message)
+        self.assertIn("*Owner:* @owner - finish any open reviews, then merge right after the v0.25.0 docs PR.", message)
         self.assertNotIn("2 business days", message)
         content["waits_for"] = "<!channel>"
         self.assertNotIn("<!channel>", build_message(content, "https://example.invalid/1", {}))
