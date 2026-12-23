@@ -643,6 +643,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
         link: { type: 'doc', id: 'enterprise/ai-gateway/providers-and-models' },
         items: ['enterprise/ai-gateway/vertex-workload-identity'],
       },
+      'enterprise/ai-gateway/manage-models',
       'enterprise/ai-gateway/model-routing',
       'enterprise/ai-gateway/control-model-access',
       'enterprise/ai-gateway/budgets-and-pricing',
@@ -656,6 +657,7 @@ const enterpriseSidebar: SidebarsConfig[string] = [
         ],
       },
       'enterprise/ai-gateway/kubernetes-workloads',
+      'enterprise/ai-gateway/migrate-to-model-catalog',
       'enterprise/ai-gateway/migrate-from-legacy',
       {
         type: 'category',

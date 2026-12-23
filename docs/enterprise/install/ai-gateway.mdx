@@ -139,6 +139,68 @@ Credentials that aren't JWTs are treated as
 [virtual API keys](../users-and-access/virtual-api-keys.mdx) and checked against
 the directory, so virtual keys need no issuer entry.
 
+## Trust the gRPC listener's certificate
+
+The gateway verifies the Enterprise Manager's gRPC TLS listener with the CA in
+`global.webhooks.caBundleSecret` or, if that isn't set, the CA in the listener's
+certificate Secret, `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert`. This
+default works unless one of the cases in this table applies. In each, set
+`directory.caBundle.secretName` to a Secret that holds the listener's CA under
+`ca.crt`:
+
+| How you issue the listener's certificate                                                             | Set `directory.caBundle.secretName` to            | Without it                            |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------- |
+| Your own certificate, in `enterprise-manager.grpc.tls.existingSecret`                                | A Secret you create from your CA file             | The chart refuses to render           |
+| An `enterprise-manager.grpc.tls.issuerRef` other than the issuer of `global.webhooks.caBundleSecret` | `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` | The chart refuses to render           |
+| A SelfSigned issuer, which signs each certificate with its own key                                   | `<RELEASE_NAME>-enterprise-manager-grpc-tls-cert` | The gateway can't verify the listener |
+
+The chart can't detect the SelfSigned case, so it renders without an error, and
+new gateway pods never become ready.
+
+To create the Secret from your own CA file, run this command in the gateway's
+namespace:
+
+```bash
+kubectl create secret generic <CA_SECRET_NAME> \
+  --namespace <NAMESPACE> \
+  --from-file=ca.crt=<CA_FILE>
+```
+
+The gateway mounts only the `ca.crt` key of the Secret, never the private key. A
+Secret created this way goes stale when the CA rotates, so update it then, or
+keep it in sync automatically, for example with a trust-manager `Bundle` that
+targets a Secret.
+
+The Connector Gateway and Workspace connect to the listener too. In the first
+two cases, the chart also refuses to render until you name the CA Secret for
+each of them that's installed:
+`connector-gateway.directoryTLS.caBundle.secretName` and
+`workspace.sep.caSecret.name`.
+
+## When the gateway resolves callers
+
+The gateway always connects to the Enterprise Manager to read the models enabled
+in the [Model Catalog](../ai-gateway/manage-models.mdx). When it also _resolves
+callers_ through that connection, it looks up every verified caller in the
+directory for their identity and groups, and refuses a JWT caller the directory
+doesn't know with `403`. Virtual API keys, group labels, model access, and
+service account workloads need caller resolution.
+
+The gateway resolves callers in either of these cases:
+
+- You set `directory.endpoint` to the directory's TLS listener.
+- The chart derives the connection, and you set any of
+  `global.stacklok.enterpriseManager.grpcTls.enabled: true`,
+  `directory.groupLabels`, or `modelAccess.enabled: true`.
+
+The install in [Before you begin](#before-you-begin) sets the global switch, so
+it resolves callers. When the gRPC TLS listener is on only through
+`enterprise-manager.grpc.tls.enabled`, and you set neither
+`directory.groupLabels` nor `modelAccess.enabled`, the derived connection only
+reads the models, and the gateway resolves no caller.
+`directory.groupsResolutionIssuer` and `directory.workloadTrust.pollInterval`
+don't turn caller resolution on.
+
 ## Publish the endpoint
 
 The AI Gateway serves inference on a `ClusterIP` Service, port `8080`. Publish
@@ -200,6 +262,10 @@ Set your ingress's request or stream timeout to at least
      -l app.kubernetes.io/name=ai-gateway-v2,app.kubernetes.io/component=gateway
    ```
 
+   A pod becomes ready after its first successful read of the enabled models
+   from the Enterprise Manager. If pods never become ready, see
+   [AI Gateway pods never become ready](../ai-gateway/migrate-to-model-catalog.mdx#troubleshooting).
+
 2. Confirm that the gateway reaches the Enterprise Manager's budget receiver. At
    startup, the gateway logs `receiver hook probe failed` while it can't, then
    `receiver hook probe recovered` once it can. The connection works when the
@@ -210,8 +276,9 @@ Set your ingress's request or stream timeout to at least
      | grep 'receiver hook probe'
    ```
 
-3. [Connect a model provider](../ai-gateway/providers-and-models.mdx), enable
-   the model you'll test in the console's **Model Catalog**, and
+3. [Connect a model provider](../ai-gateway/providers-and-models.mdx),
+   [enable the model](../ai-gateway/manage-models.mdx#enable-a-model) you'll
+   test in the console's **Model Catalog**, and
    [set a budget](../ai-gateway/budgets-and-pricing.mdx) that covers your own
    account, such as an organization default. To enable a model, open **Model
    Catalog** in the administration experience, select the provider, and turn on
