@@ -91,7 +91,7 @@ metric.
 
 The Enterprise Manager writes an event for each administrative change it makes,
 whether it comes from the console, its API, or a SCIM client. Event types take
-the form `<area>.<resource>.<verb>`, where the area is one of these:
+the form `<area>.<resource>.<verb>`. The areas include:
 
 - `directory`: users, groups, service accounts and their workload trusts, API
   keys, connectors and their tool sets, per-group tool restrictions, models,
@@ -103,19 +103,34 @@ the form `<area>.<resource>.<verb>`, where the area is one of these:
 - `budgets`: budgets, for example `budgets.group_budget.set`.
 - `platform_settings`: platform settings, for example
   `platform_settings.connectivity.update`.
+- `insights`: spend and conversation reports, their settings, and erasure
+  requests, for example `insights.config.update` and `insights.principal.erase`.
+  The background passes that maintain report data write `insights.freeze.run`,
+  `insights.retention.run`, and `insights.sweep.run`, once for each pass that
+  does work or fails.
+- `approvals`: tool-call approvals, while
+  [`global.stacklok.experiments.approvals.enabled`](../reference/helm/platform.mdx#globalstacklokexperimentsapprovalsenabled)
+  is on, for example `approvals.approval.grant` and
+  `approvals.tool_call.authorize`.
 
 `subjects.principal_kind` distinguishes changes made by an administrator
-(`user`) from changes made by a SCIM client (`scim_issuer`). A request that
-changes nothing writes no event, with three exceptions:
+(`user`) from changes made by a SCIM client (`scim_issuer`). Most requests that
+change nothing write no event. These do:
 
 - **Credential reads.** Each time a gateway resolves a stored secret, the
   Enterprise Manager writes a `directory.credential.read` event that names the
-  secret and key, never the value.
+  secret, never its value.
 - **Skill downloads.** Each skill download writes a `catalog.skill.download`
   event.
-- **Refusals.** A request to the administration API that can't be tied to a
-  directory user or a verified client is refused and recorded as
-  `admin_api.request.authorize` with the reason `no_principal`.
+- **Report reads.** Reading spend or conversation reports, or their settings,
+  writes `insights.spend.read`, `insights.conversation.list`,
+  `insights.config.read`, or `insights.config_version.list`.
+- **Refusals.** A request to the administration API whose token fails
+  verification writes `admin_api.request.authenticate`. A verified caller that
+  isn't allowed writes `admin_api.request.authorize` with a reason such as
+  `not_granted`, or `no_principal` for a write that can't be tied to a directory
+  user or a verified client. Repeated refusals are summarized; see
+  [Refusal summaries](#refusal-summaries).
 
 One change can cause others. Deprovisioning a service account removes its
 bindings, and deleting a model removes it from every model set that held it. The
@@ -518,9 +533,10 @@ events over OpenTelemetry Protocol (OTLP) logs. AI Gateway and Connector Gateway
 events carry a trace ID when the request has one. To join those events to their
 traces, use `metadata.extra.trace_id`.
 
-Each event carries `metadata.extra.request_id`, which the component generates
-and returns in the `X-Request-ID` response header. To join an event to your
-ingress or load balancer access log, record that response header there.
+Each event that a request causes carries `metadata.extra.request_id`, which the
+component generates and returns in the `X-Request-ID` response header.
+`obo_token_exchange` events are the exception. To join an event to your ingress
+or load balancer access log, record that response header there.
 
 ### Select only the platform's events
 
@@ -531,9 +547,11 @@ adds from the node, together with the line's fields:
 
 - The namespace is the release namespace, and nothing else runs in it.
 - The container is one of `enterprise-manager`, `connector-gateway`,
-  `ai-gateway-v2`, or `registry-api`.
-- The stream is `stdout`. Components write audit events only to standard output
-  and everything else to standard error.
+  `ai-gateway-v2`, or `registry-api`, or `workspace` while the Workspace
+  experiment is on.
+- The stream is `stdout`. Components write audit events only to standard output.
+  Other lines reach standard output too, such as the Connector Gateway's
+  connector configuration lines, so the `logger` match still matters.
 - `logger` is `audit`.
 
 The platform keeps no audit store of its own, so standard output is the only
