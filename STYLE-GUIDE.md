@@ -462,6 +462,12 @@ Engineering codenames and route prefixes are internal. Use the product name in
 published content, and never document a URL path that exists only as an
 implementation detail.
 
+**model catalog**: The AI Gateway feature that sets which models the gateway
+serves, with their prices and metadata. Lowercase in prose, titles, and link
+text, since it's a feature rather than a product name. Use the bolded UI label,
+**Model Catalog**, only when referring to the console page by name, such as
+"open **Model Catalog**."
+
 **Stacklok Desktop**: Retired. The enterprise desktop app no longer ships, and
 no page should reference it. The enterprise client is the
 [Stacklok CLI](#word-list--glossary).
