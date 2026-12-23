@@ -37,7 +37,8 @@ jobs:
         startsWith(github.event.comment.body, '<!-- sep-docs-content-ready:'))) ||
       (github.event.pull_request.user.login == 'stacklok-octosts[bot]' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.base.ref == 'main' &&
+       (github.event.pull_request.base.ref == 'main' ||
+        startsWith(github.event.pull_request.base.ref, 'sep/references-')) &&
        startsWith(github.event.pull_request.head.ref, 'sep/references-') &&
        contains(github.event.pull_request.labels.*.name, 'autogen-docs') &&
        github.event.label.name == 'autogen-docs')
@@ -63,7 +64,8 @@ jobs:
             --json author,assignees,reviewRequests,baseRefName,headRefName,isCrossRepository,isDraft,state,labels,url,body)
           if ! jq -e '
             (.author.login == "app/stacklok-octosts" or .author.login == "stacklok-octosts[bot]") and
-            .baseRefName == "main" and (.isCrossRepository | not) and
+            (.baseRefName == "main" or (.baseRefName | startswith("sep/references-"))) and
+            (.isCrossRepository | not) and
             (.headRefName | startswith("sep/references-")) and
             .state == "OPEN" and
             any(.labels[]; .name == "autogen-docs")
@@ -97,29 +99,32 @@ jobs:
           echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
           jq '(.headRefName | ltrimstr("sep/references-") |
             gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) as $tag |
+            # A PR based on an earlier release branch waits for that release PR.
+            (if .baseRefName == "main" then "" else .baseRefName | ltrimstr("sep/references-") |
+              gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") end) as $prior |
             .isDraft as $draft |
             ((.isDraft | not) and (.body | contains("<!-- sep-docs-stage: stable -->"))) as $stable |
             (.body | contains("<!-- sep-docs-content:start -->")) as $content |
-            (.body | contains("<!-- sep-docs-references: unchanged -->")) as $refs_unchanged |
-            (if $content and $refs_unchanged then "drafted content" elif $content then "references and drafted content" else "references" end) as $what | {
+            (.body | contains("<!-- sep-docs-references: unchanged -->")) as $refs_unchanged | {
             headline: ("Stacklok Enterprise " + $tag + (if $stable then " docs ready for review" elif $draft then " Beta docs draft" else " references awaiting Stable" end)),
-            summary_bullets: ([
+            summary_bullets: ((if $prior == "" then [] else [
+              (":warning: *Do not merge this PR yet.* It builds on the " + $prior + " docs PR, which must be merged or closed first.")
+            ] end) + [
               (if $stable then
-                (":white_check_mark: *Stacklok Enterprise " + $tag + " is live on Stable.* The docs PR is ready for review. Merge after reviewing the " + $what + " and confirming all PR checks pass; merging publishes them to the public docs.")
+                ":white_check_mark: *" + $tag + " is live on Stable.*" + (if $prior == "" then " Review, then merge to publish the docs." else "" end)
               else
-                (":warning: *Merge only after Stacklok Enterprise " + $tag + " has been promoted to the Stable channel.* " + (if $draft then "This PR stays in draft until promotion. " else "" end) + "You can inspect the changes during Beta; merging publishes " + (if $what == "references" then "these references" else "the " + $what end) + " to the public docs.")
+                ":warning: *Do not merge until " + $tag + " is on Stable.*" + (if $draft then " The PR stays in draft until then." else "" end)
+              end),
+              (if $content then
+                "Includes " + (if $refs_unchanged then "" else "refreshed references and " end) + "AI-drafted guides. Check the guides for accuracy and push fixes to the PR branch."
+              else
+                "Refreshed API, CRD, and Helm references"
               end)
-            ] + (if $refs_unchanged then [] else [
-              "Auto-generated API specifications, CRD references, and Helm values refreshed"
-            ] end) + (if $content then [
-              ("AI-drafted guide content for this release is included. Review it for accuracy and refine it for the changes you know; push fixes to the PR branch " + (if $stable then "before merging." else "before Stable." end))
-            ] else [] end) + (if $refs_unchanged then [] else [
-              "Generated references validated and production docs build passed in SEP"
-            ] end)),
+            ]),
             reference_only: ($content | not),
             content_stage: (if $content then (if $stable then "stable" else "beta" end) else null end),
             owner: (.assignees[0] | if . then {login: .login} else null end),
-            reviewers: [.reviewRequests[] | select(.__typename == "User" and .login) | {login} + (if $content then {note: "review the docs for this release, especially any changes you made"} else {} end)],
+            reviewers: [.reviewRequests[] | select(.__typename == "User" and .login) | {login} + (if $content then {note: "the docs for your own changes"} else {} end)],
             pr_url: .url
           }' <<< "$PR_JSON" > "$MESSAGE_FILE"
 

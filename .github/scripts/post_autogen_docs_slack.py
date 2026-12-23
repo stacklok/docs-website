@@ -350,7 +350,7 @@ OWNER_DUTY_SOLO = (
 # after Stable promotion, so the generic "collect approvals and merge" duty would
 # contradict the merge gate printed above it.
 OWNER_DUTY_CONTENT_BETA = (
-    "owns this PR: coordinate review before Stable, then merge after promotion."
+    "- coordinate review before Stable, then merge after promotion."
 )
 NO_OWNER_LINE = (
     "*No owner resolved* - nobody is assigned to merge this. "
@@ -366,7 +366,8 @@ def build_message(content, pr_url, login_to_slack_id):
     """Build the single Slack mrkdwn message string.
 
     Layout, in reading order: linked headline, 2-3 scope bullets, the
-    owner and their duty, one line per reviewer with what to check, and
+    owner and their duty, one line per reviewer with what to check (or
+    one line for all of them when they share the same note), and
     a single consolidated line for contributors who were deliberately
     not sent a review request.
 
@@ -440,11 +441,7 @@ def build_message(content, pr_url, login_to_slack_id):
             ):
                 continue
             note = str(reviewer.get("note") or "").strip()
-            tag = reviewer_tag(login, login_to_slack_id)
-            if note:
-                rendered.append("• {} - {}".format(tag, note))
-            else:
-                rendered.append("• {}".format(tag))
+            rendered.append((reviewer_tag(login, login_to_slack_id), note))
 
     lines.append("")
     if owner_login:
@@ -463,8 +460,20 @@ def build_message(content, pr_url, login_to_slack_id):
         lines.append(NO_OWNER_LINE)
 
     if rendered:
-        lines.append("*Also review:*")
-        lines.extend(rendered)
+        notes = {note for _, note in rendered}
+        if len(notes) == 1:
+            # Everyone has the same ask, so state it once.
+            note = notes.pop()
+            tags = " ".join(tag for tag, _ in rendered)
+            lines.append("*Also review:* {}{}".format(
+                tags, " - {}".format(note) if note else ""
+            ))
+        else:
+            lines.append("*Also review:*")
+            lines.extend(
+                "• {} - {}".format(tag, note) if note else "• {}".format(tag)
+                for tag, note in rendered
+            )
 
     # ----- no docs impact -----
     # One line, all handles. These contributors get no review request,
