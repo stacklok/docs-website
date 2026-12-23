@@ -19,7 +19,8 @@ def at(text):
 
 
 def pr(number, ready, *, draft=False, author="renovate", owner="owner",
-       reviewers=(), decision="REVIEW_REQUIRED"):
+       reviewers=(), decision="REVIEW_REQUIRED", head="renovate/toolhive",
+       base="main"):
     return {
         "number": number,
         "title": "Update stacklok/toolhive to v1.0.{}".format(number),
@@ -32,6 +33,8 @@ def pr(number, ready, *, draft=False, author="renovate", owner="owner",
             {"requestedReviewer": {"login": login}} for login in reviewers
         ]},
         "reviewDecision": decision,
+        "headRefName": head,
+        "baseRefName": base,
         "timelineItems": {"nodes": [{"createdAt": ready}]},
     }
 
@@ -64,6 +67,33 @@ class OverdueTests(unittest.TestCase):
         ]
         self.assertEqual([p["number"] for p, _, _ in overdue_prs(prs, self.now)],
                          [5, 1])
+
+    def test_enterprise_prs_are_overdue_after_one_business_day(self):
+        prs = [
+            pr(1, "2026-12-11T12:00:00Z"),  # Friday, within two business days
+            pr(2, "2026-12-11T12:00:00Z", head="sep/references-v0.36.0"),
+            pr(3, "2026-12-11T15:00:00Z", head="sep/support-matrix-v0.36.0"),  # due in an hour
+            pr(4, "2026-12-01T00:00:00Z", head="sep/references-v0.37.0",
+               base="sep/references-v0.36.0"),  # waits for the prior release
+        ]
+        overdue = overdue_prs(prs, self.now)
+        self.assertEqual([p["number"] for p, _, _ in overdue], [2])
+        message = build_message(overdue, {})
+        self.assertTrue(message.startswith(
+            ":hourglass_flowing_sand: *Enterprise docs PRs that should have merged after Stable*"))
+        self.assertIn("ready for 1 business day\n", message)
+        self.assertNotIn("review target", message)
+
+    def test_enterprise_and_other_prs_get_separate_sections(self):
+        message = build_message(overdue_prs([
+            pr(1, "2026-12-01T00:00:00Z", head="sep/references-v0.36.0"),
+            pr(2, "2026-12-04T21:54:07Z"),
+        ], self.now), {})
+        first, second = message.split("*Enterprise docs PRs that should have merged after Stable*")
+        self.assertIn("2-business-day review target", first)
+        self.assertIn("/pull/2|", first)
+        self.assertIn("/pull/1|", second)
+        self.assertNotIn("/pull/1|", first)
 
     def test_message_tags_owner_and_pending_reviewers(self):
         overdue = overdue_prs([
