@@ -6,6 +6,11 @@ graphql`, finds the ones that have been ready for review for more than
 two business days, and posts one message listing them. Nothing is posted
 when no PR is overdue.
 
+Enterprise (SEP) docs are reviewed before Stable and merged right after
+promotion, so those PRs are overdue after one business day and listed
+under their own heading. One that still targets the previous release's
+branch cannot merge yet, so it is left out.
+
 The SLA clock starts at the PR's last ready_for_review event, because
 release PRs stay in draft while docs are generated (and SEP PRs stay in
 draft until Stable promotion). Business days are Monday through Friday
@@ -31,6 +36,7 @@ from post_autogen_docs_slack import (
 )
 
 SLA_BUSINESS_DAYS = 2
+SEP_SLA_BUSINESS_DAYS = 1
 BOT_AUTHORS = {"renovate", "renovate[bot]", "stacklok-octosts",
                "stacklok-octosts[bot]"}
 
@@ -79,6 +85,10 @@ def ready_time(pr):
     return parse_time(pr["createdAt"])
 
 
+def is_sep(pr):
+    return (pr.get("headRefName") or "").startswith("sep/")
+
+
 def overdue_prs(prs, now):
     """Return (pr, ready_at, age_in_business_days) for overdue PRs, oldest first."""
     result = []
@@ -90,8 +100,11 @@ def overdue_prs(prs, now):
         author = ((pr.get("author") or {}).get("login") or "").lower()
         if author not in BOT_AUTHORS:
             continue
+        if is_sep(pr) and pr.get("baseRefName") != "main":
+            continue
         ready_at = ready_time(pr)
-        if now <= add_business_days(ready_at, SLA_BUSINESS_DAYS):
+        sla = SEP_SLA_BUSINESS_DAYS if is_sep(pr) else SLA_BUSINESS_DAYS
+        if now <= add_business_days(ready_at, sla):
             continue
         result.append((pr, ready_at, business_days_between(ready_at, now)))
     result.sort(key=lambda item: item[1])
@@ -115,15 +128,27 @@ def logins(pr, field, key):
 
 
 def build_message(overdue, login_to_slack_id):
-    lines = [
-        ":hourglass_flowing_sand: *Release docs PRs past the {}-business-day "
-        "review target*".format(SLA_BUSINESS_DAYS)
-    ]
+    sections = (
+        (":hourglass_flowing_sand: *Release docs PRs past the {}-business-day "
+         "review target*".format(SLA_BUSINESS_DAYS),
+         [item for item in overdue if not is_sep(item[0])]),
+        (":hourglass_flowing_sand: *Enterprise docs PRs that should have "
+         "merged after Stable*",
+         [item for item in overdue if is_sep(item[0])]),
+    )
+    return "\n\n".join(
+        build_section(heading, prs, login_to_slack_id)
+        for heading, prs in sections if prs
+    )
+
+
+def build_section(heading, overdue, login_to_slack_id):
+    lines = [heading]
     for pr, _, age in overdue:
         title = escape(str(pr.get("title") or "PR #{}".format(pr["number"])))
         lines.append("")
-        lines.append("<{}|{}> - ready for {} business days".format(
-            pr["url"], title, age
+        lines.append("<{}|{}> - ready for {} business day{}".format(
+            pr["url"], title, age, "" if age == 1 else "s"
         ))
 
         owners = logins(pr, "assignees", None)

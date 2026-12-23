@@ -33,6 +33,7 @@ Python 3 standard library only.
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -346,11 +347,24 @@ OWNER_DUTY_SOLO = (
     "cut this release and owns this PR: review and merge. "
     "Target: 2 business days."
 )
-# Drafted content during Beta: the owner coordinates review now and merges only
-# after Stable promotion, so the generic "collect approvals and merge" duty would
-# contradict the merge gate printed above it.
-OWNER_DUTY_CONTENT_BETA = (
-    "owns this PR: coordinate review before Stable, then merge after promotion."
+# Enterprise docs are reviewed during Beta, before the release reaches Stable,
+# and merged right after promotion. The target above is for projects whose docs
+# are reviewed after the release.
+OWNER_DUTY_SEP_BETA = (
+    "- get every review in before Stable, then merge ASAP after promotion."
+)
+OWNER_DUTY_SEP_STABLE = "- finish any open reviews, then merge ASAP."
+# The PR targets the previous release's branch, so it cannot merge first.
+WAIT_BULLET = (
+    "• :warning: *Do not merge this PR yet.* It builds on the {} docs PR, "
+    "which must be merged or closed first."
+)
+OWNER_DUTY_WAITING = (
+    "- finish any open reviews, then merge right after the {} docs PR."
+)
+OWNER_DUTY_WAITING_BETA = (
+    "- get every review in before Stable, then merge after promotion and the "
+    "{} docs PR."
 )
 NO_OWNER_LINE = (
     "*No owner resolved* - nobody is assigned to merge this. "
@@ -366,7 +380,8 @@ def build_message(content, pr_url, login_to_slack_id):
     """Build the single Slack mrkdwn message string.
 
     Layout, in reading order: linked headline, 2-3 scope bullets, the
-    owner and their duty, one line per reviewer with what to check, and
+    owner and their duty, one line per reviewer with what to check (or
+    one line for all of them when they share the same note), and
     a single consolidated line for contributors who were deliberately
     not sent a review request.
 
@@ -381,6 +396,14 @@ def build_message(content, pr_url, login_to_slack_id):
     """
     headline = str(content.get("headline") or "Documentation update")
     lines = ["<{}|{}>".format(pr_url, headline)]
+
+    waits_for = content.get("waits_for")
+    if not isinstance(waits_for, str) or not re.fullmatch(
+        r"v\d+\.\d+\.\d+", waits_for
+    ):
+        waits_for = ""
+    if waits_for:
+        lines.append(WAIT_BULLET.format(waits_for))
 
     bullets = content.get("summary_bullets")
     if isinstance(bullets, list):
@@ -415,8 +438,11 @@ def build_message(content, pr_url, login_to_slack_id):
         elif tags:
             lines.extend([
                 "",
-                "*Owners:* {} - {} of you can review and merge.".format(
-                    " ".join(tags), "either" if len(tags) == 2 else "any"
+                "*Owners:* {} - {} of you can review {}.".format(
+                    " ".join(tags),
+                    "either" if len(tags) == 2 else "any",
+                    "now, then merge after the {} docs PR".format(waits_for)
+                    if waits_for else "and merge",
                 ),
             ])
         return "\n".join(lines)
@@ -440,16 +466,20 @@ def build_message(content, pr_url, login_to_slack_id):
             ):
                 continue
             note = str(reviewer.get("note") or "").strip()
-            tag = reviewer_tag(login, login_to_slack_id)
-            if note:
-                rendered.append("• {} - {}".format(tag, note))
-            else:
-                rendered.append("• {}".format(tag))
+            rendered.append((reviewer_tag(login, login_to_slack_id), note))
 
     lines.append("")
     if owner_login:
-        if content.get("content_stage") == "beta":
-            duty = OWNER_DUTY_CONTENT_BETA
+        stage = content.get("content_stage")
+        if waits_for:
+            duty = (
+                OWNER_DUTY_WAITING_BETA if stage == "beta"
+                else OWNER_DUTY_WAITING
+            ).format(waits_for)
+        elif stage == "beta":
+            duty = OWNER_DUTY_SEP_BETA
+        elif stage == "stable":
+            duty = OWNER_DUTY_SEP_STABLE
         else:
             duty = (
                 OWNER_DUTY_WITH_REVIEWERS if rendered else OWNER_DUTY_SOLO
@@ -463,8 +493,20 @@ def build_message(content, pr_url, login_to_slack_id):
         lines.append(NO_OWNER_LINE)
 
     if rendered:
-        lines.append("*Also review:*")
-        lines.extend(rendered)
+        notes = {note for _, note in rendered}
+        if len(notes) == 1:
+            # Everyone has the same ask, so state it once.
+            note = notes.pop()
+            tags = " ".join(tag for tag, _ in rendered)
+            lines.append("*Also review:* {}{}".format(
+                tags, " - {}".format(note) if note else ""
+            ))
+        else:
+            lines.append("*Also review:*")
+            lines.extend(
+                "• {} - {}".format(tag, note) if note else "• {}".format(tag)
+                for tag, note in rendered
+            )
 
     # ----- no docs impact -----
     # One line, all handles. These contributors get no review request,
@@ -500,6 +542,11 @@ def main():
     content = load_message(message_file)
     # Prefer the PR url from the trusted env var over the content file.
     pr_url = pr_url or str(content.get("pr_url") or "")
+
+    # The workflow reads these from the PR's branches and draft state.
+    for name in ("WAITS_FOR", "CONTENT_STAGE"):
+        if os.environ.get(name):
+            content[name.lower()] = os.environ[name]
 
     login_to_slack_id = build_login_to_slack_id(token)
     message = build_message(content, pr_url, login_to_slack_id)

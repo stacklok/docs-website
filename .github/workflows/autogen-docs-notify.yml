@@ -53,7 +53,9 @@ name: Autogen Docs Slack Notify
 on: # zizmor: ignore[dangerous-triggers]
   pull_request_target:
     types: [ready_for_review]
-    branches: [main]
+    # A support matrix PR targets the previous release's branch while that
+    # release's PR is still open.
+    branches: [main, 'sep/support-matrix-*']
   workflow_dispatch:
     inputs:
       pr_number:
@@ -102,7 +104,7 @@ jobs:
           fi
 
           PR_JSON=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --json labels,author,url)
+            --json labels,author,url,baseRefName,headRefName,isDraft)
 
           if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
             HAS_LABEL=$(echo "$PR_JSON" \
@@ -116,6 +118,17 @@ jobs:
               exit 0
             fi
           fi
+
+          # Only a support matrix PR targets another release's branch.
+          BASE=$(echo "$PR_JSON" | jq -r '.baseRefName')
+          if [[ "$BASE" =~ ^sep/support-matrix-(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "waits_for=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Enterprise docs have their own review target.
+          STAGE=$(echo "$PR_JSON" | jq -r 'if (.headRefName | startswith("sep/")) | not then ""
+            elif .isDraft then "beta" else "stable" end')
+          echo "content_stage=$STAGE" >> "$GITHUB_OUTPUT"
 
           PR_URL=$(echo "$PR_JSON" | jq -r '.url')
           echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
@@ -195,6 +208,9 @@ jobs:
                 The owner cut the upstream release and owns getting
                 this PR merged. Set "owner" to null only when the row
                 itself says the owner is unresolved.
+                Some PRs, such as support matrix updates, have no
+                "At a glance" table. For those, the owner is the first
+                login in `assignees`, or null when it is empty.
               - the REQUESTED REVIEWERS (`reviewRequests[].login`).
                 Exclude the owner from this list; the owner is
                 reported separately.
@@ -237,6 +253,8 @@ jobs:
                 ids, no restating the headline. If the PR is a
                 no-doc-changes or silent run, use ONE bullet saying so
                 and stop.
+              - Do NOT mention that the PR waits for another release's
+                PR. The poster step adds that in fixed wording.
               - "owner" is an object with the owner's plain GitHub
                 login (no "@"), or null if none was resolved. Do NOT
                 write a note for the owner; the poster step states the
@@ -269,5 +287,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           DOCS_SLACK_CHANNEL_ID: C06SZA9HBHU
           PR_URL: ${{ steps.pr.outputs.url }}
+          WAITS_FOR: ${{ steps.pr.outputs.waits_for }}
+          CONTENT_STAGE: ${{ steps.pr.outputs.content_stage }}
         run: |
           python3 .github/scripts/post_autogen_docs_slack.py
