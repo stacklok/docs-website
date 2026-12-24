@@ -96,6 +96,7 @@ automatically.
 | `Prompt`      | `Prompt::"<prompt_name>"`     | A prompt resource (used for `prompts/get`)                                                                                                                                             |
 | `Resource`    | `Resource::"<sanitized_uri>"` | A data resource (used for `resources/read`). The URI is [sanitized](#resource-uri-sanitization) for Cedar compatibility                                                                |
 | `Skill`       | `Skill::"<skill_uri>"`        | A skill resource (used for `skills/get`). The exact skill URI is used verbatim as the entity ID                                                                                        |
+| `Event`       | `Event::"<event_name>"`       | An event type of the MCP Events extension (used for `events/poll`, `events/stream`, `events/subscribe`, and `events/unsubscribe`)                                                      |
 | `FeatureType` | `FeatureType::"<feature>"`    | A feature category entity. Values: `tool`, `prompt`, `resource`. Not currently used for authorization; list operations are handled via [response filtering](#list-operation-filtering) |
 | `THVGroup`    | `THVGroup::"<group_name>"`    | A group membership entity. Used with Cedar's `in` operator for [group-based policies](#group-membership)                                                                               |
 | `Backend`     | `Backend::"<backend_id>"`     | The backend a tool came from on a VirtualMCPServer. Used with Cedar's `in` operator for [backend-scoped policies](#backend-scoped-tools-on-a-virtualmcpserver)                         |
@@ -110,12 +111,26 @@ specific MCP operation.
 
 These actions are evaluated against your Cedar policies:
 
-| Action                    | MCP method       | Description                   |
-| ------------------------- | ---------------- | ----------------------------- |
-| `Action::"call_tool"`     | `tools/call`     | Call a specific tool          |
-| `Action::"get_prompt"`    | `prompts/get`    | Retrieve a specific prompt    |
-| `Action::"read_resource"` | `resources/read` | Read a specific data resource |
-| `Action::"get_skill"`     | `skills/get`     | Retrieve a specific skill     |
+| Action                      | MCP method                                                               | Description                                               |
+| --------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `Action::"call_tool"`       | `tools/call`                                                             | Call a specific tool                                      |
+| `Action::"get_prompt"`      | `prompts/get`                                                            | Retrieve a specific prompt                                |
+| `Action::"read_resource"`   | `resources/read`                                                         | Read a specific data resource                             |
+| `Action::"get_skill"`       | `skills/get`                                                             | Retrieve a specific skill                                 |
+| `Action::"subscribe_event"` | `events/poll`, `events/stream`, `events/subscribe`, `events/unsubscribe` | Receive a specific event type of the MCP Events extension |
+
+MCP servers that offer the MCP Events extension deliver event types through
+polling, push streams, or webhook subscriptions. Every delivery mode, and
+unsubscribing, asks for the same `subscribe_event` decision on the event type
+named in the request's `name` parameter, so one policy covers all of them:
+
+```text
+permit(
+  principal,
+  action == Action::"subscribe_event",
+  resource == Event::"deployment-completed"
+);
+```
 
 The `Action::"read_tool"` action controls whether a tool appears in `tools/list`
 responses without allowing it to be called. See
@@ -181,10 +196,10 @@ arguments.
 ### List operations
 
 List methods (`tools/list`, `prompts/list`, `resources/list`,
-`resources/templates/list`, and `skills/list`) bypass request-level
-authorization entirely. ToolHive allows the list request through and filters the
-response to include only items the caller is authorized to access using the
-individual-access actions above. See
+`resources/templates/list`, `skills/list`, and `events/list`) bypass
+request-level authorization entirely. ToolHive allows the list request through
+and filters the response to include only items the caller is authorized to
+access using the individual-access actions above. See
 [List operation filtering](#list-operation-filtering) for details.
 
 ### Always-allowed MCP methods
@@ -422,6 +437,23 @@ attributes:
 
 A `skills/get` request with a missing, empty, or non-string `uri` parameter, or
 with duplicate `uri` members, is rejected before it reaches an authorizer.
+
+### Event subscribe attributes (MCP Events)
+
+When a client polls, streams, subscribes to, or unsubscribes from an event type,
+the resource entity (`Event::`) has these attributes:
+
+| Attribute   | Type   | Description                                         |
+| ----------- | ------ | --------------------------------------------------- |
+| `name`      | String | The event type name (same as the entity ID)         |
+| `operation` | String | Always `"subscribe"`                                |
+| `feature`   | String | Always `"event"`                                    |
+| `arg_<key>` | Varies | Subscription arguments, preprocessed like tool args |
+
+Subscription arguments follow the same
+[argument preprocessing](#argument-preprocessing) as tool arguments. They are
+also available in the context, and the standard attributes take precedence over
+an argument with the same name.
 
 ### Feature list attributes (list operations)
 
@@ -794,10 +826,10 @@ permit(
 ## List operation filtering
 
 List operations (`tools/list`, `prompts/list`, `resources/list`,
-`resources/templates/list`, and `skills/list`) bypass request-level
-authorization entirely. ToolHive forwards the list request to the MCP server,
-then filters the response to include only items the caller is authorized to
-access.
+`resources/templates/list`, `skills/list`, and `events/list`) bypass
+request-level authorization entirely. ToolHive forwards the list request to the
+MCP server, then filters the response to include only items the caller is
+authorized to access.
 
 For each item in the list response, ToolHive runs a policy check using the
 corresponding individual-access action:
@@ -809,13 +841,14 @@ corresponding individual-access action:
 | `resources/list`           | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"`                             |
 | `resources/templates/list` | `Action::"read_resource"` against each `Resource::"<sanitized_uri>"` built from the URI template |
 | `skills/list`              | `Action::"get_skill"` against each `Skill::"<skill_uri>"`                                        |
+| `events/list`              | `Action::"subscribe_event"` against each `Event::"<event_name>"`                                 |
 
 This means you don't need separate list policies. Your `call_tool`,
-`get_prompt`, `read_resource`, and `get_skill` policies automatically control
-what appears in list responses. For resources and resource templates, the
-per-item check uses the [sanitized](#resource-uri-sanitization) entity ID, while
-the original URI (or URI template) remains available via the `resource.uri`
-attribute. Skill URIs are used verbatim as the entity ID.
+`get_prompt`, `read_resource`, `get_skill`, and `subscribe_event` policies
+automatically control what appears in list responses. For resources and resource
+templates, the per-item check uses the [sanitized](#resource-uri-sanitization)
+entity ID, while the original URI (or URI template) remains available via the
+`resource.uri` attribute. Skill URIs are used verbatim as the entity ID.
 
 Filtered `tools/list`, `prompts/list`, `resources/list`, and
 `resources/templates/list` responses are served with
